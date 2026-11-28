@@ -19,6 +19,7 @@ const {
   antigravityRuntime,
   buildAntigravityPrompt,
   planAntigravityModelSelection,
+  describeAntigravityModeMismatch,
   resolveAntigravityMode,
   selectAntigravityPermissionOutcome,
 } = await import('@/modules/providers/list/antigravity/antigravity-runtime.provider.js');
@@ -298,12 +299,51 @@ test('images become image blocks and files embedded resources or links', async (
   assert.equal(blocks[3].name, 'blob.bin');
 });
 
+test('auto mode: a working auto says nothing; without the sandbox the chat is told once and accept-edits stands in', async () => {
+  const notices = (frames: Frame[]) => frames.filter((frame) => frame.kind === 'task_notification');
+
+  const working = await runTurn({ scenario: { autoMode: 'ok' }, permissionMode: 'auto' });
+  assert.deepEqual(working.received('session/set_mode').map((params) => params.modeId), ['auto']);
+  assert.equal(notices(working.frames).length, 0);
+
+  // agy leaves auto out of its modes where its sandbox cannot run.
+  const unlisted = await runTurn({ scenario: { autoMode: 'unlisted' }, permissionMode: 'auto' });
+  assert.equal(unlisted.error, null);
+  assert.deepEqual(unlisted.received('session/set_mode').map((params) => params.modeId), ['accept-edits']);
+  assert.equal(notices(unlisted.frames).length, 1);
+  assert.match(String(notices(unlisted.frames)[0].summary), /does not offer Auto mode.*Accept Edits mode/);
+  assert.equal(notices(unlisted.frames)[0].status, 'info');
+  // The same session is not told again on its next turn.
+  const again = await runTurn({ scenario: { autoMode: 'unlisted' }, permissionMode: 'auto', appSessionId: unlisted.appSessionId, resumeSessionId: unlisted.providerSessionId });
+  assert.equal(notices(again.frames).length, 0);
+
+  // agy lists auto but refuses to switch to it.
+  const refused = await runTurn({ scenario: { autoMode: 'refused' }, permissionMode: 'auto' });
+  assert.equal(refused.error, null);
+  assert.deepEqual(refused.received('session/set_mode').map((params) => params.modeId), ['auto', 'accept-edits']);
+  assert.equal(notices(refused.frames).length, 1);
+  assert.ok(refused.frames.some((frame) => frame.kind === 'complete'));
+
+  // agy accepts auto, then reports it is running in default.
+  const reverts = await runTurn({ scenario: { autoMode: 'reverts', prompts: [[{ type: 'delay', ms: 50 }, { type: 'text', chunks: ['ok'] }]] }, permissionMode: 'auto' });
+  assert.equal(notices(reverts.frames).length, 1);
+  assert.match(String(notices(reverts.frames)[0].summary), /switched out of Auto mode.*Default mode/);
+});
+
 test('mode, model and permission-outcome planning', () => {
   const modes = ['default', 'accept-edits', 'auto', 'plan'];
-  assert.deepEqual(resolveAntigravityMode('acceptEdits', modes), { modeId: 'accept-edits', skipPermissions: false });
-  assert.deepEqual(resolveAntigravityMode('bypassPermissions', modes), { modeId: 'default', skipPermissions: true });
-  assert.deepEqual(resolveAntigravityMode(undefined, modes), { modeId: 'default', skipPermissions: false });
-  assert.deepEqual(resolveAntigravityMode('auto', ['default']), { modeId: null, skipPermissions: false });
+  assert.deepEqual(resolveAntigravityMode('acceptEdits', modes), { modeId: 'accept-edits', skipPermissions: false, fallback: false });
+  assert.deepEqual(resolveAntigravityMode('bypassPermissions', modes), { modeId: 'default', skipPermissions: true, fallback: false });
+  assert.deepEqual(resolveAntigravityMode(undefined, modes), { modeId: 'default', skipPermissions: false, fallback: false });
+  assert.deepEqual(resolveAntigravityMode('auto', modes), { modeId: 'auto', skipPermissions: false, fallback: false });
+  // Without the sandbox agy has no auto; accept-edits allows no more than auto would.
+  assert.deepEqual(resolveAntigravityMode('auto', ['default', 'accept-edits', 'plan']), { modeId: 'accept-edits', skipPermissions: false, fallback: true });
+  assert.deepEqual(resolveAntigravityMode('auto', ['default']), { modeId: null, skipPermissions: false, fallback: false });
+
+  assert.equal(describeAntigravityModeMismatch('auto', 'auto', 'auto'), null);
+  assert.equal(describeAntigravityModeMismatch('acceptEdits', 'accept-edits', 'default'), null);
+  assert.match(describeAntigravityModeMismatch('auto', 'accept-edits', 'accept-edits') ?? '', /does not offer Auto mode.*Accept Edits mode/);
+  assert.match(describeAntigravityModeMismatch('auto', 'auto', 'default') ?? '', /switched out of Auto mode.*Default mode/);
 
   const state = {
     currentModelId: 'gemini-4-neon-high',

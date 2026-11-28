@@ -63,6 +63,12 @@ type Scenario = {
   fragmentOutput?: boolean;
   /** `agy models` output lines; default the scenario's model list. */
   modelsCommand?: 'ok' | 'signed-out';
+  /**
+   * How `auto` behaves, for a machine without agy's terminal sandbox:
+   * `unlisted` leaves it out of the modes, `refused` lists it but fails
+   * set_mode, `reverts` accepts it then reports `default` as the mode.
+   */
+  autoMode?: 'ok' | 'unlisted' | 'refused' | 'reverts';
 };
 
 type StoredSession = { cwd: string; title: string | null; updatedAt: string; prompted: boolean; history: unknown[] };
@@ -99,12 +105,13 @@ const FAMILY_LEVELS: Record<string, string[]> = {
   'gemini-pro-orchestrator': [],
   'gpt-oss-120b-medium': [],
 };
-const MODES = [
+const ALL_MODES = [
   { id: 'default', name: 'Default', description: 'Ask before edits and commands, per your permission settings.' },
   { id: 'accept-edits', name: 'Accept edits', description: 'Approve file edits in the workspace without asking.' },
   { id: 'auto', name: 'Auto', description: 'Approve edits and safe commands; ask before irreversible actions.' },
   { id: 'plan', name: 'Plan', description: 'Plan carefully before executing a task.' },
 ];
+const MODES = scenario.autoMode === 'unlisted' ? ALL_MODES.filter((mode) => mode.id !== 'auto') : ALL_MODES;
 
 const args = process.argv.slice(2);
 log({ started: true, argv: args, cwd: process.cwd() });
@@ -390,9 +397,17 @@ async function handle(message: any) {
         fail(id, -32602, 'Missing sessionId');
         return;
       }
-      session.mode = params.modeId;
+      if (params.modeId === 'auto' && scenario.autoMode === 'refused') {
+        fail(id, -32603, 'auto mode requires the terminal sandbox, which is unavailable');
+        return;
+      }
+      if (!MODES.some((mode) => mode.id === params.modeId)) {
+        fail(id, -32602, `Unknown mode ${params.modeId}`);
+        return;
+      }
+      session.mode = params.modeId === 'auto' && scenario.autoMode === 'reverts' ? 'default' : params.modeId;
       respond(id, {});
-      update(params.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: params.modeId }, false);
+      update(params.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: session.mode }, false);
       return;
     }
     case 'session/set_model': {

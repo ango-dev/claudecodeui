@@ -267,7 +267,11 @@ Mappings:
 - Permission modes: `default` → agy `default`, `acceptEdits` → `accept-edits`,
   `auto` → `auto`, `plan` → `plan` (all via `session/set_mode`, every turn,
   because agy does not keep a mode across processes), `bypassPermissions` →
-  agy started with `--dangerously-skip-permissions`.
+  agy started with `--dangerously-skip-permissions`. agy's `auto` needs its
+  terminal sandbox: where agy leaves `auto` out, refuses it, or reports
+  another mode after switching, the turn uses `accept-edits` (never more
+  permissive than auto) or agy's reported mode, and the chat gets one info
+  note per session saying so.
 - Models: the picker value is a family (`gemini-3.8-flash`) and the effort its
   `thought_level` (`low` … `max`); applied with `session/set_config_option`, or
   `session/set_model` with an effort-suffixed id when agy sends no config

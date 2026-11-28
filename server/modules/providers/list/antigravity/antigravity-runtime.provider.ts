@@ -157,11 +157,17 @@ const rememberedApprovals = new Map<string, Set<string>>();
 // Permission modes, models and effort
 // ---------------------------------------------------------------------------
 
+const ACCEPT_EDITS_MODE_IDS = ['accept-edits', 'acceptEdits', 'accept_edits'];
+
 /** agy mode ids for each CloudCLI permission mode, preferred first (agy 1.5.19 ids first). */
 const MODE_CANDIDATES: Record<string, string[]> = {
   default: ['default'],
-  acceptEdits: ['accept-edits', 'acceptEdits', 'accept_edits'],
-  auto: ['auto'],
+  acceptEdits: ACCEPT_EDITS_MODE_IDS,
+  // agy only offers `auto` where its terminal sandbox works (macOS, Windows
+  // 11 24H2+, Linux with unprivileged user namespaces). Elsewhere the nearest
+  // mode is accept-edits: it approves the same workspace edits auto does, and
+  // asks for every command, so it never allows more than the user chose.
+  auto: ['auto', ...ACCEPT_EDITS_MODE_IDS],
   plan: ['plan'],
   // Bypass runs agy with --dangerously-skip-permissions, in its default mode.
   bypassPermissions: ['default'],
@@ -172,20 +178,45 @@ const MODE_CANDIDATES: Record<string, string[]> = {
  * agy offers (verified 1.5.19: `default`, `accept-edits`, `auto`, `plan`), and
  * whether agy must start with `--dangerously-skip-permissions`, which only
  * Bypass permissions sets. null when agy offers no matching mode.
+ * `fallback` is true when agy lacks the mode asked for and a nearer-safe one
+ * stands in (auto → accept-edits), so the chat can say so.
  *
  * Exported for tests only.
  */
 export function resolveAntigravityMode(
   permissionMode: unknown,
   availableModeIds: string[],
-): { modeId: string | null; skipPermissions: boolean } {
+): { modeId: string | null; skipPermissions: boolean; fallback: boolean } {
   const mode = typeof permissionMode === 'string' && MODE_CANDIDATES[permissionMode] ? permissionMode : 'default';
   const candidates = MODE_CANDIDATES[mode];
   const modeId = availableModeIds.length === 0
     ? candidates[0]
     : candidates.find((candidate) => availableModeIds.includes(candidate)) ?? null;
-  return { modeId, skipPermissions: mode === 'bypassPermissions' };
+  return {
+    modeId,
+    skipPermissions: mode === 'bypassPermissions',
+    fallback: mode === 'auto' && modeId !== null && modeId !== 'auto',
+  };
 }
+
+/** What the chat says when agy runs a session in another mode than the one picked; null when nothing needs saying. */
+export function describeAntigravityModeMismatch(
+  permissionMode: unknown,
+  requestedModeId: string | null,
+  actualModeId: string | null,
+): string | null {
+  if (permissionMode !== 'auto' || !actualModeId || actualModeId === 'auto') {
+    return null;
+  }
+  const running = ACCEPT_EDITS_MODE_IDS.includes(actualModeId) ? 'Accept Edits' : actualModeId === 'default' ? 'Default' : actualModeId;
+  const reason = requestedModeId === 'auto'
+    ? 'Antigravity switched out of Auto mode'
+    : 'Antigravity does not offer Auto mode on this machine';
+  return `${reason}. Auto needs Antigravity's terminal sandbox, which seems unavailable where CloudCLI runs (it works on macOS, Windows 11 24H2 or later, and Linux that allows unprivileged user namespaces). Running in ${running} mode instead, so Antigravity asks before running commands. Pick Bypass Permissions to stop all prompts.`;
+}
+
+/** App sessions already told about a mode mismatch, so the note shows once per session rather than every turn. */
+const modeMismatchNoticeShown = new Set<string>();
 
 function findOption(state: Pick<AntigravitySessionState, 'configOptions'>, category: string): AntigravityConfigOption | undefined {
   return state.configOptions.find((option) => option.category === category || option.id === category);
@@ -516,6 +547,27 @@ async function runAntigravityTurn(
     }));
   };
 
+  // The agy mode this turn asked for and the one agy reports running, so a
+  // silent switch out of auto (no sandbox) is told rather than looking like
+  // auto mode asking about everything.
+  let requestedModeId: string | null = null;
+  let actualModeId: string | null = null;
+  const noteModeMismatch = () => {
+    const notice = describeAntigravityModeMismatch(permissionMode, requestedModeId, actualModeId);
+    const key = appSessionId ?? turn.providerSessionId;
+    if (!notice || !key || modeMismatchNoticeShown.has(key)) {
+      return;
+    }
+    modeMismatchNoticeShown.add(key);
+    send(createNormalizedMessage({
+      kind: 'task_notification',
+      summary: notice,
+      status: 'info',
+      sessionId: turn.sessionIdForChat(),
+      provider: PROVIDER,
+    }));
+  };
+
   const handleSessionUpdate = (params: unknown) => {
     const record = readObjectRecord(params);
     if (!record || replaying || readOptionalString(record.sessionId) !== turn.providerSessionId) {
@@ -529,6 +581,13 @@ async function runAntigravityTurn(
     });
     for (const message of normalizer.push(update)) {
       send(message);
+    }
+    if (update?.sessionUpdate === 'current_mode_update') {
+      const modeId = readOptionalString(update.currentModeId);
+      if (modeId) {
+        actualModeId = modeId;
+        noteModeMismatch();
+      }
     }
     if (update?.sessionUpdate === 'usage_update' && normalizer.usage && turn.providerSessionId) {
       antigravityUsageStore.recordContext(turn.providerSessionId, normalizer.usage.used, normalizer.usage.size);
@@ -625,16 +684,39 @@ async function runAntigravityTurn(
 
   const applyConfig = async (connection: AntigravityAcpConnection, state: AntigravitySessionState) => {
     const providerSessionId = turn.providerSessionId!;
-    const { modeId } = resolveAntigravityMode(permissionMode, state.availableModes.map((mode) => mode.id));
-    if (modeId && modeId !== state.currentModeId) {
+    const availableModeIds = state.availableModes.map((mode) => mode.id);
+    const { modeId, fallback } = resolveAntigravityMode(permissionMode, availableModeIds);
+    requestedModeId = modeId;
+    actualModeId = state.currentModeId;
+    const setMode = async (id: string) => {
       const modeOption = findOption(state, 'mode');
-      if (state.availableModes.some((mode) => mode.id === modeId) || !modeOption) {
-        await connection.request('session/set_mode', { sessionId: providerSessionId, modeId });
+      if (state.availableModes.some((mode) => mode.id === id) || !modeOption) {
+        await connection.request('session/set_mode', { sessionId: providerSessionId, modeId: id });
       } else {
-        await connection.request('session/set_config_option', { sessionId: providerSessionId, configId: modeOption.id, value: modeId });
+        await connection.request('session/set_config_option', { sessionId: providerSessionId, configId: modeOption.id, value: id });
+      }
+      actualModeId = id;
+    };
+    if (modeId && modeId !== state.currentModeId) {
+      try {
+        await setMode(modeId);
+      } catch (error) {
+        // agy can list auto and still refuse it when the sandbox cannot start;
+        // accept-edits is the nearest mode that allows no more than auto.
+        const nearest = modeId === 'auto'
+          ? resolveAntigravityMode('acceptEdits', availableModeIds).modeId
+          : null;
+        if (!nearest) {
+          throw error;
+        }
+        console.warn(`[Antigravity] agy refused auto mode (${errorMessage(error)}); using ${nearest}.`);
+        await setMode(nearest);
       }
     } else if (!modeId) {
       console.warn(`[Antigravity] agy offers no mode for permission mode "${String(permissionMode)}"; keeping its default.`);
+    }
+    if (fallback || (permissionMode === 'auto' && actualModeId !== 'auto')) {
+      noteModeMismatch();
     }
 
     const resolvedModel = await context.resolveResumeModel(appSessionId ?? undefined, model);
