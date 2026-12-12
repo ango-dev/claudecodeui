@@ -12,7 +12,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { api } from '@/shared/api';
 import type { LLMProvider, NormalizedMessage } from '@/shared/types';
 import { sideQuestionStore } from '@/modules/chat/hooks/useSideQuestions';
-import { removeOptimisticUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
+import { matchOptimisticUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
 import {
   hasReachedCachedTailTimeBoundary,
   mergeLatestServerPage,
@@ -166,6 +166,70 @@ function readSortTime(message: NormalizedMessage, replacementFloor: number): num
 }
 
 /**
+ * A live row as the store keeps it. `liveSortFloor` is client-only: the sort
+ * time of the rows that arrived before this one, recorded when a history
+ * refresh retires those rows, so the order they implied outlives them.
+ */
+type LiveRow = NormalizedMessage & { liveSortFloor?: number };
+
+type LiveRowPlacement = {
+  message: LiveRow;
+  /** The persisted row that now stands for this live one, which is then not drawn. */
+  persistedCopy: NormalizedMessage | null;
+  /** Where the row sorts against the persisted transcript. */
+  sortTime: number;
+  /** The latest sort time of the rows that arrived before this one. */
+  floor: number;
+};
+
+/**
+ * Places live rows against the persisted transcript.
+ *
+ * Live rows are stamped by three clocks — the optimistic echo of a sent
+ * message by the browser, live frames by the server, persisted rows by the
+ * provider (and by some only synthetically, at read time) — so their
+ * timestamps alone cannot say which came first. A phone a few seconds ahead
+ * of the server drew the agent's first reply above the prompt it answered.
+ *
+ * The order they arrived in can: the server streams a run's frames in order,
+ * and opens every run with its prompt. So a live row never sorts before one
+ * that arrived ahead of it — nor before the persisted copy that replaced that
+ * one — whatever its own clock says. Timestamps still decide where live rows
+ * fall among persisted rows, which keeps them with their turn after a refresh
+ * instead of piling up at the bottom.
+ */
+function placeLiveRows(
+  serverMessages: NormalizedMessage[],
+  realtimeMessages: LiveRow[],
+  replacementFloor: number,
+): LiveRowPlacement[] {
+  const serverById = new Map(serverMessages.map((message) => [message.id, message]));
+  const echoCopies = matchOptimisticUserEchoes(serverMessages, realtimeMessages);
+  let floor = Number.NEGATIVE_INFINITY;
+
+  return realtimeMessages.map((message) => {
+    const floorBefore = floor;
+    const persistedCopy = serverById.get(message.id) ?? echoCopies.get(message) ?? null;
+    const sortTime = persistedCopy
+      ? readMessageTime(persistedCopy) ?? floorBefore
+      : Math.max(
+        readSortTime(message, replacementFloor),
+        message.liveSortFloor ?? Number.NEGATIVE_INFINITY,
+        floorBefore,
+      );
+    floor = Math.max(floorBefore, sortTime);
+    return { message, persistedCopy, sortTime, floor: floorBefore };
+  });
+}
+
+function readNewestServerTime(serverMessages: NormalizedMessage[]): number {
+  return serverMessages.reduce(
+    (newest, message) => Math.max(newest, readMessageTime(message) ?? 0),
+    0,
+  );
+}
+
+/**
  * Count how many user turns precede `message` in a chronologically merged view
  * of server + realtime rows. Used to match a realtime row to the correct turn
  * on disk when several turns share identical assistant text.
@@ -309,40 +373,53 @@ function pruneRealtimeSupersededByServer(
     return realtimeMessages;
   }
 
-  const serverIds = new Set(serverMessages.map((message) => message.id));
-  const reconciledRealtimeMessages = removeOptimisticUserEchoes(serverMessages, realtimeMessages);
+  const placements = placeLiveRows(serverMessages, realtimeMessages, readNewestServerTime(serverMessages));
+  const kept: LiveRow[] = [];
 
-  return reconciledRealtimeMessages.filter((message) => {
-    if (serverIds.has(message.id)) {
+  for (const { message, persistedCopy, floor } of placements) {
+    if (persistedCopy || !isLiveRowStillNeeded(message, serverMessages, realtimeMessages)) {
+      continue;
+    }
+    // The rows before this one may be the ones dropped here, so the order
+    // they implied is written onto it — a reply stays below the persisted
+    // prompt that retired its echo even when the provider stamped that prompt
+    // later than the reply.
+    const inheritedFloor = Math.max(floor, message.liveSortFloor ?? Number.NEGATIVE_INFINITY);
+    const ownTime = readMessageTime(message) ?? Number.NEGATIVE_INFINITY;
+    kept.push(
+      inheritedFloor > ownTime && inheritedFloor !== message.liveSortFloor
+        ? { ...message, liveSortFloor: inheritedFloor }
+        : message,
+    );
+  }
+
+  return kept;
+}
+
+function isLiveRowStillNeeded(
+  message: NormalizedMessage,
+  serverMessages: NormalizedMessage[],
+  realtimeMessages: NormalizedMessage[],
+): boolean {
+  if (message.kind === 'stream_delta' || message.id === `__streaming_${message.sessionId}`) {
+    return !isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, realtimeMessages);
+  }
+
+  if (message.kind === 'text' && message.role === 'assistant') {
+    return !isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, realtimeMessages);
+  }
+
+  if (message.kind === 'text' && message.role === 'user') {
+    return true;
+  }
+
+  if (message.kind === 'tool_use' && message.toolId) {
+    if (serverMessages.some((serverMessage) => serverMessage.kind === 'tool_use' && serverMessage.toolId === message.toolId)) {
       return false;
     }
+  }
 
-    if (message.kind === 'stream_delta' || message.id === `__streaming_${message.sessionId}`) {
-      if (isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, realtimeMessages)) {
-        return false;
-      }
-      return true;
-    }
-
-    if (message.kind === 'text' && message.role === 'assistant') {
-      if (isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, realtimeMessages)) {
-        return false;
-      }
-      return true;
-    }
-
-    if (message.kind === 'text' && message.role === 'user') {
-      return true;
-    }
-
-    if (message.kind === 'tool_use' && message.toolId) {
-      if (serverMessages.some((serverMessage) => serverMessage.kind === 'tool_use' && serverMessage.toolId === message.toolId)) {
-        return false;
-      }
-    }
-
-    return true;
-  });
+  return true;
 }
 
 function computeMerged(server: NormalizedMessage[], realtime: NormalizedMessage[]): NormalizedMessage[] {
@@ -353,32 +430,33 @@ function computeMerged(server: NormalizedMessage[], realtime: NormalizedMessage[
     return dedupeAdjacentAssistantEchoes(realtime);
   }
 
-  const serverIds = new Set(server.map((message) => message.id));
-  const reconciledRealtime = removeOptimisticUserEchoes(server, realtime);
-  const extra = reconciledRealtime.filter((message) => {
-    if (serverIds.has(message.id)) {
-      return false;
-    }
-    return true;
-  });
+  const liveRows = placeLiveRows(server, realtime, readNewestServerTime(server))
+    .filter((placement) => !placement.persistedCopy);
 
-  if (extra.length === 0) {
+  if (liveRows.length === 0) {
     return dedupeAdjacentAssistantEchoes(server);
   }
 
-  // Interleave by timestamp so live rows stay with their turn instead of
-  // piling up at the bottom after every refresh. Sorting is stable and the
-  // live rows come second, so a replacement that ties with the newest server
-  // row still lands after it.
-  const newestServerTime = server.reduce(
-    (newest, message) => Math.max(newest, readMessageTime(message) ?? 0),
-    0,
-  );
-  return dedupeAdjacentAssistantEchoes(
-    [...server, ...extra].sort(
-      (a, b) => readSortTime(a, newestServerTime) - readSortTime(b, newestServerTime),
-    ),
-  );
+  // Merge, rather than sort, the two lists: each is already in its own order
+  // (the transcript's, and arrival), and only where one meets the other is
+  // left to the timestamps. A persisted row comes first on a tie, so a
+  // replacement whose time was floored to the newest persisted row lands after
+  // it, and a persisted row without a usable time stays with the row before it.
+  const merged: NormalizedMessage[] = [];
+  let serverIndex = 0;
+  for (const { message, sortTime } of liveRows) {
+    while (
+      serverIndex < server.length
+      && (readMessageTime(server[serverIndex]) ?? Number.NEGATIVE_INFINITY) <= sortTime
+    ) {
+      merged.push(server[serverIndex++]);
+    }
+    merged.push(message);
+  }
+  while (serverIndex < server.length) {
+    merged.push(server[serverIndex++]);
+  }
+  return dedupeAdjacentAssistantEchoes(merged);
 }
 
 /**
@@ -546,6 +624,33 @@ async function refreshLatestSlotFromServer(
   recomputeMergedIfNeeded(slot);
 
   return { applied: true, changed: true, deferred: false };
+}
+
+/**
+ * Moves the sending tab's optimistic echo onto the server's clock once the
+ * run's turn-prompt row repeats it.
+ *
+ * The echo is stamped by the browser and every reply by the server, so a
+ * device whose clock runs ahead of the server's drew the first reply above
+ * the prompt — and, far enough ahead, the echo could not be matched to its
+ * persisted copy and stayed as a second prompt below the reply. The turn
+ * prompt is stamped just before the provider is asked for anything, so it is
+ * the server's own time for the start of the turn. The echo keeps its place
+ * and everything else (its attachments' local previews included).
+ */
+function adoptTurnPromptTime(slot: SessionSlot, echoIndex: number, turnPrompt: NormalizedMessage): boolean {
+  const echo = slot.realtimeMessages[echoIndex];
+  if (
+    turnPrompt.isTurnPrompt !== true
+    || readMessageTime(turnPrompt) === null
+    || echo.timestamp === turnPrompt.timestamp
+  ) {
+    return false;
+  }
+  slot.realtimeMessages = slot.realtimeMessages.map((message, index) => (
+    index === echoIndex ? { ...message, timestamp: turnPrompt.timestamp } : message
+  ));
+  return recomputeMergedIfNeeded(slot);
 }
 
 // ─── Stale threshold ─────────────────────────────────────────────────────────
@@ -761,13 +866,16 @@ export function useSessionStore() {
     // A user message can reach the store twice under one id: the sending
     // tab's optimistic echo and the run's turn-prompt row that repeats it
     // (in either order — a new chat flushes its echo only once the session
-    // id is known), or a prompt replayed after a reconnect. One row is shown.
-    if (
-      msg.kind === 'text'
-      && msg.role === 'user'
-      && slot.realtimeMessages.some((existing) => existing.id === msg.id)
-    ) {
-      return;
+    // id is known), or a prompt replayed after a reconnect. One row is shown,
+    // on the server's clock once the turn prompt has been seen.
+    if (msg.kind === 'text' && msg.role === 'user') {
+      const existingIndex = slot.realtimeMessages.findIndex((existing) => existing.id === msg.id);
+      if (existingIndex >= 0) {
+        if (adoptTurnPromptTime(slot, existingIndex, msg)) {
+          notify(sessionId);
+        }
+        return;
+      }
     }
     const normalizedMessage =
       msg.sessionId === sessionId
@@ -826,13 +934,21 @@ export function useSessionStore() {
    * Update or create a streaming message (accumulated text so far).
    * Uses a well-known ID so subsequent calls replace the same message.
    */
-  const updateStreaming = useCallback((sessionId: string, accumulatedText: string, msgProvider: LLMProvider) => {
+  const updateStreaming = useCallback((
+    sessionId: string,
+    accumulatedText: string,
+    msgProvider: LLMProvider,
+    // The server's stamp on the stream's first delta. The browser's clock is
+    // only a fallback: it can be seconds off the server's, which stamps every
+    // row around this one.
+    startedAt?: string,
+  ) => {
     const slot = getSlot(sessionId);
     const streamId = `__streaming_${sessionId}`;
     const msg: NormalizedMessage = {
       id: streamId,
       sessionId,
-      timestamp: new Date().toISOString(),
+      timestamp: startedAt && Number.isFinite(Date.parse(startedAt)) ? startedAt : new Date().toISOString(),
       provider: msgProvider,
       kind: 'stream_delta',
       content: accumulatedText,

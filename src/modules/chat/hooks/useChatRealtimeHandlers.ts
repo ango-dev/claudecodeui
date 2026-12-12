@@ -105,6 +105,11 @@ export function useChatRealtimeHandlers({
   // `complete`, but the same frame reaching the page again — a replay, a
   // second attach — must not mark the session idle twice or ding again.
   const handledRunIdsRef = useRef(new Map<string, string[]>());
+  // The server's stamp on the first delta of the viewed session's current
+  // stream (null until one carries a stamp). The streaming row sorts by it, so
+  // a browser whose clock is off the server's cannot draw the reply in
+  // progress above the prompt, or below the tool call that followed it.
+  const streamStartedAtRef = useRef<string | null>(null);
 
   // Keep the latest pending-permission snapshot available to the websocket
   // listener so back-to-back permission events can dedupe and re-arm the
@@ -302,12 +307,17 @@ export function useChatRealtimeHandlers({
           sessionStore.appendRealtime(msg.sessionId, msg as unknown as NormalizedMessage);
           return;
         }
+        // An empty buffer means this delta starts a new stream, however the
+        // previous one was cleared (here, or by a session switch).
+        if (!accumulatedStreamRef.current) {
+          streamStartedAtRef.current = typeof msg.timestamp === 'string' ? msg.timestamp : null;
+        }
         accumulatedStreamRef.current += text;
         if (!streamTimerRef.current) {
           streamTimerRef.current = window.setTimeout(() => {
             streamTimerRef.current = null;
             if (sid) {
-              sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
+              sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider, streamStartedAtRef.current ?? undefined);
             }
           }, 100);
         }
@@ -325,7 +335,7 @@ export function useChatRealtimeHandlers({
         }
         if (sid) {
           if (accumulatedStreamRef.current) {
-            sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
+            sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider, streamStartedAtRef.current ?? undefined);
           }
           sessionStore.finalizeStreaming(sid);
         }
@@ -389,7 +399,7 @@ export function useChatRealtimeHandlers({
               streamTimerRef.current = null;
             }
             if (sid && accumulatedStreamRef.current) {
-              sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
+              sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider, streamStartedAtRef.current ?? undefined);
               sessionStore.finalizeStreaming(sid);
             }
             accumulatedStreamRef.current = '';

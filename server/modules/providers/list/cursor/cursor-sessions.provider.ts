@@ -440,12 +440,21 @@ export class CursorSessionsProvider implements IProviderSessions {
   normalizeCursorBlobs(blobs: CursorMessageBlob[], sessionId: string | null): NormalizedMessage[] {
     const messages: NormalizedMessage[] = [];
     const toolUseMap = new Map<string, NormalizedMessage>();
-    const baseTime = Date.now();
+    // Cursor's store holds no per-message time, so rows are stamped 100 ms
+    // apart in transcript order, ending at the moment of the read. Counting
+    // forward from it instead put a long session's rows seconds into the
+    // future, where the chat sorted a prompt sent just after opening it — and
+    // the reply to it — above turns that came before.
+    const readTime = Date.now();
+    const lastSequence = blobs.reduce(
+      (latest, blob, index) => Math.max(latest, blob.sequence ?? index),
+      0,
+    );
 
     for (let i = 0; i < blobs.length; i++) {
       const blob = blobs[i];
       const content = blob.content;
-      const ts = new Date(baseTime + (blob.sequence ?? i) * 100).toISOString();
+      const ts = new Date(readTime - (lastSequence - (blob.sequence ?? i)) * 100).toISOString();
       const baseId = blob.id || generateMessageId('cursor');
 
       try {

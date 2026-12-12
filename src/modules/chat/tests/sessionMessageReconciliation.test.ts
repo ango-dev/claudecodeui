@@ -3,7 +3,16 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import type { NormalizedMessage } from '@/shared/types';
-import { removeOptimisticUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
+import { matchOptimisticUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
+
+/** The live rows left once every one with a persisted copy is dropped. */
+const removeOptimisticUserEchoes = (
+  serverMessages: NormalizedMessage[],
+  realtimeMessages: NormalizedMessage[],
+): NormalizedMessage[] => {
+  const persistedCopies = matchOptimisticUserEchoes(serverMessages, realtimeMessages);
+  return realtimeMessages.filter((message) => !persistedCopies.has(message));
+};
 
 const createUserMessage = (
   id: string,
@@ -98,4 +107,22 @@ test('a replacement echo survives a kept turn that repeats its text', () => {
   // keep, so it retires the echo.
   const persisted = [...kept, userRow('persisted', 'continue', '2026-01-01T00:00:25.000Z')];
   assert.deepEqual(removeOptimisticUserEchoes(persisted, [echo]), []);
+});
+
+test('names the persisted copy that retires each echo', () => {
+  const local = createUserMessage('local_text', '2026-07-28T20:30:21.000Z', { content: 'hello' });
+  const turnPrompt = createUserMessage('prompt_1', '2026-07-28T20:31:00.000Z', {
+    content: 'again',
+    isTurnPrompt: true,
+  });
+  const steered = createUserMessage('steered', '2026-07-28T20:31:10.000Z', { content: 'again' });
+  const persistedHello = createUserMessage('claude_hello', '2026-07-28T20:30:22.000Z', { content: 'hello' });
+  const persistedAgain = createUserMessage('claude_again', '2026-07-28T20:31:01.000Z', { content: 'again' });
+
+  const copies = matchOptimisticUserEchoes([persistedHello, persistedAgain], [local, turnPrompt, steered]);
+
+  assert.equal(copies.get(local), persistedHello);
+  assert.equal(copies.get(turnPrompt), persistedAgain);
+  // Not a live-only row: it is reconciled by id, never by text.
+  assert.equal(copies.has(steered), false);
 });

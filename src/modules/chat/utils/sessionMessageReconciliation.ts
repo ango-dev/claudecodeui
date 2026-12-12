@@ -93,29 +93,33 @@ function findServerEchoForLocalUser(
 }
 
 /**
- * Removes live-only user rows once a corresponding persisted turn is
- * available: this client's optimistic echoes (`local_` ids) and the turn-prompt
- * rows the server opens every run with (`isTurnPrompt`), which stand in for the
+ * Pairs each live-only user row with the persisted turn that now stands for
+ * it: this client's optimistic echoes (`local_` ids) and the turn-prompt rows
+ * the server opens every run with (`isTurnPrompt`), which stand in for the
  * prompt the same way for tabs that did not send it. Matches are one-to-one so
  * repeated sends cannot claim one row.
+ *
+ * The session store reads the pairs to drop the live row and to keep the
+ * replies that arrived after it below the persisted copy that replaced it.
  */
-export function removeOptimisticUserEchoes(
+export function matchOptimisticUserEchoes(
   serverMessages: NormalizedMessage[],
   realtimeMessages: NormalizedMessage[],
-): NormalizedMessage[] {
+): Map<NormalizedMessage, NormalizedMessage> {
   const claimedServerIds = new Set<string>();
+  const persistedCopies = new Map<NormalizedMessage, NormalizedMessage>();
 
-  return realtimeMessages.filter((message) => {
+  for (const message of realtimeMessages) {
     if (!message.id.startsWith('local_') && message.isTurnPrompt !== true) {
-      return true;
+      continue;
     }
 
     const serverEcho = findServerEchoForLocalUser(message, serverMessages, claimedServerIds);
-    if (!serverEcho) {
-      return true;
+    if (serverEcho) {
+      claimedServerIds.add(serverEcho.id);
+      persistedCopies.set(message, serverEcho);
     }
+  }
 
-    claimedServerIds.add(serverEcho.id);
-    return false;
-  });
+  return persistedCopies;
 }
