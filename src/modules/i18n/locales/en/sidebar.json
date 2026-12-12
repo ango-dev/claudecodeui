@@ -213,6 +213,8 @@
     "select": "Select",
     "restoreSelected_one": "Restore {{count}}",
     "restoreSelected_other": "Restore {{count}}",
+    "collapseProject": "Collapse {{project}}",
+    "expandProject": "Expand {{project}}",
     "restoreProject": "Restore workspace",
     "restoreAction": "Restore",
     "restore": "Restore session",

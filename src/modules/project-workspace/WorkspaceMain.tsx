@@ -20,6 +20,8 @@ import WorkspaceErrorBoundary from '@/modules/project-workspace/WorkspaceErrorBo
 type WorkspaceMainProps = {
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
+  /** The session id the route names, so the composer never mistakes "not resolved yet" for "brand-new chat". */
+  routeSessionId?: string | null;
   activeTab: AppTab;
   setActiveTab: Dispatch<SetStateAction<AppTab>>;
   ws: WebSocket | null;
@@ -28,6 +30,8 @@ type WorkspaceMainProps = {
   onMenuClick: () => void;
   isLoading: boolean;
   onNavigateToSession: (targetSessionId: string, options?: SessionNavigationOptions) => void;
+  /** Opens a blank new session in a project — used by the chat to take a quote into one. */
+  onNewSession: (project: Project) => void;
   onSessionEstablished: (sessionId: string, context: SessionEstablishedContext) => void;
   onShowSettings: (tab?: SettingsMainTab) => void;
   externalMessageUpdate: number;
@@ -44,6 +48,7 @@ type WorkspaceMainProps = {
 function WorkspaceMain({
   selectedProject,
   selectedSession,
+  routeSessionId = null,
   activeTab,
   setActiveTab,
   ws,
@@ -52,6 +57,7 @@ function WorkspaceMain({
   onMenuClick,
   isLoading,
   onNavigateToSession,
+  onNewSession,
   onSessionEstablished,
   onShowSettings,
   externalMessageUpdate,
@@ -173,10 +179,12 @@ function WorkspaceMain({
                 isActive={activeTab === 'chat'}
                 selectedProject={selectedProject}
                 selectedSession={selectedSession}
+                routeSessionId={routeSessionId}
                 ws={ws}
                 sendMessage={sendMessage}
                 onFileOpen={handleFileOpen}
                 onNavigateToSession={onNavigateToSession}
+                onStartNewSession={onNewSession}
                 onSessionEstablished={onSessionEstablished}
                 onShowSettings={onShowSettings}
                 showRawParameters={showRawParameters}

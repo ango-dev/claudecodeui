@@ -101,6 +101,33 @@ test('indent guides run one per ancestor, and a list without forks keeps its pla
   assert.ok(!rowLink(container, 'root').className.includes('pl-6'), 'no forks: the row keeps its usual inset');
 });
 
+test('adding and removing a fork keeps every row the same height and spacing', () => {
+  const initial = props({
+    sessions: [root, unrelated, { ...child, forkedFromSessionId: undefined }],
+    selectedSession: root,
+    activeSessions: new Set(['unrelated']),
+  });
+  const { container, rerender } = render(<SidebarProjectSessions {...initial} />);
+  const row = (id: string) => container.querySelector(`[data-session-id="${id}"]`)!;
+  const rowSpacing = () => [root, unrelated, child].map(({ id }) => row(id).className);
+  const cards = () => [root, unrelated, child].map(({ id }) => rowLink(container, id).outerHTML);
+  const spacingBefore = rowSpacing();
+  const cardsBefore = cards();
+  assert.equal(container.querySelector('[data-fork-guide]'), null);
+  assert.ok([root, unrelated, child].every(({ id }) => rowLink(container, id).className.includes('h-8')));
+
+  rerender(<SidebarProjectSessions {...initial} sessions={[root, unrelated, child]} />);
+  assert.ok(container.querySelector('[data-fork-guide]'));
+  // The rows keep their fixed height and own gap; only the titles step right for the chevron.
+  assert.deepEqual(rowSpacing(), spacingBefore);
+  assert.ok([root, unrelated, child].every(({ id }) => rowLink(container, id).className.includes('h-8')));
+
+  rerender(<SidebarProjectSessions {...initial} />);
+  assert.equal(container.querySelector('[data-fork-guide]'), null);
+  assert.deepEqual(rowSpacing(), spacingBefore);
+  assert.deepEqual(cards(), cardsBefore);
+});
+
 test('a nested row archives itself through its own menu', () => {
   const onArchiveSession = vi.fn();
   const onSessionSelect = vi.fn();

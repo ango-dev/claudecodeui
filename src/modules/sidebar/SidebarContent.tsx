@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
-import { Activity, Archive, CheckSquare, Folder, MessageSquare, Pin, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { Activity, Archive, CheckSquare, ChevronRight, Folder, MessageSquare, Pin, RotateCcw, Search, Trash2 } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { LLMProviderLogo, ScrollArea } from '@/shared/ui';
@@ -243,6 +243,11 @@ export default function SidebarContent({
 }: SidebarContentProps) {
   // Agent logos only tell agents apart when there is more than one (agentVisibility).
   const showOtherAgents = useShowOtherAgents();
+  // Archive projects the user folded shut, kept while the archive is filtered or
+  // reloaded so a project's disclosure choice survives a search.
+  const [collapsedArchiveProjects, setCollapsedArchiveProjects] = useState(() => new Set<string>());
+  // Prefix for the ids that tie each archive disclosure to the sessions it hides.
+  const archiveId = useId();
   const showConversationSearch = searchMode === 'conversations' && searchFilter.trim().length >= 2;
   // Marks pinned search results; absent outside the Sidebar's pin provider.
   const pins = useSessionPins();
@@ -270,6 +275,11 @@ export default function SidebarContent({
   const archivedSelection = useSidebarBulkSelection({
     scopeId: ARCHIVED_SESSIONS_SELECTION_SCOPE,
     selectableIds: groupedArchivedSessions.flatMap((group) => group.sessions.map((session) => session.sessionId)),
+    // A folded archive project hides its sessions, so a Shift-click range or a
+    // finger drag never ticks a session the user cannot see.
+    rangeIds: groupedArchivedSessions
+      .filter((group) => !collapsedArchiveProjects.has(group.key))
+      .flatMap((group) => group.sessions.map((session) => session.sessionId)),
     selectedIds: searchMode === 'archived' && sessionSelection?.projectId === ARCHIVED_SESSIONS_SELECTION_SCOPE
       ? sessionSelection.sessionIds
       : null,
@@ -281,6 +291,61 @@ export default function SidebarContent({
   const isSelectingArchived = archivedSelection.isSelecting;
   const archivedSelectedIds = archivedSelection.effectiveSelectedIds;
   const isRenamingOnMobile = isMobile && projectListProps.activeRename !== null;
+
+  const archiveSessionsId = (projectKey: string) => `${archiveId}-${encodeURIComponent(projectKey)}`;
+
+  /**
+   * An archive card's project name and session count. With sessions under it,
+   * the name is the disclosure that folds them, as a project row in the
+   * Projects tab is: a chevron before the name and the whole line clickable.
+   * It keeps the card's right edge for Restore, so long names keep their room.
+   */
+  const renderArchiveProjectHeading = (projectKey: string, projectName: string, sessionCount: number) => {
+    if (sessionCount === 0) {
+      return (
+        <div className="flex min-w-0 items-center gap-1.5">
+          <h3 className="truncate text-[13px] font-medium text-foreground">{projectName}</h3>
+        </div>
+      );
+    }
+
+    const isExpanded = !collapsedArchiveProjects.has(projectKey);
+    const label = isExpanded
+      ? t('archived.collapseProject', { project: projectName })
+      : t('archived.expandProject', { project: projectName });
+    return (
+      <h3 className="text-[13px] font-medium text-foreground">
+        <button
+          type="button"
+          className="-mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-1 rounded-md px-1 text-left hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-expanded={isExpanded}
+          aria-controls={archiveSessionsId(projectKey)}
+          aria-label={label}
+          title={label}
+          onClick={() => {
+            setCollapsedArchiveProjects((previous) => {
+              const next = new Set(previous);
+              if (next.has(projectKey)) {
+                next.delete(projectKey);
+              } else {
+                next.add(projectKey);
+              }
+              return next;
+            });
+          }}
+        >
+          <ChevronRight
+            className={cn('h-3.5 w-3.5 flex-shrink-0 text-muted-foreground transition-transform duration-150', isExpanded && 'rotate-90')}
+            aria-hidden
+          />
+          <span className="min-w-0 truncate">{projectName}</span>
+          <span className="flex-shrink-0 rounded-md bg-muted/60 px-1.5 py-0.5 text-[9px] tabular-nums text-muted-foreground">
+            {sessionCount}
+          </span>
+        </button>
+      </h3>
+    );
+  };
 
   return (
     <div
@@ -704,16 +769,7 @@ export default function SidebarContent({
                         <Folder className="h-4 w-4" />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <h3 className="truncate text-[13px] font-medium text-foreground">
-                            {project.displayName}
-                          </h3>
-                          {projectSessions.length > 0 && (
-                            <span className="flex-shrink-0 rounded-md bg-muted/60 px-1.5 py-0.5 text-[9px] tabular-nums text-muted-foreground">
-                              {projectSessions.length}
-                            </span>
-                          )}
-                        </div>
+                        {renderArchiveProjectHeading(project.projectId, project.displayName, projectSessions.length)}
                         <p className="mt-0.5 truncate text-[11px] text-muted-foreground/70" title={project.fullPath}>
                           {project.fullPath}
                         </p>
@@ -729,7 +785,11 @@ export default function SidebarContent({
                       </button>
                     </div>
                     {projectSessions.length > 0 && (
-                      <div className="border-t border-border/45 bg-muted/[0.08]">
+                      <div
+                        id={archiveSessionsId(project.projectId)}
+                        hidden={collapsedArchiveProjects.has(project.projectId)}
+                        className="border-t border-border/45 bg-muted/[0.08]"
+                      >
                         {projectSessions.map((session) => (
                           <button
                             key={String(session.id)}
@@ -806,14 +866,7 @@ export default function SidebarContent({
                       <Folder className="h-4 w-4" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <h3 className="truncate text-[13px] font-medium text-foreground">
-                          {group.projectDisplayName}
-                        </h3>
-                        <span className="flex-shrink-0 rounded-md bg-muted/60 px-1.5 py-0.5 text-[9px] tabular-nums text-muted-foreground">
-                          {group.sessions.length}
-                        </span>
-                      </div>
+                      {renderArchiveProjectHeading(group.key, group.projectDisplayName, group.sessions.length)}
                       {group.projectPath && (
                         <p className="mt-0.5 truncate text-[11px] text-muted-foreground/70" title={group.projectPath}>
                           {group.projectPath}
@@ -821,7 +874,11 @@ export default function SidebarContent({
                       )}
                     </div>
                   </div>
-                  <div className="border-t border-border/45 bg-muted/[0.08]">
+                  <div
+                    id={archiveSessionsId(group.key)}
+                    hidden={collapsedArchiveProjects.has(group.key)}
+                    className="border-t border-border/45 bg-muted/[0.08]"
+                  >
                     {group.sessions.map((session) => {
                       const isChecked = archivedSelection.checkedIds.has(session.sessionId);
                       return (

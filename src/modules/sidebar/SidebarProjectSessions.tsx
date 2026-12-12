@@ -320,9 +320,10 @@ export default function SidebarProjectSessions({
         </div>
       ) : (
         <>
-          {/* Without forks the rows are spaced as before; with them, each row
-              carries its own gap so the guides run unbroken from row to row. */}
-          <div className={cn(!hasForks && 'space-y-0.5')} data-testid="project-session-tree">
+          {/* Each row carries its own gap, with or without forks, so the guides
+              run unbroken from row to row and adding or removing a fork never
+              moves the rows below it. */}
+          <div data-testid="project-session-tree">
             {visibleRows.map(({ session, parentId, depth, hasChildren, guideDepths, isInPinnedGroup }, index) => {
               const isCollapsed = collapsedForks.has(session.id);
               // Headings only where a pinned group exists: "Pinned" above it,
@@ -350,7 +351,7 @@ export default function SidebarProjectSessions({
                     data-parent-session-id={parentId ?? undefined}
                     data-fork-depth={depth}
                     data-fork-branch={hasChildren || undefined}
-                    className={cn('relative min-w-0', hasForks && 'pb-0.5')}
+                    className="relative min-w-0 pb-0.5"
                     style={indentPx > 0 ? { paddingLeft: `${indentPx}px` } : undefined}
                   >
                     {/* Indent guides, as in an editor's file tree: one line per

@@ -142,7 +142,8 @@
     "scrollToBottom": "Scorri in basso",
     "queue": {
       "append": "Aggiungi al messaggio in coda"
-    }
+    },
+    "routeSessionUnresolved": "Questa conversazione è ancora in caricamento. Attendi un momento o riaprila dalla barra laterale, poi invia di nuovo."
   },
   "providerSelection": {
     "title": "Scegli il tuo assistente AI",
@@ -250,6 +251,14 @@
     "editAndResend": "Modifica e reinvia",
     "forkFromHere": "Dirama da qui",
     "answeredBy": "Risposto da {{model}}"
+  },
+  "quote": {
+    "reply": "Cita nella risposta",
+    "replyInNewSession": "Cita in una nuova sessione",
+    "copy": "Copia",
+    "menuLabel": "Azioni per il testo selezionato",
+    "goToSource": "Vai al messaggio citato",
+    "untitledSource": "sessione precedente"
   },
   "composer": {
     "permissionHeading": "Come approvare le azioni di {{provider}}?",

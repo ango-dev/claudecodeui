@@ -246,10 +246,13 @@ test('the quick list always offers each family\'s newest model, whatever its ali
 });
 
 test('the Claude catalog falls back to the static list when Claude Code cannot be read', async () => {
-  const unavailable = new ClaudeProviderModels(async () => null);
+  const unavailable = new ClaudeProviderModels({ loadInitialization: async () => null, readBedrockTarget: async () => null });
   assert.equal(await unavailable.getSupportedModels(), CLAUDE_PREDEFINED_MODELS);
 
-  const available = new ClaudeProviderModels(async () => ({ models: [CLAUDE_CODE_MODELS[2]] as never, commands: [] }));
+  const available = new ClaudeProviderModels({
+    loadInitialization: async () => ({ models: [CLAUDE_CODE_MODELS[2]] as never, commands: [] }),
+    readBedrockTarget: async () => null,
+  });
   assert.equal((await available.getSupportedModels()).OPTIONS[0].label, 'Opus 5.5');
 });
 

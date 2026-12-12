@@ -144,7 +144,8 @@
     "scrollToBottom": "Défiler vers le bas",
     "queue": {
       "append": "Ajouter au message en file d'attente"
-    }
+    },
+    "routeSessionUnresolved": "Cette conversation est encore en cours de chargement. Patientez un instant ou rouvrez-la depuis la barre latérale, puis renvoyez."
   },
   "providerSelection": {
     "title": "Choisissez votre assistant IA",
@@ -254,6 +255,14 @@
     "editAndResend": "Modifier et renvoyer",
     "forkFromHere": "Dupliquer à partir d’ici",
     "answeredBy": "Répondu par {{model}}"
+  },
+  "quote": {
+    "reply": "Citer dans la réponse",
+    "replyInNewSession": "Citer dans une nouvelle session",
+    "copy": "Copier",
+    "menuLabel": "Actions sur le texte sélectionné",
+    "goToSource": "Aller au message cité",
+    "untitledSource": "session précédente"
   },
   "composer": {
     "permissionHeading": "Comment approuver les actions de {{provider}} ?",

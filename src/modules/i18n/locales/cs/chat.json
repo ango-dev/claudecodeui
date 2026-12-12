@@ -185,7 +185,8 @@
       "edit": "Upravit zprávu ve frontě",
       "delete": "Smazat zprávu ve frontě",
       "append": "Přidat ke zprávě ve frontě"
-    }
+    },
+    "routeSessionUnresolved": "Tato konverzace se ještě načítá. Chvíli počkejte, nebo ji znovu otevřete v postranním panelu a odešlete znovu."
   },
   "composer": {
     "reasoning": "Uvažování",
@@ -333,6 +334,14 @@
   "message": {
     "editAndResend": "Upravit a znovu odeslat",
     "forkFromHere": "Rozvětvit odsud"
+  },
+  "quote": {
+    "reply": "Citovat v odpovědi",
+    "replyInNewSession": "Citovat v nové relaci",
+    "copy": "Kopírovat",
+    "menuLabel": "Akce pro vybraný text",
+    "goToSource": "Přejít na citovanou zprávu",
+    "untitledSource": "dřívější relace"
   },
   "export": {
     "trigger": "Exportovat konverzaci",
