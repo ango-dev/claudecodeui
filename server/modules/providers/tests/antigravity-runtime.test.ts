@@ -220,6 +220,35 @@ test('stop sends session/cancel, answers an open permission request cancelled, a
   assert.equal(await antigravityRuntime.abort('no-such-session'), false);
 });
 
+test('every frame of a turn, new or resumed, names the turn\'s app session', async () => {
+  // Only `session_created` carries agy's own id; the gateway swallows it.
+  const steps = [
+    { type: 'thought', chunks: ['hmm'] },
+    { type: 'text', chunks: ['hel', 'lo'] },
+    { type: 'tool', id: 'call_s', name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls' }, output: 'x', permission: true },
+    { type: 'plan', entries: [{ content: 'step', status: 'pending', priority: 'high' }] },
+    { type: 'usage', used: 10, size: 100 },
+  ];
+  const allow = (frame: Frame) => (frame.kind === 'permission_request' ? { allow: true } : undefined);
+  const created = await runTurn({ scenario: { prompts: [steps] }, permissionMode: 'auto', onFrame: allow });
+  const resumed = await runTurn({
+    appSessionId: created.appSessionId,
+    resumeSessionId: created.providerSessionId,
+    scenario: { prompts: [steps] },
+    permissionMode: 'auto',
+    onFrame: allow,
+  });
+  assert.ok(resumed.methods.includes('session/resume'));
+  for (const turn of [created, resumed]) {
+    assert.equal(turn.error, null);
+    for (const kind of ['thinking', 'stream_delta', 'stream_end', 'tool_use', 'tool_result', 'permission_request', 'permission_resolved', 'status', 'complete']) {
+      assert.ok(kinds(turn.frames).includes(kind), `sent ${kind}`);
+    }
+    const strays = turn.frames.filter((frame) => frame.kind !== 'session_created' && frame.sessionId !== turn.appSessionId);
+    assert.deepEqual(strays, []);
+  }
+});
+
 test('a message sent during a turn is steered in as another session/prompt', async () => {
   let steered: Promise<boolean> | null = null;
   const turn = await runTurn({

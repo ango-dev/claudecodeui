@@ -301,6 +301,13 @@ export function useChatSessionState({
   const loadAllOverlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastLoadedSessionKeyRef = useRef<string | null>(null);
   /**
+   * The session id the last `selectedSession` named. A brand-new session runs
+   * before the router selects it, and only then does a missing selection mean
+   * the selection is lagging; once it has been selected, a missing selection
+   * is the user leaving it (another project, say).
+   */
+  const lastSelectedSessionIdRef = useRef<string | null>(selectedSession?.id ?? null);
+  /**
    * Tracks the last processed value from `useProjectsState.newSessionTrigger`.
    *
    * The trigger itself is intentionally increment-only and routed via:
@@ -976,11 +983,14 @@ export function useChatSessionState({
       // A freshly created session can be mid-run before the router has a
       // canonical selectedSession (the URL effect synthesizes one on the
       // next render). Keep the active view intact instead of wiping it — but
-      // only for a response in flight: a session whose turn has ended with
-      // background work still running has a canonical id, so a missing
-      // selection there is a real navigation away.
+      // only for a response in flight that has never been selected: a
+      // session whose turn has ended with background work still running has
+      // a canonical id, and so does one the router already selected, so a
+      // missing selection there is a real navigation away. Keeping that view
+      // showed a running session's reply under whatever project the user
+      // opened next, and sent that project's next message into it.
       const activity = currentSessionId ? processingSessionsRef.current?.get(currentSessionId) : undefined;
-      if (activity && !activity.background) {
+      if (activity && !activity.background && lastSelectedSessionIdRef.current !== currentSessionId) {
         return;
       }
 
@@ -993,6 +1003,8 @@ export function useChatSessionState({
       lastLoadedSessionKeyRef.current = null;
       return;
     }
+
+    lastSelectedSessionIdRef.current = selectedSession.id;
 
     if (!isActive) {
       setIsLoadingSessionMessages(false);

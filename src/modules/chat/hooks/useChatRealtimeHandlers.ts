@@ -283,10 +283,25 @@ export function useChatRealtimeHandlers({
       /*  Provider NormalizedMessage handling                            */
       /* -------------------------------------------------------------- */
 
+      // The gateway stamps every event of a run with its session. One that
+      // names none cannot be placed, and showing it in whichever session is
+      // open would put another session's output there.
+      if (typeof msg.sessionId !== 'string' || !msg.sessionId) {
+        return;
+      }
+      const isFromViewedSession = sid === activeViewSessionId;
+
       // --- Streaming: buffer for performance ---
+      // The buffer is the viewed session's only: this socket also watches the
+      // runs it started in sessions it has since left, and their text joined
+      // into it streamed one session's reply into another.
       if (msg.kind === 'stream_delta') {
         const text = (msg.content as string) || '';
         if (!text) return;
+        if (!isFromViewedSession) {
+          sessionStore.appendRealtime(msg.sessionId, msg as unknown as NormalizedMessage);
+          return;
+        }
         accumulatedStreamRef.current += text;
         if (!streamTimerRef.current) {
           streamTimerRef.current = window.setTimeout(() => {
@@ -296,14 +311,14 @@ export function useChatRealtimeHandlers({
             }
           }, 100);
         }
-        // Also route to store for non-active sessions
-        if (sid && sid !== activeViewSessionId) {
-          sessionStore.appendRealtime(sid, msg as unknown as NormalizedMessage);
-        }
         return;
       }
 
       if (msg.kind === 'stream_end') {
+        if (sid && !isFromViewedSession) {
+          sessionStore.finalizeStreaming(sid);
+          return;
+        }
         if (streamTimerRef.current) {
           clearTimeout(streamTimerRef.current);
           streamTimerRef.current = null;
@@ -366,16 +381,19 @@ export function useChatRealtimeHandlers({
             handledRunIdsRef.current.set(sid, [...handledRunIds, runId].slice(-HANDLED_RUNS_PER_SESSION));
           }
 
-          // Flush any remaining streaming state
-          if (streamTimerRef.current) {
-            clearTimeout(streamTimerRef.current);
-            streamTimerRef.current = null;
+          // Flush any remaining streaming state — the viewed session's own;
+          // another session ending leaves the open one's stream alone.
+          if (isFromViewedSession) {
+            if (streamTimerRef.current) {
+              clearTimeout(streamTimerRef.current);
+              streamTimerRef.current = null;
+            }
+            if (sid && accumulatedStreamRef.current) {
+              sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
+              sessionStore.finalizeStreaming(sid);
+            }
+            accumulatedStreamRef.current = '';
           }
-          if (sid && accumulatedStreamRef.current) {
-            sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
-            sessionStore.finalizeStreaming(sid);
-          }
-          accumulatedStreamRef.current = '';
 
           // `complete` is the unified terminal event — every provider run ends
           // with exactly one, regardless of success, failure, or abort. The

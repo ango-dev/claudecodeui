@@ -7,10 +7,11 @@ import type { Project, ProjectSession, SessionActivityMap } from '@/shared/types
 
 /**
  * Clearing the selection (new chat, project switch) resets the pane — unless
- * the viewed session is mid-response, when the selection is only lagging the
- * router and the view must survive. A session whose turn has ended with
- * background work still running is not mid-response: it is a real session
- * the user is leaving, and the pane must follow.
+ * the viewed session is a brand-new one mid-response that the router has not
+ * selected yet, when the selection is only lagging the router and the view
+ * must survive. A session the router has already selected, or one whose turn
+ * has ended with background work still running, is a real session the user
+ * is leaving, and the pane must follow.
  */
 
 vi.mock('@/shared/api', () => ({
@@ -28,6 +29,13 @@ const project: Project = {
   displayName: 'Repo',
   isStarred: false,
 };
+const otherProject: Project = {
+  projectId: 'project-2',
+  path: '/other',
+  fullPath: '/other',
+  displayName: 'Other',
+  isStarred: false,
+};
 const session: ProjectSession = { id: 'session-a', summary: 'A', lastActivity: '2026-01-01T00:00:00.000Z', messageCount: 1 } as ProjectSession;
 
 const store = {
@@ -43,14 +51,16 @@ const store = {
   getSessionSlot: vi.fn(() => ({ fetchedAt: 1, status: 'idle' as const, total: 0, hasMore: false, offset: 0 })),
 };
 
-async function renderWith(processingSessions: SessionActivityMap) {
+type Props = { selectedProject: Project | null; selectedSession: ProjectSession | null };
+
+async function renderHookWith(processingSessions: SessionActivityMap, initialProps: Props) {
   const { useChatSessionState } = await import('@/modules/chat/hooks/useChatSessionState');
   const resetStreamingState = vi.fn();
   const hook = renderHook(
-    ({ selectedSession }: { selectedSession: ProjectSession | null }) =>
+    ({ selectedProject, selectedSession }: Props) =>
       useChatSessionState({
         isActive: true,
-        selectedProject: project,
+        selectedProject,
         selectedSession,
         ws: null,
         sendMessage: vi.fn(),
@@ -60,15 +70,25 @@ async function renderWith(processingSessions: SessionActivityMap) {
         sessionStore: store as never,
         processingSessions,
       }),
-    { initialProps: { selectedSession: session as ProjectSession | null } },
+    { initialProps },
   );
-  assert.equal(hook.result.current.currentSessionId, 'session-a');
-  resetStreamingState.mockClear();
-  await act(async () => {
-    hook.rerender({ selectedSession: null });
-  });
   return { hook, resetStreamingState };
 }
+
+/** Opens session A, then leaves it for `next` (a project with no session selected). */
+async function leaveSelectedSession(processingSessions: SessionActivityMap, next: Props) {
+  const rendered = await renderHookWith(processingSessions, { selectedProject: project, selectedSession: session });
+  assert.equal(rendered.hook.result.current.currentSessionId, 'session-a');
+  rendered.resetStreamingState.mockClear();
+  await act(async () => {
+    rendered.hook.rerender(next);
+  });
+  return rendered;
+}
+
+const midResponse: SessionActivityMap = new Map([
+  ['session-a', { statusText: null, canInterrupt: true, startedAt: 1 }],
+]);
 
 beforeEach(() => {
   vi.stubGlobal('requestAnimationFrame', () => 0);
@@ -81,19 +101,35 @@ afterEach(() => {
 });
 
 test('leaving a session whose turn has ended, with its background work running, resets the pane', async () => {
-  const { hook, resetStreamingState } = await renderWith(new Map([
+  const { hook, resetStreamingState } = await leaveSelectedSession(new Map([
     ['session-a', { statusText: null, canInterrupt: false, startedAt: 1, background: true, tasks: [] }],
-  ]));
+  ]), { selectedProject: project, selectedSession: null });
 
   assert.equal(hook.result.current.currentSessionId, null);
   assert.equal(resetStreamingState.mock.calls.length, 1);
 });
 
-test('a session mid-response keeps its view while the selection catches up', async () => {
-  const { hook, resetStreamingState } = await renderWith(new Map([
-    ['session-a', { statusText: null, canInterrupt: true, startedAt: 1 }],
-  ]));
+test('a new session mid-response keeps its view while the router has not selected it yet', async () => {
+  const { hook, resetStreamingState } = await renderHookWith(midResponse, { selectedProject: project, selectedSession: null });
+  // The composer allocated the session and sent its first message.
+  await act(async () => {
+    hook.result.current.setCurrentSessionId('session-a');
+  });
+  resetStreamingState.mockClear();
+  // Something else re-renders the pane before the router selects the session.
+  await act(async () => {
+    hook.rerender({ selectedProject: { ...project }, selectedSession: null });
+  });
 
   assert.equal(hook.result.current.currentSessionId, 'session-a');
   assert.equal(resetStreamingState.mock.calls.length, 0);
+});
+
+test('opening another project while a selected session is mid-response leaves that session', async () => {
+  // The reported bug: the reply kept streaming into the pane of the project
+  // opened next, and that project's next message went into the running session.
+  const { hook, resetStreamingState } = await leaveSelectedSession(midResponse, { selectedProject: otherProject, selectedSession: null });
+
+  assert.equal(hook.result.current.currentSessionId, null);
+  assert.equal(resetStreamingState.mock.calls.length, 1);
 });
