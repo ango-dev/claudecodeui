@@ -137,15 +137,6 @@ function readMessageTime(m: NormalizedMessage): number | null {
   return Number.isFinite(time) ? time : null;
 }
 
-function compareMessagesChronologically(a: NormalizedMessage, b: NormalizedMessage): number {
-  const timeA = readMessageTime(a) ?? 0;
-  const timeB = readMessageTime(b) ?? 0;
-  if (timeA !== timeB) {
-    return timeA - timeB;
-  }
-  return 0;
-}
-
 /**
  * The time a row sorts by, which is its own except for one case.
  *
@@ -166,11 +157,19 @@ function readSortTime(message: NormalizedMessage, replacementFloor: number): num
 }
 
 /**
- * A live row as the store keeps it. `liveSortFloor` is client-only: the sort
- * time of the rows that arrived before this one, recorded when a history
- * refresh retires those rows, so the order they implied outlives them.
+ * A live row as the store keeps it. Both fields are client-only, recorded
+ * when a history refresh retires the rows around this one, so the order they
+ * implied outlives them:
+ * - `liveSortAnchorId`: the persisted row drawn right above this one. Its
+ *   time is read again from each refresh, because Cursor and Antigravity
+ *   stamp their whole history at the moment it is read — a time remembered
+ *   from one read is older than every row of the next, and the row it floors
+ *   would jump to the top of the conversation.
+ * - `liveSortFloor`: the sort time of the rows that arrived before this one,
+ *   for when the anchor is not in the next read (Codex gives its rows new ids
+ *   on every read, but does not restamp them).
  */
-type LiveRow = NormalizedMessage & { liveSortFloor?: number };
+type LiveRow = NormalizedMessage & { liveSortFloor?: number; liveSortAnchorId?: string };
 
 type LiveRowPlacement = {
   message: LiveRow;
@@ -178,7 +177,10 @@ type LiveRowPlacement = {
   persistedCopy: NormalizedMessage | null;
   /** Where the row sorts against the persisted transcript. */
   sortTime: number;
-  /** The latest sort time of the rows that arrived before this one. */
+  /**
+   * The time this row may not sort before: the latest sort time of the rows
+   * that arrived before it, and the order a previous refresh recorded on it.
+   */
   floor: number;
 };
 
@@ -210,15 +212,16 @@ function placeLiveRows(
   return realtimeMessages.map((message) => {
     const floorBefore = floor;
     const persistedCopy = serverById.get(message.id) ?? echoCopies.get(message) ?? null;
+    const anchor = message.liveSortAnchorId ? serverById.get(message.liveSortAnchorId) : undefined;
+    const inheritedFloor = (anchor ? readMessageTime(anchor) : null)
+      ?? message.liveSortFloor
+      ?? Number.NEGATIVE_INFINITY;
+    const rowFloor = Math.max(inheritedFloor, floorBefore);
     const sortTime = persistedCopy
       ? readMessageTime(persistedCopy) ?? floorBefore
-      : Math.max(
-        readSortTime(message, replacementFloor),
-        message.liveSortFloor ?? Number.NEGATIVE_INFINITY,
-        floorBefore,
-      );
+      : Math.max(readSortTime(message, replacementFloor), rowFloor);
     floor = Math.max(floorBefore, sortTime);
-    return { message, persistedCopy, sortTime, floor: floorBefore };
+    return { message, persistedCopy, sortTime, floor: rowFloor };
   });
 }
 
@@ -230,96 +233,124 @@ function readNewestServerTime(serverMessages: NormalizedMessage[]): number {
 }
 
 /**
- * Count how many user turns precede `message` in a chronologically merged view
- * of server + realtime rows. Used to match a realtime row to the correct turn
- * on disk when several turns share identical assistant text.
+ * Merges the live rows that are drawn (those without a persisted copy) into
+ * the persisted transcript.
+ *
+ * Merge, rather than sort, the two lists: each is already in its own order
+ * (the transcript's, and arrival), and only where one meets the other is
+ * left to the timestamps. A persisted row comes first on a tie, so a
+ * replacement whose time was floored to the newest persisted row lands after
+ * it, and a persisted row without a usable time stays with the row before it.
  */
-function getUserTurnOrdinalBefore(
-  message: NormalizedMessage,
+function mergeLiveRows(
   serverMessages: NormalizedMessage[],
-  realtimeMessages: NormalizedMessage[],
-): number {
-  const messageTime = readMessageTime(message);
-  let userCount = 0;
-
-  for (const candidate of [...serverMessages, ...realtimeMessages].sort(compareMessagesChronologically)) {
-    if (candidate.id === message.id) {
-      break;
-    }
-
-    const candidateTime = readMessageTime(candidate);
-    if (
-      messageTime !== null
-      && candidateTime !== null
-      && candidateTime > messageTime
+  drawnLiveRows: LiveRowPlacement[],
+): NormalizedMessage[] {
+  const merged: NormalizedMessage[] = [];
+  let serverIndex = 0;
+  for (const { message, sortTime } of drawnLiveRows) {
+    while (
+      serverIndex < serverMessages.length
+      && (readMessageTime(serverMessages[serverIndex]) ?? Number.NEGATIVE_INFINITY) <= sortTime
     ) {
-      break;
+      merged.push(serverMessages[serverIndex++]);
     }
-
-    if (candidate.kind === 'text' && candidate.role === 'user') {
-      userCount++;
-    }
+    merged.push(message);
   }
-
-  return Math.max(0, userCount - 1);
+  while (serverIndex < serverMessages.length) {
+    merged.push(serverMessages[serverIndex++]);
+  }
+  return merged;
 }
 
-function findServerTurnRangeByOrdinal(
-  serverMessages: NormalizedMessage[],
-  turnOrdinal: number,
-): { start: number; end: number } | null {
-  let userCount = -1;
-  let start = -1;
+function isUserTurnRow(message: NormalizedMessage): boolean {
+  return message.kind === 'text' && message.role === 'user';
+}
 
-  for (let index = 0; index < serverMessages.length; index++) {
-    const message = serverMessages[index];
-    if (message.kind === 'text' && message.role === 'user') {
-      userCount++;
-      if (userCount === turnOrdinal) {
-        start = index;
-        break;
+/** Where a drawn live row sits in the merged transcript. */
+type LiveRowContext = {
+  /**
+   * Index in the persisted transcript of the prompt that opens the turn the
+   * row is drawn in; -1 above the first persisted prompt (a page that starts
+   * partway through a turn). `null` when the prompt above it is live only:
+   * that turn is not saved yet, so nothing saved can stand for the row.
+   */
+  turnStart: number | null;
+  /** The persisted row drawn right above it. */
+  anchor: NormalizedMessage | null;
+};
+
+/**
+ * Reads, for every drawn live row, the turn it is drawn in and the persisted
+ * row above it, from the same merged order the chat draws.
+ *
+ * The turn used to be counted on the rows' raw timestamps, over both the
+ * optimistic echo of the prompt and the persisted copy that stands for it.
+ * Once both were present every live reply was taken for the next turn's, so
+ * its saved copy — read back under another id than it streamed with by Codex,
+ * Cursor, OpenCode and Antigravity — never retired it. The reply stayed drawn
+ * next to its copy, and above the whole conversation once a history stamped
+ * at read time was read again.
+ */
+function readLiveRowContexts(
+  serverMessages: NormalizedMessage[],
+  placements: LiveRowPlacement[],
+): Map<NormalizedMessage, LiveRowContext> {
+  const serverIndexes = new Map(serverMessages.map((message, index) => [message, index]));
+  const drawnLiveRows = placements.filter((placement) => !placement.persistedCopy);
+  const contexts = new Map<NormalizedMessage, LiveRowContext>();
+  let turnStart: number | null = -1;
+  let anchor: NormalizedMessage | null = null;
+
+  for (const message of mergeLiveRows(serverMessages, drawnLiveRows)) {
+    const serverIndex = serverIndexes.get(message);
+    if (serverIndex !== undefined) {
+      anchor = message;
+      if (isUserTurnRow(message)) {
+        turnStart = serverIndex;
       }
+      continue;
     }
+    if (isUserTurnRow(message)) {
+      turnStart = null;
+    }
+    contexts.set(message, { turnStart, anchor });
   }
 
-  if (start < 0) {
+  return contexts;
+}
+
+/**
+ * The row of the persisted turn opened at `turnStart` that stands for this
+ * live one: the same assistant text (a reply, finalized or still streaming)
+ * or the same thought. Matching only within the turn keeps a reply that
+ * repeats an earlier turn's word for word ("Done.") until its own copy is
+ * saved.
+ */
+function findSavedCopyInTurn(
+  message: NormalizedMessage,
+  serverMessages: NormalizedMessage[],
+  turnStart: number | null,
+): NormalizedMessage | null {
+  const content = (message.content || '').trim();
+  if (turnStart === null || !content) {
     return null;
   }
 
-  let end = serverMessages.length;
-  for (let index = start + 1; index < serverMessages.length; index++) {
-    if (serverMessages[index].kind === 'text' && serverMessages[index].role === 'user') {
-      end = index;
+  const isThought = message.kind === 'thinking';
+  for (let index = turnStart + 1; index < serverMessages.length; index++) {
+    const serverMessage = serverMessages[index];
+    if (isUserTurnRow(serverMessage)) {
       break;
     }
+    const isSameKind = isThought
+      ? serverMessage.kind === 'thinking'
+      : serverMessage.kind === 'text' && serverMessage.role === 'assistant';
+    if (isSameKind && (serverMessage.content || '').trim() === content) {
+      return serverMessage;
+    }
   }
-
-  return { start, end };
-}
-
-function isAssistantTextEchoedInSameTurnOnServer(
-  message: NormalizedMessage,
-  serverMessages: NormalizedMessage[],
-  realtimeMessages: NormalizedMessage[],
-): boolean {
-  const assistantText = (message.content || '').trim();
-  if (!assistantText) {
-    return false;
-  }
-
-  const turnOrdinal = getUserTurnOrdinalBefore(message, serverMessages, realtimeMessages);
-  const turnRange = findServerTurnRangeByOrdinal(serverMessages, turnOrdinal);
-  if (!turnRange) {
-    return false;
-  }
-
-  return serverMessages
-    .slice(turnRange.start + 1, turnRange.end)
-    .some((serverMessage) =>
-      serverMessage.kind === 'text'
-      && serverMessage.role === 'assistant'
-      && (serverMessage.content || '').trim() === assistantText,
-    );
+  return null;
 }
 
 /**
@@ -373,53 +404,82 @@ function pruneRealtimeSupersededByServer(
     return realtimeMessages;
   }
 
-  const placements = placeLiveRows(serverMessages, realtimeMessages, readNewestServerTime(serverMessages));
-  const kept: LiveRow[] = [];
+  const newestServerTime = readNewestServerTime(serverMessages);
+  const placements = placeLiveRows(serverMessages, realtimeMessages, newestServerTime);
+  const contexts = readLiveRowContexts(serverMessages, placements);
+  /** Each kept row as it was, and as it is about to be stored. */
+  const kept: Array<{ original: LiveRow; row: LiveRow }> = [];
+  let retiredFloor = Number.NEGATIVE_INFINITY;
 
   for (const { message, persistedCopy, floor } of placements) {
-    if (persistedCopy || !isLiveRowStillNeeded(message, serverMessages, realtimeMessages)) {
+    const standIn = persistedCopy
+      ?? findPersistedStandIn(message, serverMessages, contexts.get(message)?.turnStart ?? null);
+    if (standIn) {
+      retiredFloor = Math.max(retiredFloor, readMessageTime(standIn) ?? Number.NEGATIVE_INFINITY);
       continue;
     }
     // The rows before this one may be the ones dropped here, so the order
     // they implied is written onto it — a reply stays below the persisted
     // prompt that retired its echo even when the provider stamped that prompt
-    // later than the reply.
-    const inheritedFloor = Math.max(floor, message.liveSortFloor ?? Number.NEGATIVE_INFINITY);
+    // later than the reply, and a row stays below the saved copy of a reply
+    // that arrived before it.
+    const rowFloor = Math.max(floor, retiredFloor);
     const ownTime = readMessageTime(message) ?? Number.NEGATIVE_INFINITY;
-    kept.push(
-      inheritedFloor > ownTime && inheritedFloor !== message.liveSortFloor
-        ? { ...message, liveSortFloor: inheritedFloor }
-        : message,
-    );
+    const liveSortFloor = rowFloor > ownTime ? rowFloor : undefined;
+    // Placed on its floor alone; the anchor is recorded below, from where
+    // the row is now drawn.
+    kept.push({ original: message, row: withLiveOrder(message, liveSortFloor, undefined) });
   }
 
-  return kept;
+  // The persisted row drawn right above each kept row is where the next read
+  // puts it back, whatever times that read stamps the history with.
+  const keptRows = kept.map(({ row }) => row);
+  const contextsAfter = readLiveRowContexts(serverMessages, placeLiveRows(serverMessages, keptRows, newestServerTime));
+  return kept.map(({ original, row }) => {
+    const liveSortAnchorId = contextsAfter.get(row)?.anchor?.id;
+    return liveSortAnchorId === original.liveSortAnchorId && row.liveSortFloor === original.liveSortFloor
+      ? original
+      : withLiveOrder(row, row.liveSortFloor, liveSortAnchorId);
+  });
 }
 
-function isLiveRowStillNeeded(
+/** A copy of a live row carrying only the order fields that are set. */
+function withLiveOrder(message: LiveRow, liveSortFloor: number | undefined, liveSortAnchorId: string | undefined): LiveRow {
+  const row: LiveRow = { ...message };
+  delete row.liveSortFloor;
+  delete row.liveSortAnchorId;
+  if (liveSortFloor !== undefined) row.liveSortFloor = liveSortFloor;
+  if (liveSortAnchorId !== undefined) row.liveSortAnchorId = liveSortAnchorId;
+  return row;
+}
+
+/**
+ * The persisted row that stands for a live one, or `null` while the live row
+ * is still the only copy: a reply or thought by its text within its turn, a
+ * tool call by its id. A user row is retired only by the copy
+ * `placeLiveRows` pairs it with.
+ */
+function findPersistedStandIn(
   message: NormalizedMessage,
   serverMessages: NormalizedMessage[],
-  realtimeMessages: NormalizedMessage[],
-): boolean {
-  if (message.kind === 'stream_delta' || message.id === `__streaming_${message.sessionId}`) {
-    return !isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, realtimeMessages);
-  }
-
-  if (message.kind === 'text' && message.role === 'assistant') {
-    return !isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, realtimeMessages);
-  }
-
-  if (message.kind === 'text' && message.role === 'user') {
-    return true;
+  turnStart: number | null,
+): NormalizedMessage | null {
+  if (
+    message.kind === 'stream_delta'
+    || message.id === `__streaming_${message.sessionId}`
+    || (message.kind === 'text' && message.role === 'assistant')
+    || message.kind === 'thinking'
+  ) {
+    return findSavedCopyInTurn(message, serverMessages, turnStart);
   }
 
   if (message.kind === 'tool_use' && message.toolId) {
-    if (serverMessages.some((serverMessage) => serverMessage.kind === 'tool_use' && serverMessage.toolId === message.toolId)) {
-      return false;
-    }
+    return serverMessages.find((serverMessage) => (
+      serverMessage.kind === 'tool_use' && serverMessage.toolId === message.toolId
+    )) ?? null;
   }
 
-  return true;
+  return null;
 }
 
 function computeMerged(server: NormalizedMessage[], realtime: NormalizedMessage[]): NormalizedMessage[] {
@@ -430,33 +490,14 @@ function computeMerged(server: NormalizedMessage[], realtime: NormalizedMessage[
     return dedupeAdjacentAssistantEchoes(realtime);
   }
 
-  const liveRows = placeLiveRows(server, realtime, readNewestServerTime(server))
+  const drawnLiveRows = placeLiveRows(server, realtime, readNewestServerTime(server))
     .filter((placement) => !placement.persistedCopy);
 
-  if (liveRows.length === 0) {
+  if (drawnLiveRows.length === 0) {
     return dedupeAdjacentAssistantEchoes(server);
   }
 
-  // Merge, rather than sort, the two lists: each is already in its own order
-  // (the transcript's, and arrival), and only where one meets the other is
-  // left to the timestamps. A persisted row comes first on a tie, so a
-  // replacement whose time was floored to the newest persisted row lands after
-  // it, and a persisted row without a usable time stays with the row before it.
-  const merged: NormalizedMessage[] = [];
-  let serverIndex = 0;
-  for (const { message, sortTime } of liveRows) {
-    while (
-      serverIndex < server.length
-      && (readMessageTime(server[serverIndex]) ?? Number.NEGATIVE_INFINITY) <= sortTime
-    ) {
-      merged.push(server[serverIndex++]);
-    }
-    merged.push(message);
-  }
-  while (serverIndex < server.length) {
-    merged.push(server[serverIndex++]);
-  }
-  return dedupeAdjacentAssistantEchoes(merged);
+  return dedupeAdjacentAssistantEchoes(mergeLiveRows(server, drawnLiveRows));
 }
 
 /**
@@ -955,8 +996,11 @@ export function useSessionStore() {
     };
     const idx = slot.realtimeMessages.findIndex(m => m.id === streamId);
     if (idx >= 0) {
+      // A history read during the stream may have recorded where the row
+      // belongs (its prompt's echo is gone by then); more text keeps it there.
+      const { liveSortFloor, liveSortAnchorId } = slot.realtimeMessages[idx] as LiveRow;
       slot.realtimeMessages = [...slot.realtimeMessages];
-      slot.realtimeMessages[idx] = msg;
+      slot.realtimeMessages[idx] = withLiveOrder(msg, liveSortFloor, liveSortAnchorId);
     } else {
       slot.realtimeMessages = [...slot.realtimeMessages, msg];
     }
