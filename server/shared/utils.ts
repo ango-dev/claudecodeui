@@ -139,7 +139,8 @@ export function asyncHandler(
  * oldest message with it to check and send it. Sharing it means the queue only
  * accepts what the dispatcher will send. Messages from before attachments
  * existed hold image-only descriptors in `images`; they are read as
- * `attachments`. `options` is kept only when it is a plain object. Other fields
+ * `attachments`. `options` is kept only when it is a plain object, and
+ * `separate` ("Queue separately") only when it is exactly `true`. Other fields
  * (such as the queue entry's `id`) are not carried over.
  */
 export function readQueuedChatMessage(value: unknown): QueuedChatMessage | null {
@@ -159,7 +160,13 @@ export function readQueuedChatMessage(value: unknown): QueuedChatMessage | null 
   const options = record.options && typeof record.options === 'object' && !Array.isArray(record.options)
     ? record.options as Record<string, unknown>
     : undefined;
-  return { content, ...(options ? { options } : {}), attachments };
+  return {
+    content,
+    ...(options ? { options } : {}),
+    attachments,
+    // Only a literal `true` counts, so a stray truthy value cannot split the queue.
+    ...(record.separate === true ? { separate: true as const } : {}),
+  };
 }
 
 // ---------------------------

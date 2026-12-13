@@ -829,6 +829,73 @@ test('slash commands split the combined queue into turns, in order', async () =>
   });
 });
 
+test('a separately queued message goes as its own turn, and the plain messages after it combine', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    sessionDraftsDb.saveDraft(userId, SESSION_ID, {
+      text: '',
+      queuedMessages: [
+        { id: 'q-a', content: 'A' },
+        { id: 'q-b', content: 'B' },
+        { id: 'q-s', content: 'on its own', separate: true },
+        { id: 'q-c', content: 'C' },
+        { id: 'q-d', content: 'D' },
+      ],
+    });
+    const tab = openTab();
+    chatRunRegistry.setViewedSessions(tab as never, [SESSION_ID]);
+
+    const runs: RunCall[] = [];
+    const runtime = createRuntime(runs);
+    assert.equal(await dispatchQueuedMessages(runtime), 1);
+    // The flag survives the claim: what is left still holds it.
+    const left = sessionDraftsDb.getDrafts(userId)[0]?.queuedMessages as Array<{ id: string; separate?: boolean }>;
+    assert.deepEqual(left.map((message) => [message.id, message.separate === true]), [['q-s', true], ['q-c', false], ['q-d', false]]);
+
+    assert.equal(await dispatchQueuedMessages(runtime), 1);
+    assert.equal(await dispatchQueuedMessages(runtime), 1);
+    assert.equal(await dispatchQueuedMessages(runtime), 0);
+
+    assert.deepEqual(runs.map((run) => run.command), ['A\n\nB', 'on its own', 'C\n\nD']);
+    // Each turn names exactly the queued messages it took, so the tab drops the right cards.
+    const prompts = tab.frames.filter((frame) => frame.isTurnPrompt === true);
+    assert.deepEqual(prompts.map((prompt) => prompt.queuedMessageIds), [['q-a', 'q-b'], ['q-s'], ['q-c', 'q-d']]);
+    assert.deepEqual(sessionDraftsDb.getDrafts(userId), []);
+  });
+});
+
+test('claiming and putting back a separately queued message keeps it separate', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    sessionDraftsDb.appendQueuedMessage(userId, SESSION_ID, { id: 's', content: 'alone', separate: true }, 50);
+    sessionDraftsDb.appendQueuedMessage(userId, SESSION_ID, { id: 'a', content: 'plain' }, 50);
+    const [candidate] = sessionDraftsDb.listQueuedMessages();
+    const claimed = sessionDraftsDb.claimQueuedMessages(candidate!, 1);
+    assert.deepEqual(claimed, [{ id: 's', content: 'alone', separate: true }]);
+
+    sessionDraftsDb.restoreQueuedMessages(userId, SESSION_ID, claimed!);
+    const [restored] = sessionDraftsDb.listQueuedMessages();
+    assert.deepEqual(restored!.queuedMessages, [
+      { id: 's', content: 'alone', separate: true },
+      { id: 'a', content: 'plain' },
+    ]);
+    // And the next plan still sends it alone.
+    assert.equal(planQueuedTurn(restored!.queuedMessages, true).count, 1);
+  });
+});
+
+test('a separately queued message stored by a legacy single-queue save is still sent alone', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    // A tab from before the queue took several replaces the queue with one message.
+    sessionDraftsDb.saveDraft(userId, SESSION_ID, { text: '', queuedMessages: [{ content: 'legacy', separate: true }] });
+    sessionDraftsDb.appendQueuedMessage(userId, SESSION_ID, { id: 'next', content: 'next' }, 50);
+
+    const runs: RunCall[] = [];
+    const runtime = createRuntime(runs);
+    assert.equal(await dispatchQueuedMessages(runtime), 1);
+    assert.equal(await dispatchQueuedMessages(runtime), 1);
+    assert.deepEqual(runs.map((run) => run.command), ['legacy', 'next']);
+  });
+});
+
 test('a combined turn that would stop background work is held whole, judged by its last message\'s options', async () => {
   await withIsolatedDatabase(async (userId) => {
     sessionDraftsDb.saveDraft(userId, SESSION_ID, {
@@ -905,6 +972,40 @@ test('planQueuedTurn sends a leading command alone and stops a run before a comm
     planQueuedTurn([{ content: 'A', options: { model: 'a' } }, { content: '/cost', options: { model: 'cmd' } }], true).turn?.options?.model,
     'a',
   );
+});
+
+test('planQueuedTurn sends a separately queued message alone, wherever it falls', () => {
+  // At the front: it is the whole turn, and the plain message behind it does not merge into it.
+  assert.deepEqual(planQueuedTurn([{ content: 'S', separate: true }, { content: 'A' }, { content: 'B' }], true), {
+    count: 1,
+    turn: { content: 'S', attachments: [], separate: true },
+  });
+  // In the middle: the run before it stops at it, like at a command.
+  assert.deepEqual(planQueuedTurn([{ content: 'A' }, { content: 'B' }, { content: 'S', separate: true }, { content: 'C' }], true), {
+    count: 2,
+    turn: { content: 'A\n\nB', attachments: [] },
+  });
+  // At the end: everything before it still combines.
+  assert.equal(planQueuedTurn([{ content: 'A' }, { content: 'B' }, { content: 'S', separate: true }], true).count, 2);
+  // Two in a row go one per turn.
+  assert.equal(planQueuedTurn([{ content: 'S1', separate: true }, { content: 'S2', separate: true }], true).count, 1);
+  // Its options are its own, not borrowed from the run before it.
+  assert.equal(
+    planQueuedTurn([{ content: 'A', options: { model: 'a' } }, { content: 'S', separate: true, options: { model: 's' } }], true).turn?.options?.model,
+    'a',
+  );
+  // Only a literal true separates.
+  assert.equal(planQueuedTurn([{ content: 'A' }, { content: 'B', separate: 'yes' }], true).count, 2);
+  // Unreadable entries ahead of it are taken along, as ahead of a command.
+  assert.deepEqual(planQueuedTurn([{ content: '' }, { content: 'S', separate: true }, { content: 'A' }], true), {
+    count: 2,
+    turn: { content: 'S', attachments: [], separate: true },
+  });
+  // With combining off every message goes alone anyway; the flag changes nothing.
+  assert.deepEqual(planQueuedTurn([{ content: 'A' }, { content: 'S', separate: true }], false), {
+    count: 1,
+    turn: { content: 'A', attachments: [] },
+  });
 });
 
 test('planQueuedTurn with combining off takes the oldest message alone, unchanged', () => {

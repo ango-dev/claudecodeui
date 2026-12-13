@@ -29,6 +29,8 @@ export type StoredQueuedMessage = {
    * File objects, they can follow a queued message across session switches.
    */
   attachments?: unknown[];
+  /** "Queue separately": the server sends it as a turn of its own even while combining. Kept only when true. */
+  separate?: boolean;
 };
 
 type DraftRecord = {

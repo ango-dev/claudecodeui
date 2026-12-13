@@ -1369,16 +1369,20 @@ export type CreateCredentialResult = {
  * `content` is the message text, `attachments` the JSON-safe descriptors
  * returned by POST /api/assets/files, and `options` the composer's send options
  * (model, effort, permission mode, ...) captured when it was queued.
- * `session_drafts.queued_message` stores a list of these, oldest first, each
- * also carrying the client id it is removed by; the dispatcher sends one per
- * turn. Produced by `readQueuedChatMessage`, which the User module uses to
- * validate a message before queueing it and the Scheduled Messages dispatcher
- * uses to read the one it sends.
+ * `separate` is set (only ever to `true`) when the user chose "Queue
+ * separately": with "Combine queued messages" on, such a message is still sent
+ * as a turn of its own, never merged with the messages queued before or after
+ * it (see planQueuedTurn). `session_drafts.queued_message` stores a list of
+ * these, oldest first, each also carrying the client id it is removed by; the
+ * dispatcher sends one per turn. Produced by `readQueuedChatMessage`, which the
+ * User module uses to validate a message before queueing it and the Scheduled
+ * Messages dispatcher uses to read the one it sends.
  */
 export type QueuedChatMessage = {
   content: string;
   options?: Record<string, unknown>;
   attachments: unknown[];
+  separate?: true;
 };
 
 // ---------------------------

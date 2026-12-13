@@ -179,6 +179,7 @@ export default function QueuedMessageRow({
     return (
       <QueuedMessageMergedCard
         queuedDrafts={queuedDrafts}
+        onEdit={onEdit}
         onDelete={onDelete}
         onEditAll={onEditAll}
         onDeleteAll={onDeleteAll}

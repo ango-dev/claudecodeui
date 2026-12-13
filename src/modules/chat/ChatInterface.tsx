@@ -308,6 +308,7 @@ function ChatInterface({
     deleteQueuedDraft,
     editAllQueuedDrafts,
     deleteAllQueuedDrafts,
+    requeuesSeparately,
     pendingSteers,
     handleSteerOutcome,
     handleVoiceTranscript,
@@ -816,6 +817,7 @@ function ChatInterface({
           combineQueuedMessages={combineQueuedMessages}
           onEditAllQueuedDrafts={editAllQueuedDrafts}
           onDeleteAllQueuedDrafts={deleteAllQueuedDrafts}
+          requeuesSeparately={requeuesSeparately}
           onSendMenuChoice={handleSendMenuChoice}
           supportsSteering={supportsSteering}
           pendingSteers={pendingSteers}

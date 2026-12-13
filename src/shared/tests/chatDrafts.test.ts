@@ -312,3 +312,32 @@ test('messages the server sent drop from the queue here without a request', asyn
   // It already took them out of its own copy; an unqueue would be a wasted round trip.
   assert.deepEqual(queueRequests, []);
 });
+
+test('a separately queued message keeps its flag through the append, the mirror and a hydrate', async () => {
+  const store = await loadStore();
+  await store.appendQueuedMessage('session-a', { id: 'q-s', content: 'on its own', separate: true });
+  await store.appendQueuedMessage('session-a', { id: 'q-p', content: 'plain' });
+
+  // Sent to the server with the flag, and only on the message that has it.
+  assert.deepEqual(queueRequests.map((request) => request[2]), [
+    { id: 'q-s', content: 'on its own', separate: true },
+    { id: 'q-p', content: 'plain' },
+  ]);
+  assert.deepEqual(store.readQueuedMessages('session-a').map((message) => [message.id, message.separate === true]), [
+    ['q-s', true],
+    ['q-p', false],
+  ]);
+
+  // The next page load's first paint reads it from the mirror.
+  const reloaded = await loadStore();
+  assert.equal(reloaded.readQueuedMessages('session-a')[0]?.separate, true);
+
+  // Queued on another device: the hydrate brings the flag along.
+  serverDrafts = [{
+    scope: 'session-b',
+    text: '',
+    queuedMessages: [{ id: 'remote', content: 'from the phone', options: {}, attachments: [], separate: true }],
+  }];
+  await reloaded.hydrateChatDrafts();
+  assert.equal(reloaded.readQueuedMessages('session-b')[0]?.separate, true);
+});

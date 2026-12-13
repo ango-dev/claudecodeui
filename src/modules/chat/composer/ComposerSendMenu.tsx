@@ -19,7 +19,7 @@ const isApplePlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.te
 const SIDE_QUESTION_SHORTCUT = isApplePlatform ? '⌥↵' : 'Alt+↵';
 
 export type ComposerSendMenuState = 'responding' | 'background';
-export type ComposerSendMenuChoice = 'queue' | 'steer' | 'sideQuestion' | 'stop' | 'send';
+export type ComposerSendMenuChoice = 'queue' | 'queueSeparately' | 'steer' | 'sideQuestion' | 'stop' | 'send';
 
 type ComposerSendMenuProps = {
   /** Whether a turn is still being written, or only background work runs. */
@@ -34,6 +34,10 @@ type ComposerSendMenuProps = {
   supportsSideQuestions?: boolean;
   /** Same gate for the Steer row: whether the provider can take a message into the turn being written. Only `responding` has a turn to steer, so the row never shows for background work. */
   supportsSteering?: boolean;
+  /** Whether to offer "Queue separately" beside Queue: only while queued messages are combined, since with combining off Queue already sends each message as its own turn. Defaults to false so callers that never combine are unchanged. */
+  offersQueueSeparately?: boolean;
+  /** The composer holds a message pulled back from one queued separately, so Enter queues it separately: the Enter hint moves from Queue to Queue separately. */
+  enterQueuesSeparately?: boolean;
   /** Mirrors the composer's "send with Ctrl+Enter" setting, so Queue's hint names the key that actually sends; defaults to false, Enter-to-send, like the composer's own default. */
   sendByCtrlEnter?: boolean;
   /** Placement of the trigger; the composer sets it beside the send button inside the message box. */
@@ -57,14 +61,15 @@ function ShortcutHint({ children }: { children: string }) {
 /**
  * Rendered by chat's ChatComposer as a caret beside the send button while a
  * turn is written and there is something to send: the button and Enter keep
- * queueing, and the caret offers the other ways to send. The `background`
+ * queueing, and the caret offers the other ways to send — among them, while
+ * queued messages are combined, queueing this one as a message of its own. The `background`
  * state (Send anyway over background work) is kept for callers that ask
  * before sending; the composer asks with its dialog instead, and only when
  * sending would stop the work. The destructive choice (Stop, or Send anyway)
  * is last and red, as in the background-send dialog, so a tap on the first row
  * can never stop or override anything.
  */
-export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, supportsSideQuestions = false, supportsSteering = false, canAbortSession = true, sendByCtrlEnter = false, className, onSelect }: ComposerSendMenuProps) {
+export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, supportsSideQuestions = false, supportsSteering = false, offersQueueSeparately = false, enterQueuesSeparately = false, canAbortSession = true, sendByCtrlEnter = false, className, onSelect }: ComposerSendMenuProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
   const close = useCallback(() => setIsOpen(false), []);
@@ -89,9 +94,13 @@ export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, 
   // Enter only queues while a turn is written; during background work it
   // opens the "send anyway?" confirm dialog instead, so Queue gets no hint
   // there, matching that row's own description above.
-  const queueShortcut = state === 'responding'
+  const enterShortcut = state === 'responding'
     ? (sendByCtrlEnter ? (isApplePlatform ? '⌘↵' : 'Ctrl+↵') : '↵')
     : null;
+  // The hint goes on whichever queue row Enter does right now.
+  const separateShortcutShown = offersQueueSeparately && enterQueuesSeparately;
+  const queueShortcut = separateShortcutShown ? null : enterShortcut;
+  const queueSeparatelyShortcut = separateShortcutShown ? enterShortcut : null;
   // Esc stops a running turn; background work has no key for Send anyway,
   // so the last row's hint follows the same gate as Queue's.
   const lastShortcut = state === 'responding' ? 'esc' : null;
@@ -131,8 +140,21 @@ export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, 
             trailing={queueShortcut ? <ShortcutHint>{queueShortcut}</ShortcutHint> : undefined}
             onSelect={() => select('queue')}
           />
+          {offersQueueSeparately && (
+            // Right under Queue, which it differs from only in that this
+            // message is never merged with the queued messages around it.
+            <ComposerMenuItem
+              disabled={!hasInput}
+              isSelected={false}
+              role="menuitem"
+              label={t('sendMenu.queueSeparately.label', { defaultValue: 'Queue separately' })}
+              description={t('sendMenu.queueSeparately.description', { defaultValue: 'Send as its own message when this turn ends' })}
+              trailing={queueSeparatelyShortcut ? <ShortcutHint>{queueSeparatelyShortcut}</ShortcutHint> : undefined}
+              onSelect={() => select('queueSeparately')}
+            />
+          )}
           {state === 'responding' && supportsSteering && (
-            // Right under Queue: both send the message to this session, and
+            // Under the queue rows: all send the message to this session, and
             // differ only in when it is read. The first row stays Queue, so a
             // tap that lands early still does the safe thing.
             <ComposerMenuItem

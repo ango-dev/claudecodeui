@@ -95,16 +95,26 @@ function isSlashCommand(message: QueuedChatMessage): boolean {
 }
 
 /**
+ * Whether a message is sent as a turn of its own even while combining: a
+ * slash command, or a message the user queued with "Queue separately".
+ */
+function isSentAlone(message: QueuedChatMessage): boolean {
+  return message.separate === true || isSlashCommand(message);
+}
+
+/**
  * Plans the next turn from a session's queue (`queue`, oldest first).
  *
  * Without `combine`, the turn is the oldest entry alone. With it, the turn is
- * the oldest entry plus those after it, up to (not including) the first slash
- * command: their contents joined by a blank line (blank contents, such as an
+ * the oldest entry plus those after it, up to (not including) the first one
+ * that is sent alone — a slash command, or a message queued separately: their
+ * contents joined by a blank line (blank contents, such as an
  * attachments-only entry's, are left out rather than adding empty lines),
  * their attachments in order, and the send options of the last of them — the
- * most recent composer settings. A command at the front goes alone, since a
- * command cannot share its turn with other text. Unreadable entries are taken
- * along wherever they fall and contribute nothing.
+ * most recent composer settings. One sent alone at the front is the whole
+ * turn, so nothing queued behind it merges into it either; the plain messages
+ * after it combine with each other on the next pass. Unreadable entries are
+ * taken along wherever they fall and contribute nothing.
  *
  * Exported for the scheduled-messages tests, which check the planning
  * directly.
@@ -121,9 +131,9 @@ export function planQueuedTurn(queue: unknown[], combine: boolean): QueuedTurnPl
   let count = 0;
   for (const entry of queue) {
     const message = readQueuedChatMessage(entry);
-    if (message && isSlashCommand(message)) {
+    if (message && isSentAlone(message)) {
       if (included.length === 0) {
-        // A command at the front is its own turn.
+        // One sent alone at the front is its own turn.
         included.push(message);
         count += 1;
       }

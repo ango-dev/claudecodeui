@@ -188,7 +188,8 @@
       "ctrlEnter": "{{send}} to send • {{newLine}} for new line • Tab to change modes • / for slash commands",
       "enter": "Enter to send • {{newLine}} for new line • Tab to change modes • / for slash commands",
       "queue": "Enter to queue your next message",
-      "appendQueued": "Enter to add to the queued message"
+      "appendQueued": "Enter to add to the queued message",
+      "queueSeparately": "Enter to queue it again as its own message"
     },
     "clickToChangeMode": "Click to change permission mode (or press Tab in input)",
     "showAllCommands": "Show all commands",
@@ -196,6 +197,7 @@
     "scrollToBottom": "Scroll to bottom",
     "queue": {
       "sendNext": "Queue next message",
+      "sendSeparately": "Queue as its own message",
       "label": "Queued",
       "willSend": "Will send when this finishes",
       "willSendInOrder": "Sends in order when this finishes",
@@ -205,16 +207,15 @@
       "attachments_other": "{{count}} files",
       "edit": "Edit queued message",
       "delete": "Delete queued message",
-      "followUps_one": "{{count}} follow-up",
-      "followUps_other": "{{count}} follow-ups",
       "willSendCombined": "Sends as one message when this finishes",
-      "willSendAsMessages_one": "Sends as {{count}} message when this finishes",
-      "willSendAsMessages_other": "Sends as {{count}} messages when this finishes",
+      "messageCount_one": "{{count}} message",
+      "messageCount_other": "{{count}} messages",
       "separate": "Sent on its own",
       "separateHint": "Commands cannot be merged, so this one is sent as its own message",
+      "queuedSeparatelyHint": "Queued separately, so it is sent as its own message",
       "editAll": "Edit all queued messages",
       "deleteAll": "Delete all queued messages",
-      "mergedLabel": "Queued follow-ups, as they will be sent",
+      "mergedLabel": "Queued messages, as they will be sent",
       "append": "Add to queued message"
     },
     "steer": {
@@ -335,6 +336,10 @@
       "label": "Queue",
       "descriptionResponding": "Send when this turn ends",
       "descriptionBackground": "Send when the background work ends"
+    },
+    "queueSeparately": {
+      "label": "Queue separately",
+      "description": "Send as its own message when this turn ends"
     },
     "steer": {
       "label": "Steer",

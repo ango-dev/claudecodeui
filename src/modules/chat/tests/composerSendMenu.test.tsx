@@ -18,7 +18,7 @@ import ComposerSendMenu from '@/modules/chat/composer/ComposerSendMenu';
  */
 
 type SendMenuState = 'responding' | 'background';
-type SendMenuChoice = 'queue' | 'steer' | 'sideQuestion' | 'stop' | 'send';
+type SendMenuChoice = 'queue' | 'queueSeparately' | 'steer' | 'sideQuestion' | 'stop' | 'send';
 
 // Every test but the capability-gate ones draws the menu for a provider that
 // answers side questions; the component's default is false until the
@@ -52,7 +52,8 @@ const open = () => {
 const items = (menu: HTMLElement) => Array.from(menu.querySelectorAll<HTMLElement>('[role^="menuitem"]'));
 const labelOf = (item: HTMLElement) => {
   const text = item.textContent ?? '';
-  for (const label of ['Queue', 'Side question', 'Stop', 'Send anyway']) {
+  // Longest first: "Queue separately" also starts with "Queue".
+  for (const label of ['Queue separately', 'Queue', 'Side question', 'Stop', 'Send anyway']) {
     if (text.startsWith(label)) return label;
   }
   return text;
@@ -280,4 +281,65 @@ test('every hint, wherever it appears, gates on hover and a fine pointer', () =>
     const hint = hintClass(item(menu, label));
     assert.ok(hint.includes('[@media(hover:hover)_and_(pointer:fine)]:inline-block'), `${label}'s hint carries the gate, got: ${hint}`);
   }
+});
+
+// "Queue separately": queues the message as a turn of its own. Offered only
+// while queued messages are combined (with combining off, Queue already does
+// that), right under Queue, with Queue's input rule.
+const renderWithQueueSeparately = (state: SendMenuState, hasInput: boolean, enterQueuesSeparately = false) => {
+  const onSelect = vi.fn<(choice: SendMenuChoice) => void>();
+  render(
+    <ComposerSendMenu
+      state={state}
+      hasInput={hasInput}
+      supportsSideQuestions
+      offersQueueSeparately
+      enterQueuesSeparately={enterQueuesSeparately}
+      onSelect={onSelect}
+    />,
+  );
+  return { onSelect };
+};
+
+test('Queue separately sits right under Queue in both states, and is left out unless offered', () => {
+  for (const state of ['responding', 'background'] as const) {
+    const onSelect = vi.fn<(choice: SendMenuChoice) => void>();
+    const { unmount } = render(<ComposerSendMenu state={state} hasInput supportsSideQuestions offersQueueSeparately onSelect={onSelect} />);
+    const menu = open();
+    const last = state === 'responding' ? 'Stop' : 'Send anyway';
+    assert.deepEqual(items(menu).map(labelOf), ['Queue', 'Queue separately', 'Side question', last]);
+    assert.ok(!looksDestructive(item(menu, 'Queue separately')));
+    unmount();
+  }
+
+  renderMenu('responding', true);
+  assert.ok(!items(open()).map(labelOf).includes('Queue separately'), 'not offered by default');
+});
+
+test('Queue separately says what it does and calls back with "queueSeparately"', () => {
+  const { onSelect } = renderWithQueueSeparately('responding', true);
+  const menu = open();
+  const row = item(menu, 'Queue separately');
+  assert.match(row.textContent ?? '', /Send as its own message when this turn ends/);
+  // Enter keeps Queue's behaviour, so the Enter hint stays on Queue.
+  assert.equal(hintOf(item(menu, 'Queue')), '↵');
+  assert.equal(hintOf(row), null);
+
+  fireEvent.click(row);
+  assert.deepEqual(onSelect.mock.calls.map((args) => args.map((arg) => (typeof arg === 'string' ? arg : typeof arg))), [['queueSeparately']]);
+});
+
+test('without input, Queue separately is disabled like Queue', () => {
+  const { onSelect } = renderWithQueueSeparately('responding', false);
+  const menu = open();
+  assert.ok(isDisabled(item(menu, 'Queue separately')));
+  fireEvent.click(item(menu, 'Queue separately'));
+  assert.equal(onSelect.mock.calls.length, 0);
+});
+
+test('when Enter queues separately, the Enter hint moves to Queue separately', () => {
+  renderWithQueueSeparately('responding', true, true);
+  const menu = open();
+  assert.equal(hintOf(item(menu, 'Queue')), null);
+  assert.equal(hintOf(item(menu, 'Queue separately')), '↵');
 });

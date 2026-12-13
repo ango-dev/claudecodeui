@@ -3,7 +3,7 @@ import type { i18n as I18n } from 'i18next';
 import { twMerge } from 'tailwind-merge';
 
 import { PLUGIN_TRANSLATION_KEYS } from '@/shared/constants';
-import type { PastedText, Plugin, Project, ProjectSession, SlashCommand } from '@/shared/types';
+import type { PastedText, Plugin, Project, ProjectSession, QueuedDraft, SlashCommand } from '@/shared/types';
 
 //----------------- DEPLOYMENT MODE ------------
 
@@ -360,6 +360,19 @@ export const createPastedTextFiles = (pastedTexts: PastedText[]): File[] => (
  */
 export const createLocalMessageId = (): string => (
   `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+);
+
+/**
+ * Whether a queued message is sent as a turn of its own even while "Combine
+ * queued messages" is on: a slash command (the provider takes a command as the
+ * whole turn), or a message queued with the send menu's "Queue separately".
+ * Mirrors the server's `planQueuedTurn`, so what the composer shows matches
+ * what is sent. Used by the chat composer to word its Enter hint (a new
+ * message cannot join such a message) and by the merged queue card to group
+ * the queue into the messages it will send.
+ */
+export const isQueuedDraftSentAlone = (draft: Pick<QueuedDraft, 'content' | 'separate'>): boolean => (
+  draft.separate === true || draft.content.trimStart().startsWith('/')
 );
 
 // ---------------------------

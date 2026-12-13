@@ -36,7 +36,7 @@ describe('the merged queued message card', () => {
     HTMLElement.prototype.scrollTo = originalScrollTo;
   });
 
-  it('shows every follow-up in order inside one card, with the count and total attachments', () => {
+  it('shows every follow-up in order inside one card, as one message with no count, and the total attachments', () => {
     renderMerged(THREE_DRAFTS);
 
     const cards = screen.getAllByTestId('queued-message-merged-card');
@@ -48,12 +48,14 @@ describe('the merged queued message card', () => {
       'Then fix whatever fails',
       'Finally update the changelog',
     ]);
-    expect(within(cards[0]).getByTestId('queued-merged-count').textContent).toContain('3 follow-ups');
+    // Everything merges into one message, so the header counts nothing.
+    expect(within(cards[0]).queryByTestId('queued-merged-count')).toBeNull();
+    expect(cards[0].textContent).not.toMatch(/follow-up/);
     expect(within(cards[0]).getByText(/Sends as one message when this finishes/)).toBeTruthy();
     // The header total and the section that carries the files both say "2 files".
     expect(within(cards[0]).getAllByText('2 files')).toHaveLength(2);
     // The capped body is focusable so it can be scrolled from the keyboard.
-    expect(screen.getByLabelText('Queued follow-ups, as they will be sent').getAttribute('tabindex')).toBe('0');
+    expect(screen.getByLabelText('Queued messages, as they will be sent').getAttribute('tabindex')).toBe('0');
   });
 
   it('uses the single-message wording and no count for one follow-up', () => {
@@ -96,11 +98,54 @@ describe('the merged queued message card', () => {
     expect(within(command).getByText('/compact keep the plan')).toBeTruthy();
     expect(within(command).getByText('Sent on its own')).toBeTruthy();
     expect(screen.getAllByTestId('queued-merged-section')).toHaveLength(2);
-    // Plain run, command, plain run: three turns.
-    expect(screen.getByText(/Sends as 3 messages when this finishes/)).toBeTruthy();
+    // Plain run, command, plain run: three messages, sent in order.
+    expect(screen.getByTestId('queued-merged-count').textContent).toContain('3 messages');
+    expect(screen.getByText(/Sends in order when this finishes/)).toBeTruthy();
 
     fireEvent.click(within(command).getByRole('button', { name: 'Delete queued message' }));
     expect(onDelete).toHaveBeenCalledWith('q-2');
+  });
+
+  it('lists a separately queued message as sent on its own, editable on its own, and counts the messages', () => {
+    const onDelete = vi.fn();
+    const onEdit = vi.fn();
+    renderMerged(
+      [
+        draft('q-1', 'Run the tests'),
+        draft('q-2', 'Then fix whatever fails'),
+        { ...draft('q-3', 'Separately: update the changelog', 1), separate: true },
+        draft('q-4', 'Then open a PR'),
+      ],
+      { onDelete, onEdit },
+    );
+
+    const separate = screen.getByTestId('queued-separate-section');
+    expect(within(separate).getByText('Separately: update the changelog')).toBeTruthy();
+    expect(within(separate).getByText('Sent on its own').getAttribute('title')).toBe('Queued separately, so it is sent as its own message');
+    expect(within(separate).getByText('1 file')).toBeTruthy();
+    expect(screen.getAllByTestId('queued-merged-section')).toHaveLength(3);
+    // "Run the tests" + "Then fix whatever fails", the separate one, "Then open a PR".
+    expect(screen.getByTestId('queued-merged-count').textContent).toContain('3 messages');
+    expect(screen.getByText(/Sends in order when this finishes/)).toBeTruthy();
+
+    fireEvent.click(within(separate).getByRole('button', { name: 'Edit queued message' }));
+    fireEvent.click(within(separate).getByRole('button', { name: 'Delete queued message' }));
+    expect(onEdit).toHaveBeenCalledWith('q-3');
+    expect(onDelete).toHaveBeenCalledWith('q-3');
+    // A merged section is edited with the rest, from the header.
+    expect(within(screen.getAllByTestId('queued-merged-section')[0]).queryByRole('button', { name: 'Edit queued message' })).toBeNull();
+  });
+
+  it('counts two messages for a combined message followed by a separate one', () => {
+    renderMerged([draft('q-1', 'A'), draft('q-2', 'B'), { ...draft('q-3', 'C'), separate: true }]);
+    expect(screen.getByTestId('queued-merged-count').textContent).toBe('· 2 messages');
+  });
+
+  it('uses the single-message wording for one separately queued message', () => {
+    renderMerged([{ ...draft('q-1', 'Only this'), separate: true }]);
+    expect(screen.queryByTestId('queued-merged-count')).toBeNull();
+    expect(screen.getByText(/Will send when this finishes/)).toBeTruthy();
+    expect(screen.getByTestId('queued-separate-section')).toBeTruthy();
   });
 
   it('counts the uploaded attachments when the draft has them', () => {

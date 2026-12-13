@@ -224,16 +224,17 @@ test('while only background work runs, the plain send button stays: the dialog a
   assert.ok(!(submit as HTMLButtonElement).disabled, 'the message can be sent');
 });
 
-test('turn running, input present, steering supported: Steer sits right under Queue', () => {
+test('turn running, input present, steering supported: Steer sits right under the queue rows', () => {
   render(<UiPreferencesProvider><ChatComposer {...props({ isLoading: true, supportsSideQuestions: true, supportsSteering: true })} /></UiPreferencesProvider>);
   fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
 
   const labels = menuLabels();
-  assert.equal(labels.length, 4, `Queue, Steer, Side question, Stop, got: ${labels.join(' | ')}`);
-  assert.ok(labels[0]?.startsWith('Queue'));
-  assert.ok(labels[1]?.startsWith('Steer'));
-  assert.ok(labels[2]?.startsWith('Side question'));
-  assert.ok(labels[3]?.startsWith('Stop'));
+  assert.equal(labels.length, 5, `Queue, Queue separately, Steer, Side question, Stop, got: ${labels.join(' | ')}`);
+  assert.ok(labels[0]?.startsWith('Queue') && !labels[0]?.startsWith('Queue separately'));
+  assert.ok(labels[1]?.startsWith('Queue separately'));
+  assert.ok(labels[2]?.startsWith('Steer'));
+  assert.ok(labels[3]?.startsWith('Side question'));
+  assert.ok(labels[4]?.startsWith('Stop'));
 });
 
 test('turn running, input present: the menu offers Queue, Side question, Stop in that order', () => {
@@ -244,10 +245,54 @@ test('turn running, input present: the menu offers Queue, Side question, Stop in
 
   const labels = Array.from(screen.getByRole('menu').querySelectorAll<HTMLElement>('[role^="menuitem"]'))
     .map((row) => row.textContent ?? '');
-  assert.equal(labels.length, 3, `Queue, Side question, Stop, got: ${labels.join(' | ')}`);
-  assert.ok(labels[0]?.startsWith('Queue'), `first row is Queue, got: ${labels.join(' | ')}`);
-  assert.ok(labels[1]?.startsWith('Side question'), `second row is Side question, got: ${labels.join(' | ')}`);
-  assert.ok(labels[2]?.startsWith('Stop'), `third row is Stop, got: ${labels.join(' | ')}`);
+  assert.equal(labels.length, 4, `Queue, Queue separately, Side question, Stop, got: ${labels.join(' | ')}`);
+  assert.ok(labels[0]?.startsWith('Queue') && !labels[0]?.startsWith('Queue separately'), `first row is Queue, got: ${labels.join(' | ')}`);
+  assert.ok(labels[1]?.startsWith('Queue separately'), `second row is Queue separately, got: ${labels.join(' | ')}`);
+  assert.ok(labels[2]?.startsWith('Side question'), `third row is Side question, got: ${labels.join(' | ')}`);
+  assert.ok(labels[3]?.startsWith('Stop'), `fourth row is Stop, got: ${labels.join(' | ')}`);
+});
+
+test('Queue separately is offered only while queued messages are combined, and hands its choice to the composer', () => {
+  const onSendMenuChoice = vi.fn();
+  const { unmount } = render(<UiPreferencesProvider><ChatComposer {...props({ isLoading: true, onSendMenuChoice })} /></UiPreferencesProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
+  const row = Array.from(screen.getByRole('menu').querySelectorAll<HTMLElement>('[role^="menuitem"]'))
+    .find((candidate) => (candidate.textContent ?? '').startsWith('Queue separately'));
+  assert.ok(row, 'the row is there while combining');
+  assert.ok(row?.textContent?.includes('Send as its own message when this turn ends'));
+  fireEvent.click(row as HTMLElement);
+  assert.deepEqual(onSendMenuChoice.mock.calls, [['queueSeparately']]);
+  unmount();
+
+  // With combining off, Queue already sends every message as its own turn.
+  render(<UiPreferencesProvider><ChatComposer {...props({ isLoading: true, combineQueuedMessages: false })} /></UiPreferencesProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
+  assert.ok(!menuLabels().some((label) => label.startsWith('Queue separately')), `got: ${menuLabels().join(' | ')}`);
+});
+
+test('Enter joins the queued message only when the newest one merges', () => {
+  const separate: QueuedDraft = { id: 'q-s', content: 'on its own', attachments: [], separate: true };
+  const { unmount } = render(<UiPreferencesProvider><ChatComposer {...props({ isLoading: true, queuedDrafts: [QUEUED] })} /></UiPreferencesProvider>);
+  assert.ok(screen.queryByRole('button', { name: 'Add to queued message' }) !== null);
+  assert.ok(screen.queryByText('Enter to add to the queued message') !== null);
+  unmount();
+
+  // Nothing can join a separately queued message, so Enter starts the next one.
+  render(<UiPreferencesProvider><ChatComposer {...props({ isLoading: true, queuedDrafts: [QUEUED, separate] })} /></UiPreferencesProvider>);
+  assert.ok(screen.queryByRole('button', { name: 'Queue next message' }) !== null);
+  assert.ok(screen.queryByText('Enter to queue your next message') !== null);
+});
+
+test('a message pulled back from a separate one is queued separately again by Enter, and the menu says so', () => {
+  render(<UiPreferencesProvider><ChatComposer {...props({ isLoading: true, queuedDrafts: [QUEUED], requeuesSeparately: true })} /></UiPreferencesProvider>);
+  assert.ok(screen.queryByRole('button', { name: 'Queue as its own message' }) !== null);
+  assert.ok(screen.queryByText('Enter to queue it again as its own message') !== null);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
+  const rows = Array.from(screen.getByRole('menu').querySelectorAll<HTMLElement>('[role^="menuitem"]'));
+  // The Enter hint moves to the row Enter now does.
+  assert.ok(!rows[0]?.textContent?.includes('↵'), `Queue: ${rows[0]?.textContent}`);
+  assert.ok(rows[1]?.textContent?.startsWith('Queue separately') && rows[1]?.textContent?.includes('↵'), `Queue separately: ${rows[1]?.textContent}`);
 });
 
 test('the side-question shortcut hint shows for a fine pointer with hover, not by screen width', () => {
@@ -285,7 +330,7 @@ for (const [state, overrides] of [
     render(<UiPreferencesProvider><ChatComposer {...props({ ...overrides, supportsSideQuestions: false })} /></UiPreferencesProvider>);
     fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
 
-    assert.equal(menuLabels().length, 2, `only the two session choices, got: ${menuLabels().join(' | ')}`);
+    assert.ok(!menuLabels().some((label) => label.startsWith('Side question')), `got: ${menuLabels().join(' | ')}`);
     assert.ok(!menuLabels().some((label) => label.startsWith('Side question')));
   });
 }

@@ -882,6 +882,12 @@ export type QueuedDraft = {
    * permission settings while another session is being viewed.
    */
   options?: QueuedSendOptions;
+  /**
+   * Queued with the send menu's "Queue separately": with "Combine queued
+   * messages" on, the server still sends it as a turn of its own, never merged
+   * with the messages queued before or after it. Absent for ordinary queueing.
+   */
+  separate?: boolean;
 };
 
 /**

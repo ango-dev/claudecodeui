@@ -136,6 +136,14 @@ type SubmitOptions = {
    * Falls through to the ordinary send when no turn is running any more.
    */
   steerIntoTurn?: boolean;
+  /**
+   * The send menu's "Queue separately" row (true) or its Queue row (false):
+   * queue the message as a turn of its own, never merged with the messages
+   * queued around it, or as an ordinary queued message. Left out (Enter, the
+   * queue button), a message pulled back from a separate one is queued
+   * separately again and any other is queued as usual.
+   */
+  queueSeparately?: boolean;
 };
 
 const createFakeSubmitEvent = () => {
@@ -199,12 +207,17 @@ const restoreQueuedDrafts = (sessionKey: string, files: Map<string, File[]>): Qu
     attachments: files.get(saved.id) ?? [],
     uploadedAttachments: saved.attachments,
     options: saved.options,
+    ...(saved.separate === true ? { separate: true } : {}),
   }))
 );
 
 const sameQueuedDrafts = (left: QueuedDraft[], right: QueuedDraft[]): boolean => (
   left.length === right.length
-  && left.every((draft, index) => draft.id === right[index]?.id && draft.content === right[index]?.content)
+  && left.every((draft, index) => (
+    draft.id === right[index]?.id
+    && draft.content === right[index]?.content
+    && Boolean(draft.separate) === Boolean(right[index]?.separate)
+  ))
 );
 
 /**
@@ -387,6 +400,12 @@ export function useChatComposerState({
   // it a refused file just vanishes from a multi-file pick.
   const [attachmentRejections, setAttachmentRejections] = useState<AttachmentRejection[]>([]);
   const [isTextareaExpanded, setIsTextareaExpanded] = useState(false);
+  // The session whose composer holds a message pulled back out of the queue
+  // that had been queued separately, so Enter queues it separately again
+  // rather than merging it into the queued message: editing must not quietly
+  // undo "Queue separately". Null otherwise; forgotten as soon as the text is
+  // emptied (queued, sent or cleared by hand), see setInput.
+  const [separateRequeueSessionKey, setSeparateRequeueSessionKey] = useState<string | null>(null);
   const [commandModalPayload, setCommandModalPayload] = useState<CommandModalPayload | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -463,6 +482,9 @@ export function useChatComposerState({
     const scope = draftScopeRef.current;
     inputRevisionRef.current.set(scope, readInputRevision(scope) + 1);
     if (typeof next === 'string') inputValueRef.current = next;
+    // Emptied text means the pulled-back separate message is gone; whatever
+    // is typed next is a new message, queued the default way.
+    if (typeof next === 'string' && !next.trim()) setSeparateRequeueSessionKey(null);
     setInputState((previous) => ({
       scope,
       value: typeof next === 'function' ? next(previous.value) : next,
@@ -539,6 +561,12 @@ export function useChatComposerState({
     }
     return restoreQueuedDrafts(sessionKey, queuedFilesRef.current);
   });
+
+  // Only for the open session, and only while the composer still holds
+  // something: an emptied composer's next message is a new one.
+  const requeuesSeparately = separateRequeueSessionKey !== null
+    && separateRequeueSessionKey === sessionKey
+    && Boolean(input.trim() || attachedFiles.length > 0);
 
   // Messages this tab sent into a running turn that the agent has not read
   // yet. Each is a card above the composer until its echo reaches the
@@ -1094,7 +1122,7 @@ export function useChatComposerState({
   const queueMessage = useCallback(
     (
       queuedSessionKey: string,
-      message: { content: string; options: QueuedSendOptions; uploadedAttachments: unknown[]; files: File[] },
+      message: { content: string; options: QueuedSendOptions; uploadedAttachments: unknown[]; files: File[]; separate?: boolean },
       // What the message took from the composer; null when it did not come
       // from the composer input (a plan follow-up, a refused steer).
       takenFromComposer: ComposerSendParts | null,
@@ -1108,6 +1136,8 @@ export function useChatComposerState({
         content: message.content,
         options: message.options,
         attachments: message.uploadedAttachments,
+        // Sent only when set, so an ordinary queued message keeps its shape.
+        ...(message.separate ? { separate: true } : {}),
       }).then((result) => {
         if (result.kept) {
           return;
@@ -1402,6 +1432,7 @@ export function useChatComposerState({
           && !queuedSubmission
           && !typedInput.trimStart().startsWith('/');
         const queuedOptions = queuedSubmission?.options ?? buildSendOptions(summaryInput);
+        const queuesSeparately = submitOptions?.queueSeparately ?? (!queuedSubmission && requeuesSeparately);
         let uploadedAttachments: unknown[] = [];
         try {
           uploadedAttachments = [
@@ -1433,6 +1464,7 @@ export function useChatComposerState({
           options: queuedOptions,
           uploadedAttachments,
           files: currentAttachments,
+          separate: queuesSeparately,
         }, queuedSubmission ? null : sentParts);
         return;
       }
@@ -1602,6 +1634,7 @@ export function useChatComposerState({
             options: sendOptions,
             uploadedAttachments,
             files: currentAttachments,
+            separate: submitOptions?.queueSeparately ?? (!queuedSubmission && requeuesSeparately),
           }, queuedSubmission ? null : sentParts);
           return;
         }
@@ -1704,6 +1737,7 @@ export function useChatComposerState({
       queueMessage,
       readInputRevision,
       recordSentMessage,
+      requeuesSeparately,
       resetCommandMenuState,
       scrollToBottom,
       selectedProject,
@@ -1752,9 +1786,11 @@ export function useChatComposerState({
   // through `submitMessage`; Queue and Send anyway answer the background-work
   // question the menu already asked, so the dialog never opens for them; Steer
   // goes through the submit like Queue does (same upload and validation) and
-  // only diverges once the message is ready to leave the composer.
+  // only diverges once the message is ready to leave the composer. Queue and
+  // Queue separately say outright whether the message merges, overriding what
+  // an edited separate message would otherwise do.
   const handleSendMenuChoice = useCallback(
-    async (choice: 'queue' | 'steer' | 'sideQuestion' | 'send'): Promise<void> => {
+    async (choice: 'queue' | 'queueSeparately' | 'steer' | 'sideQuestion' | 'send'): Promise<void> => {
       if (choice === 'sideQuestion') {
         askSideQuestionAndClear(sessionKey, inputValueRef.current);
         return;
@@ -1763,7 +1799,14 @@ export function useChatComposerState({
         await handleSubmit(createFakeSubmitEvent(), undefined, { steerIntoTurn: true });
         return;
       }
-      await handleSubmit(createFakeSubmitEvent(), undefined, { presetBackgroundChoice: choice });
+      if (choice === 'send') {
+        await handleSubmit(createFakeSubmitEvent(), undefined, { presetBackgroundChoice: 'send' });
+        return;
+      }
+      await handleSubmit(createFakeSubmitEvent(), undefined, {
+        presetBackgroundChoice: 'queue',
+        queueSeparately: choice === 'queueSeparately',
+      });
     },
     [askSideQuestionAndClear, handleSubmit, sessionKey],
   );
@@ -1812,9 +1855,15 @@ export function useChatComposerState({
     const next = typed.trim() ? `${typed}\n\n${draft.content}` : draft.content;
     setInput(next);
     inputValueRef.current = next;
+    // Queued again on its own only when it is all the composer holds. Set
+    // after setInput, which forgets it when the text is empty (an
+    // attachments-only message).
+    if (draft.separate && !typed.trim() && attachedFiles.length === 0) {
+      setSeparateRequeueSessionKey(sessionKey);
+    }
     setAttachedFiles((previous) => [...previous, ...draft.attachments]);
     textareaRef.current?.focus();
-  }, [queuedDrafts, sessionKey, setInput]);
+  }, [attachedFiles.length, queuedDrafts, sessionKey, setInput]);
 
   const deleteQueuedDraft = useCallback((id: string) => {
     if (!sessionKey) {
@@ -1835,14 +1884,23 @@ export function useChatComposerState({
       removeQueuedMessage(sessionKey, draft.id);
       queuedFilesRef.current.delete(draft.id);
     }
-    const next = [inputValueRef.current, ...queuedDrafts.map((draft) => draft.content)]
+    const typed = inputValueRef.current;
+    const next = [typed, ...queuedDrafts.map((draft) => draft.content)]
       .filter((part) => part.trim())
       .join('\n\n');
     setInput(next);
     inputValueRef.current = next;
+    // The composer holds one message, so the queue's boundaries cannot survive
+    // the edit. When every message pulled back had been queued separately
+    // (and nothing else was in the composer), Enter queues the edited text
+    // separately again; otherwise it merges, as an ordinary message does.
+    // Set after setInput, which forgets it when the text is empty.
+    if (queuedDrafts.every((draft) => draft.separate) && !typed.trim() && attachedFiles.length === 0) {
+      setSeparateRequeueSessionKey(sessionKey);
+    }
     setAttachedFiles((previous) => [...previous, ...queuedDrafts.flatMap((draft) => draft.attachments)]);
     textareaRef.current?.focus();
-  }, [queuedDrafts, sessionKey, setInput]);
+  }, [attachedFiles.length, queuedDrafts, sessionKey, setInput]);
 
   const deleteAllQueuedDrafts = useCallback(() => {
     if (!sessionKey) {
@@ -2205,6 +2263,7 @@ export function useChatComposerState({
     deleteQueuedDraft,
     editAllQueuedDrafts,
     deleteAllQueuedDrafts,
+    requeuesSeparately,
     pendingSteers: visiblePendingSteers,
     handleSteerOutcome,
     handleVoiceTranscript,

@@ -80,7 +80,11 @@ const readLegacyQueue = (payload: Record<string, unknown>): unknown[] | undefine
   return isRecord(payload.queuedMessage) ? [payload.queuedMessage] : [];
 };
 
-/** A queued message as a client sends it: an id it chose, plus text, send options and uploaded attachments. */
+/**
+ * A queued message as a client sends it: an id it chose, plus text, send
+ * options, uploaded attachments and, for "Queue separately", `separate: true`
+ * (the dispatcher then sends it as a turn of its own even when combining).
+ */
 const readQueuedMessage = (value: unknown): Record<string, unknown> => {
   const message = isRecord(value) ? value : {};
   const id = typeof message.id === 'string' ? message.id.trim() : '';
@@ -110,6 +114,8 @@ const readQueuedMessage = (value: unknown): Record<string, unknown> => {
     content: sendable.content,
     options: sendable.options ?? {},
     attachments: sendable.attachments,
+    // "Queue separately": stored only when set, so other entries keep their shape.
+    ...(sendable.separate ? { separate: true } : {}),
   };
 };
 

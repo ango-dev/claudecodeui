@@ -16,7 +16,7 @@ import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
 import type { AttachmentRejection, BackgroundSendChoice, BackgroundSendPrompt, PastedText, PendingSteer, QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption, LLMProvider } from '@/shared/types';
-import { formatShortcut, pastedTextFileName } from '@/shared/utils';
+import { formatShortcut, isQueuedDraftSentAlone, pastedTextFileName } from '@/shared/utils';
 import {
   PromptInput,
   PromptInputHeader,
@@ -104,8 +104,10 @@ type ChatComposerProps = {
   combineQueuedMessages: boolean;
   onEditAllQueuedDrafts: () => void;
   onDeleteAllQueuedDrafts: () => void;
-  /** Handle send menu choices (queue, steer, side question). */
-  onSendMenuChoice?: (choice: 'queue' | 'steer' | 'sideQuestion' | 'send') => void;
+  /** The composer holds a message pulled back from one queued separately, so Enter queues it separately again; changes the Enter hint while combining. */
+  requeuesSeparately?: boolean;
+  /** Handle send menu choices (queue, queue separately, steer, side question). */
+  onSendMenuChoice?: (choice: 'queue' | 'queueSeparately' | 'steer' | 'sideQuestion' | 'send') => void;
   /** False until the capability matrix has loaded, or for a provider it does not list; passed through to the send menu and the background-send dialog so neither offers a side question that would be refused. */
   supportsSideQuestions?: boolean;
   /** Whether the provider can take a message into a running turn; gates the send menu's Steer row the same way `supportsSideQuestions` gates its row. */
@@ -201,6 +203,7 @@ export default function ChatComposer({
   combineQueuedMessages,
   onEditAllQueuedDrafts,
   onDeleteAllQueuedDrafts,
+  requeuesSeparately = false,
   onSendMenuChoice,
   supportsSideQuestions,
   supportsSteering = false,
@@ -331,19 +334,32 @@ export default function ChatComposer({
   // other ways to send: steer it into the turn, ask it on the side, or stop.
   // Enter and the button itself keep queueing.
   const showsSendMenu = canQueueDraft && !isRecording && !isTranscribing;
-  const addsToQueuedMessage = combineQueuedMessages && queuedDrafts.length > 0;
+  // Only while combining does Enter's queueing differ from Queue separately:
+  // with combining off every queued message is already its own turn.
+  const enterQueuesSeparately = combineQueuedMessages && requeuesSeparately;
+  // Enter joins the queued message only when the newest queued message is one
+  // that merges: nothing can join a command or a separately queued message.
+  const lastQueuedDraft = queuedDrafts.length > 0 ? queuedDrafts[queuedDrafts.length - 1] : null;
+  const addsToQueuedMessage = combineQueuedMessages
+    && !enterQueuesSeparately
+    && lastQueuedDraft !== null
+    && !isQueuedDraftSentAlone(lastQueuedDraft);
   const submitHint = canQueueDraft
-    ? addsToQueuedMessage
-      ? t('input.hintText.appendQueued', { defaultValue: 'Enter to add to the queued message' })
-      : t('input.hintText.queue', { defaultValue: 'Enter to queue your next message' })
+    ? enterQueuesSeparately
+      ? t('input.hintText.queueSeparately', { defaultValue: 'Enter to queue it again as its own message' })
+      : addsToQueuedMessage
+        ? t('input.hintText.appendQueued', { defaultValue: 'Enter to add to the queued message' })
+        : t('input.hintText.queue', { defaultValue: 'Enter to queue your next message' })
     : sendByCtrlEnter
       ? t('input.hintText.ctrlEnter', { send: formatShortcut('Mod', 'Enter'), newLine: formatShortcut('Shift', 'Enter') })
       : t('input.hintText.enter', { newLine: formatShortcut('Shift', 'Enter') });
   // Transcribing shows a disabled spinner, which neither queues nor stops.
   const submitAriaLabel = canQueueDraft && !isTranscribing
-    ? addsToQueuedMessage
-      ? t('input.queue.append', { defaultValue: 'Add to queued message' })
-      : t('input.queue.sendNext', { defaultValue: 'Queue next message' })
+    ? enterQueuesSeparately
+      ? t('input.queue.sendSeparately', { defaultValue: 'Queue as its own message' })
+      : addsToQueuedMessage
+        ? t('input.queue.append', { defaultValue: 'Add to queued message' })
+        : t('input.queue.sendNext', { defaultValue: 'Queue next message' })
     // With an empty composer during a turn the button is the one-tap Stop.
     : isLoading && !isRecording && !isTranscribing
       ? t('input.stop')
@@ -589,6 +605,9 @@ export default function ChatComposer({
                 canAbortSession={canAbortSession}
                 supportsSideQuestions={supportsSideQuestions}
                 supportsSteering={supportsSteering}
+                // With combining off, Queue already sends each message as its own turn.
+                offersQueueSeparately={combineQueuedMessages}
+                enterQueuesSeparately={enterQueuesSeparately}
                 sendByCtrlEnter={sendByCtrlEnter}
                 className="absolute bottom-1 right-10"
                 onSelect={(choice) => {

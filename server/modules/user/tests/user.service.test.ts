@@ -169,6 +169,30 @@ test('queueMessage reads a message the way the dispatcher sends it: legacy image
   assert.deepEqual(appended, [[5, 'session-1', { id: 'q1', content: '', options: {}, attachments: [{ name: 'shot.png' }] }, 50]]);
 });
 
+test('queueMessage keeps "Queue separately" only as a literal true', () => {
+  const appended: unknown[][] = [];
+  const service = createUserService(createDependencies({
+    drafts: {
+      ...createDependencies().drafts,
+      appendQueuedMessage: (...args) => {
+        appended.push(args);
+        return true;
+      },
+    },
+  }));
+
+  service.queueMessage(5, 'session-1', { id: 'q1', content: 'on its own', separate: true });
+  // A truthy value that is not `true` reads as an ordinary queued message.
+  service.queueMessage(5, 'session-1', { id: 'q2', content: 'combined', separate: 'yes' });
+  service.queueMessage(5, 'session-1', { id: 'q3', content: 'combined too', separate: false });
+
+  assert.deepEqual(appended.map((args) => args[2]), [
+    { id: 'q1', content: 'on its own', options: {}, attachments: [], separate: true },
+    { id: 'q2', content: 'combined', options: {}, attachments: [] },
+    { id: 'q3', content: 'combined too', options: {}, attachments: [] },
+  ]);
+});
+
 test('queueMessage refuses a message without an id or anything to send, and a full queue', () => {
   const service = createUserService(createDependencies());
   assert.throws(() => service.queueMessage(5, 'session-1', { content: 'no id' }), /id/);
