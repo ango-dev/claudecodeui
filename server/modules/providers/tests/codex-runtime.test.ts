@@ -1,94 +1,538 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
-import { Codex } from '@openai/codex-sdk';
-import type { Thread, ThreadOptions } from '@openai/codex-sdk';
-
-import { codexRuntime } from '@/modules/providers/list/codex/codex-runtime.provider.js';
 import type { ProviderRuntimeContext } from '@/shared/index.js';
 
-for (const resumed of [false, true]) {
-  for (const permissionMode of [undefined, 'default', 'unknown', 'acceptEdits', 'bypassPermissions']) {
-    test(`Codex ${resumed ? 'resumes' : 'starts'} with supported permissions (${permissionMode ?? 'omitted'})`, async (t) => {
-      let capturedOptions: ThreadOptions | undefined;
-      let capturedPrompt: unknown;
-      const messages: unknown[] = [];
-      const thread = {
-        id: 'native-thread',
-        async runStreamed(prompt: unknown) {
-          capturedPrompt = prompt;
-          return { events: (async function* () {
-            yield { type: 'thread.started', thread_id: 'native-thread' };
-          })() };
-        },
-      } as unknown as Thread;
+/**
+ * The Codex runtime runs each turn on `codex app-server`. These run it
+ * against a fake app-server (tests/fixtures/fake-codex-app-server.ts, the
+ * shapes of the 0.177.4 protocol) installed through
+ * `codexAppServer.resolveCommand`, so no real Codex binary or model is
+ * involved: what the runtime sends is read back from the fake's log, and
+ * what it shows the chat from the frames it writes.
+ */
 
-      const start = t.mock.method(Codex.prototype, 'startThread', (options?: ThreadOptions) => {
-        capturedOptions = options;
-        return thread;
-      });
-      const resume = t.mock.method(Codex.prototype, 'resumeThread', (id: string, options?: ThreadOptions) => {
-        assert.equal(id, 'native-thread');
-        capturedOptions = options;
-        return thread;
-      });
-      const context: ProviderRuntimeContext = {
-        resolveProviderSessionId: () => resumed ? 'native-thread' : null,
-        resolveResumeModel: async () => 'test-model',
-        getProviderModels: async () => ({ OPTIONS: [], DEFAULT: 'test-model' }),
-        normalizeMessage: () => [],
-        isProviderInstalled: async () => true,
-      };
+// Read when the runtime module loads, so set before importing it.
+process.env.CODEX_TOOL_APPROVAL_TIMEOUT_MS = '0';
+const { codexAppServer } = await import('@/modules/providers/list/codex/codex-app-server.client.js');
+const {
+  codexRuntime,
+  extractCodexTokenBudget,
+  mapPermissionModeToCodexPolicy,
+  transformCodexPlanUpdate,
+  transformCodexThreadItem,
+  unwrapCodexShellCommand,
+} = await import('@/modules/providers/list/codex/codex-runtime.provider.js');
+const { CodexSessionsProvider } = await import('@/modules/providers/list/codex/codex-sessions.provider.js');
+
+type Frame = Record<string, any>;
+
+const FIXTURE_PATH = fileURLToPath(new URL('./fixtures/fake-codex-app-server.ts', import.meta.url));
+const TSX_LOADER = import.meta.resolve('tsx/esm');
+const sessionsProvider = new CodexSessionsProvider();
+const originalResolveCommand = codexAppServer.resolveCommand;
+
+let tempRoot = '';
+let logCounter = 0;
+
+before(async () => {
+  tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-runtime-'));
+});
+
+after(async () => {
+  codexAppServer.resolveCommand = originalResolveCommand;
+  await rm(tempRoot, { recursive: true, force: true });
+});
+
+/** Points the runtime at the fake app-server for one scenario; returns its log path. */
+function useFakeAppServer(scenario: Record<string, unknown>): string {
+  logCounter += 1;
+  const logPath = path.join(tempRoot, `app-server-${logCounter}.log`);
+  codexAppServer.resolveCommand = () => ({
+    command: process.execPath,
+    args: ['--import', TSX_LOADER, FIXTURE_PATH],
+    env: { ...process.env, FAKE_CODEX_SCENARIO: JSON.stringify(scenario), FAKE_CODEX_LOG: logPath },
+  });
+  return logPath;
+}
+
+async function readLog(logPath: string): Promise<Frame[]> {
+  try {
+    return (await readFile(logPath, 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  } catch {
+    return [];
+  }
+}
+
+const requestsOf = (log: Frame[], method: string) => log.filter((line) => line.method === method);
+
+function createContext(overrides: Partial<ProviderRuntimeContext> = {}): ProviderRuntimeContext {
+  return {
+    resolveProviderSessionId: () => null,
+    resolveResumeModel: async () => 'gpt-6.2-sol',
+    getProviderModels: async () => ({
+      OPTIONS: [{ value: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', effort: { default: 'low', values: [{ value: 'low' }, { value: 'high' }] } }],
+      DEFAULT: 'gpt-6.2-sol',
+    }),
+    normalizeMessage: (raw, sessionId) => sessionsProvider.normalizeMessage(raw, sessionId),
+    isProviderInstalled: async () => true,
+    ...overrides,
+  };
+}
+
+function createWriter() {
+  const frames: Frame[] = [];
+  const sessionIds: string[] = [];
+  return {
+    frames,
+    sessionIds,
+    writer: {
+      isWebSocketWriter: true,
+      userId: null,
+      send: (frame: unknown) => frames.push(frame as Frame),
+      setSessionId: (id: string) => sessionIds.push(id),
+    },
+  };
+}
+
+async function waitFor(condition: () => boolean | Promise<boolean>, label: string, timeoutMs = 15_000): Promise<void> {
+  const startedAt = Date.now();
+  while (!(await condition())) {
+    if (Date.now() - startedAt > timeoutMs) {
+      throw new Error(`Timed out waiting for ${label}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+const item = (params: Record<string, unknown>) => ({ threadId: '$THREAD', turnId: '$TURN', ...params });
+
+test('maps each permission mode onto Codex sandbox, approval policy, reviewer and collaboration mode', () => {
+  assert.deepEqual(mapPermissionModeToCodexPolicy('default'), {
+    sandbox: 'workspace-write', approvalPolicy: 'untrusted', approvalsReviewer: 'user', collaborationMode: null,
+  });
+  assert.deepEqual(mapPermissionModeToCodexPolicy('acceptEdits'), {
+    sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user', collaborationMode: null,
+  });
+  assert.deepEqual(mapPermissionModeToCodexPolicy('auto'), {
+    sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', collaborationMode: null,
+  });
+  assert.deepEqual(mapPermissionModeToCodexPolicy('plan'), {
+    sandbox: 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user', collaborationMode: 'plan',
+  });
+  assert.deepEqual(mapPermissionModeToCodexPolicy('bypassPermissions'), {
+    sandbox: 'danger-full-access', approvalPolicy: 'never', approvalsReviewer: 'user', collaborationMode: null,
+  });
+  assert.deepEqual(mapPermissionModeToCodexPolicy('unknown'), mapPermissionModeToCodexPolicy('default'));
+  assert.deepEqual(mapPermissionModeToCodexPolicy(undefined), mapPermissionModeToCodexPolicy('default'));
+});
+
+for (const resumed of [false, true]) {
+  for (const permissionMode of [undefined, 'default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan']) {
+    test(`Codex ${resumed ? 'resumes' : 'starts'} a thread with the mode's policy (${permissionMode ?? 'omitted'})`, async () => {
+      const logPath = useFakeAppServer({ threadId: 'thread-new' });
+      const { frames, sessionIds, writer } = createWriter();
 
       await codexRuntime.run('hey there', {
-        sessionId: resumed ? 'app-session' : undefined,
+        sessionId: resumed ? 'app-session-resume' : undefined,
         permissionMode,
-        cwd: process.cwd(),
-      }, { isWebSocketWriter: true, send: (message) => messages.push(message) }, context);
+        effort: 'high',
+        cwd: tempRoot,
+      }, writer, createContext({ resolveProviderSessionId: () => (resumed ? 'thread-old' : null) }));
 
-      assert.equal(start.mock.callCount(), resumed ? 0 : 1);
-      assert.equal(resume.mock.callCount(), resumed ? 1 : 0);
-      assert.equal(capturedPrompt, 'hey there');
-      assert.equal(capturedOptions?.sandboxMode, permissionMode === 'bypassPermissions' ? 'danger-full-access' : 'workspace-write');
-      assert.equal(capturedOptions?.approvalPolicy, permissionMode === 'acceptEdits' || permissionMode === 'bypassPermissions' ? 'never' : 'on-request');
-      assert.ok(messages.some((message: any) => message.kind === 'complete' && message.exitCode === 0));
-      assert.ok(!messages.some((message: any) => message.kind === 'error'));
+      const log = await readLog(logPath);
+      const policy = mapPermissionModeToCodexPolicy(permissionMode);
+      const [initialize] = requestsOf(log, 'initialize');
+      assert.deepEqual(initialize.params.capabilities, { experimentalApi: true });
+
+      const [threadRequest] = requestsOf(log, resumed ? 'thread/resume' : 'thread/start');
+      assert.ok(threadRequest, 'the thread was started or resumed');
+      assert.equal(requestsOf(log, resumed ? 'thread/start' : 'thread/resume').length, 0);
+      if (resumed) {
+        assert.equal(threadRequest.params.threadId, 'thread-old');
+      }
+      assert.equal(threadRequest.params.sandbox, policy.sandbox);
+      assert.equal(threadRequest.params.approvalPolicy, policy.approvalPolicy);
+      assert.equal(threadRequest.params.approvalsReviewer, policy.approvalsReviewer);
+      assert.equal(threadRequest.params.model, 'gpt-6.2-sol');
+      assert.equal(threadRequest.params.cwd, tempRoot);
+
+      const [turnStart] = requestsOf(log, 'turn/start');
+      assert.deepEqual(turnStart.params.input, [{ type: 'text', text: 'hey there', text_elements: [] }]);
+      assert.equal(turnStart.params.threadId, resumed ? 'thread-old' : 'thread-new');
+      assert.equal(turnStart.params.effort, 'high');
+      assert.equal(turnStart.params.approvalPolicy, policy.approvalPolicy);
+      if (policy.collaborationMode) {
+        assert.deepEqual(turnStart.params.collaborationMode, {
+          mode: 'plan',
+          settings: { model: 'gpt-6.2-sol', reasoning_effort: 'high', developer_instructions: null },
+        });
+      } else {
+        assert.equal(turnStart.params.collaborationMode, undefined);
+      }
+
+      assert.ok(frames.some((frame) => frame.kind === 'complete' && frame.exitCode === 0));
+      assert.ok(!frames.some((frame) => frame.kind === 'error'));
+      if (resumed) {
+        assert.deepEqual(sessionIds, []);
+        assert.ok(!frames.some((frame) => frame.kind === 'session_created'));
+      } else {
+        assert.deepEqual(sessionIds, ['thread-new']);
+        assert.ok(frames.some((frame) => frame.kind === 'session_created' && frame.newSessionId === 'thread-new'));
+      }
     });
   }
 }
 
+test('the first turn after plan mode switches the thread back to Codex\'s default mode', async () => {
+  const logPath = useFakeAppServer({ resumedCollaborationMode: 'plan' });
+  await codexRuntime.run('now build it', { sessionId: 'app-after-plan', permissionMode: 'acceptEdits', cwd: tempRoot }, createWriter().writer,
+    createContext({ resolveProviderSessionId: () => 'thread-planned', resolveResumeModel: async () => undefined }));
+
+  const [turnStart] = requestsOf(await readLog(logPath), 'turn/start');
+  assert.deepEqual(turnStart.params.collaborationMode, {
+    mode: 'default',
+    settings: { model: 'fake-default-model', reasoning_effort: null, developer_instructions: null },
+  });
+});
+
 for (const command of ['', '  \n\t']) {
-  test(`Codex supplies a prompt for an image-only turn (${JSON.stringify(command)})`, async (t) => {
-    let capturedPrompt: unknown;
+  test(`Codex supplies a prompt for an image-only turn (${JSON.stringify(command)})`, async () => {
+    const logPath = useFakeAppServer({});
     const imagePath = path.join(process.cwd(), 'public', 'favicon.png');
-    const thread = {
-      id: 'native-thread',
-      async runStreamed(prompt: unknown) {
-        capturedPrompt = prompt;
-        return { events: (async function* () {
-          yield { type: 'thread.started', thread_id: 'native-thread' };
-        })() };
-      },
-    } as unknown as Thread;
-
-    t.mock.method(Codex.prototype, 'startThread', () => thread);
-    const context: ProviderRuntimeContext = {
-      resolveProviderSessionId: () => null,
-      resolveResumeModel: async () => 'test-model',
-      getProviderModels: async () => ({ OPTIONS: [], DEFAULT: 'test-model' }),
-      normalizeMessage: () => [],
-      isProviderInstalled: async () => true,
-    };
-
     await codexRuntime.run(command, {
       cwd: process.cwd(),
       images: [{ path: imagePath, mimeType: 'image/png' }],
-    }, { isWebSocketWriter: true, send: () => {} }, context);
+    }, createWriter().writer, createContext());
 
-    assert.deepEqual(capturedPrompt, [
-      { type: 'text', text: 'Please analyze the attached image(s).' },
-      { type: 'local_image', path: imagePath },
+    const [turnStart] = requestsOf(await readLog(logPath), 'turn/start');
+    assert.deepEqual(turnStart.params.input, [
+      { type: 'text', text: 'Please analyze the attached image(s).', text_elements: [] },
+      { type: 'localImage', path: imagePath },
     ]);
   });
 }
+
+test('Codex streams items, plan, command output and token usage into chat messages', async () => {
+  const command = { type: 'commandExecution', id: 'cmd-1', command: 'npm test', cwd: '/p', processId: null, source: 'agent', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null, pluginId: null, scriptPath: null };
+  useFakeAppServer({
+    steps: [
+      { type: 'notify', method: 'item/started', params: item({ item: { type: 'userMessage', id: 'u-1', clientId: null, content: [] }, startedAtMs: 0 }) },
+      { type: 'notify', method: 'item/completed', params: item({ item: { type: 'reasoning', id: 'r-1', summary: ['Thinking about tests'], content: [] } }) },
+      { type: 'notify', method: 'item/started', params: item({ item: command, startedAtMs: 0 }) },
+      { type: 'notify', method: 'item/commandExecution/outputDelta', params: item({ itemId: 'cmd-1', delta: 'ok 1\n' }) },
+      { type: 'notify', method: 'item/completed', params: item({ item: { ...command, status: 'completed', aggregatedOutput: 'ok 1\nok 2\n', exitCode: 0 } }) },
+      { type: 'notify', method: 'item/completed', params: item({ item: { type: 'fileChange', id: 'fc-1', status: 'completed', changes: [{ path: '/p/a.ts', kind: { type: 'update', move_path: null }, diff: '@@ -1 +1 @@\n-old\n+new\n' }, { path: '/p/b.ts', kind: { type: 'add' }, diff: 'created\n' }] } }) },
+      { type: 'notify', method: 'item/completed', params: item({ item: { type: 'mcpToolCall', id: 'mcp-1', server: 'docs', tool: 'search', status: 'completed', arguments: { q: 'x' }, result: { content: [{ type: 'text', text: 'hit' }], structuredContent: null, _meta: null }, error: null } }) },
+      { type: 'notify', method: 'item/completed', params: item({ item: { type: 'webSearch', id: 'ws-1', query: 'codex app-server', action: null, results: null } }) },
+      { type: 'notify', method: 'turn/plan/updated', params: item({ explanation: null, plan: [{ step: 'Read', status: 'completed' }, { step: 'Write', status: 'inProgress' }] }) },
+      { type: 'notify', method: 'thread/tokenUsage/updated', params: item({ tokenUsage: { total: { totalTokens: 1500, inputTokens: 1200, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 300, reasoningOutputTokens: 0 }, last: { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, modelContextWindow: 272000 } }) },
+      // Another thread (a sub-agent) on the same connection is not this chat's.
+      { type: 'notify', method: 'item/completed', params: { threadId: 'thread-sub', turnId: 't', item: { type: 'agentMessage', id: 'sub', text: 'NOT THIS THREAD' } } },
+      { type: 'notify', method: 'item/completed', params: item({ item: { type: 'agentMessage', id: 'msg-1', text: 'All tests pass.', phase: 'final_answer', memoryCitation: null, delivery: null, questions: null, moderation: null } }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('run the tests', { sessionId: 'app-stream', cwd: tempRoot }, writer, createContext());
+
+  assert.ok(!frames.some((frame) => frame.content === 'NOT THIS THREAD'));
+  assert.ok(!frames.some((frame) => frame.kind === 'text' && frame.role === 'user'), 'the prompt is not echoed back');
+  assert.equal(frames.find((frame) => frame.kind === 'thinking')?.content, 'Thinking about tests');
+
+  const bashRows = frames.filter((frame) => frame.kind === 'tool_use' && frame.toolName === 'Bash');
+  assert.ok(bashRows.length >= 2, 'the command shows while it runs and when it ends');
+  assert.ok(bashRows.every((frame) => frame.id === 'cmd-1'), 'one row, updated in place');
+  assert.equal(bashRows[0].status, 'in_progress');
+  const results = frames.filter((frame) => frame.kind === 'tool_result' && frame.toolId === 'cmd-1');
+  assert.equal(results.at(-1)?.content, 'ok 1\nok 2\n');
+  assert.equal(results.at(-1)?.isError, false);
+
+  const edit = frames.find((frame) => frame.kind === 'tool_use' && frame.toolName === 'Edit');
+  assert.deepEqual(edit?.toolInput, { file_path: '/p/a.ts', old_string: 'old', new_string: 'new' });
+  const write = frames.find((frame) => frame.kind === 'tool_use' && frame.toolName === 'Write');
+  assert.deepEqual(write?.toolInput, { file_path: '/p/b.ts', old_string: '', new_string: 'created\n' });
+
+  assert.ok(frames.some((frame) => frame.kind === 'tool_use' && frame.toolName === 'mcp__docs__search'));
+  assert.deepEqual(frames.find((frame) => frame.toolName === 'WebSearch')?.toolInput, { query: 'codex app-server' });
+  assert.deepEqual(frames.find((frame) => frame.toolName === 'TodoWrite')?.toolInput, {
+    todos: [{ content: 'Read', status: 'completed' }, { content: 'Write', status: 'in_progress' }],
+  });
+
+  const budget = frames.find((frame) => frame.kind === 'status' && frame.text === 'token_budget');
+  assert.deepEqual(budget?.tokenBudget, {
+    used: 1500, total: 272000, inputTokens: 1200, outputTokens: 300, breakdown: { input: 1200, output: 300 },
+  });
+
+  const reply = frames.find((frame) => frame.kind === 'text' && frame.role === 'assistant');
+  assert.equal(reply?.content, 'All tests pass.');
+  assert.ok(frames.indexOf(reply!) < frames.findIndex((frame) => frame.kind === 'complete'));
+});
+
+test('a failed Codex turn shows its error once and completes with exit code 1', async () => {
+  useFakeAppServer({ steps: [{ type: 'complete', status: 'failed', error: 'model overloaded' }] });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('hello', { sessionId: 'app-failed', cwd: tempRoot }, writer, createContext());
+
+  assert.deepEqual(frames.filter((frame) => frame.kind === 'error').map((frame) => frame.content), ['model overloaded']);
+  assert.ok(frames.some((frame) => frame.kind === 'complete' && frame.exitCode === 1));
+});
+
+test('a Codex thread that cannot start is reported as an error', async () => {
+  useFakeAppServer({ threadError: 'Not signed in' });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('hello', { sessionId: 'app-no-thread', cwd: tempRoot }, writer, createContext());
+
+  assert.ok(frames.some((frame) => frame.kind === 'error' && /Not signed in/.test(frame.content)));
+  assert.ok(frames.some((frame) => frame.kind === 'complete' && frame.exitCode === 1));
+});
+
+test('a command approval reaches the chat and its answer reaches Codex', async () => {
+  const logPath = useFakeAppServer({
+    steps: [
+      { type: 'request', id: 'approval-1', method: 'item/commandExecution/requestApproval', params: item({ kind: 'command', itemId: 'cmd-1', startedAtMs: 0, environmentId: null, command: 'rm -rf build', cwd: '/p', reason: 'Clean the build' }) },
+      { type: 'request', id: 'approval-2', method: 'item/commandExecution/requestApproval', params: item({ kind: 'command', itemId: 'cmd-2', startedAtMs: 0, environmentId: null, command: 'git push', cwd: '/p', proposedExecpolicyAmendment: ['git', 'push'] }) },
+      { type: 'request', id: 'approval-3', method: 'item/commandExecution/requestApproval', params: item({ kind: 'command', itemId: 'cmd-3', startedAtMs: 0, environmentId: null, command: 'curl example.com', cwd: '/p' }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  const run = codexRuntime.run('clean up', { sessionId: 'app-approval', cwd: tempRoot }, writer, createContext());
+
+  const nextRequest = async (index: number) => {
+    await waitFor(() => frames.filter((frame) => frame.kind === 'permission_request').length > index, `approval ${index + 1}`);
+    return frames.filter((frame) => frame.kind === 'permission_request')[index];
+  };
+
+  const first = await nextRequest(0);
+  assert.equal(first.toolName, 'Bash');
+  assert.deepEqual(first.input, { command: 'rm -rf build', cwd: '/p', description: 'Clean the build' });
+  assert.deepEqual(first.context, { patterns: ['rm -rf build'], always: ['rm -rf build'] });
+  assert.deepEqual(codexRuntime.permissions.listPending('app-approval').map((prompt: any) => prompt.requestId), [first.requestId]);
+  codexRuntime.permissions.resolve(first.requestId, { allow: true });
+
+  // "Always allow" uses Codex's own exec-policy rule when it offers one.
+  const second = await nextRequest(1);
+  assert.deepEqual(second.context, { patterns: ['git push'], always: ['git push …'] });
+  codexRuntime.permissions.resolve(second.requestId, { allow: true, rememberEntry: 'always' });
+
+  const third = await nextRequest(2);
+  codexRuntime.permissions.resolve(third.requestId, { allow: false, message: 'no' });
+  await run;
+
+  const answers = Object.fromEntries((await readLog(logPath)).filter((line) => !line.method).map((line) => [line.id, line.result]));
+  assert.deepEqual(answers['approval-1'], { decision: 'accept' });
+  assert.deepEqual(answers['approval-2'], { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['git', 'push'] } } });
+  assert.deepEqual(answers['approval-3'], { decision: 'decline' });
+  assert.equal(frames.filter((frame) => frame.kind === 'permission_resolved').length, 3);
+  assert.deepEqual(codexRuntime.permissions.listPending('app-approval'), []);
+});
+
+test('"Always allow" on a command or a file is remembered for the rest of the chat', async () => {
+  const fileChange = { type: 'fileChange', id: 'fc-1', status: 'inProgress', changes: [{ path: '/p/a.ts', kind: { type: 'update', move_path: null }, diff: '-a\n+b\n' }] };
+  const scenario = {
+    steps: [
+      { type: 'notify', method: 'item/started', params: item({ item: fileChange, startedAtMs: 0 }) },
+      { type: 'request', id: 'file-1', method: 'item/fileChange/requestApproval', params: item({ itemId: 'fc-1', startedAtMs: 0, reason: null }) },
+      { type: 'request', id: 'cmd-1', method: 'item/commandExecution/requestApproval', params: item({ kind: 'command', itemId: 'c-1', startedAtMs: 0, environmentId: null, command: 'make lint', cwd: '/p' }) },
+      { type: 'complete' },
+    ],
+  };
+  const firstLog = useFakeAppServer(scenario);
+  const first = createWriter();
+  const firstRun = codexRuntime.run('edit', { sessionId: 'app-remember', cwd: tempRoot }, first.writer, createContext());
+
+  await waitFor(() => first.frames.some((frame) => frame.kind === 'permission_request'), 'file approval');
+  const fileRequest = first.frames.find((frame) => frame.kind === 'permission_request');
+  assert.equal(fileRequest?.toolName, 'Edit');
+  assert.deepEqual(fileRequest?.context, { patterns: ['/p/a.ts'], always: ['/p/a.ts'] });
+  assert.equal(fileRequest?.input.file_path, '/p/a.ts');
+  codexRuntime.permissions.resolve(fileRequest!.requestId, { allow: true, rememberEntry: 'always' });
+
+  await waitFor(() => first.frames.filter((frame) => frame.kind === 'permission_request').length === 2, 'command approval');
+  const commandRequest = first.frames.filter((frame) => frame.kind === 'permission_request')[1];
+  codexRuntime.permissions.resolve(commandRequest.requestId, { allow: true, rememberEntry: 'always' });
+  await firstRun;
+  const firstAnswers = (await readLog(firstLog)).filter((line) => !line.method).map((line) => line.result.decision);
+  assert.deepEqual(firstAnswers, ['accept', 'acceptForSession']);
+
+  // A later turn of the same chat is not asked again for either.
+  const secondLog = useFakeAppServer(scenario);
+  const second = createWriter();
+  await codexRuntime.run('edit again', { sessionId: 'app-remember', cwd: tempRoot }, second.writer, createContext());
+  assert.ok(!second.frames.some((frame) => frame.kind === 'permission_request'));
+  const secondAnswers = (await readLog(secondLog)).filter((line) => !line.method).map((line) => line.result.decision);
+  assert.deepEqual(secondAnswers, ['accept', 'accept']);
+});
+
+test('an unanswered approval is withdrawn from the chat when Codex resolves it', async () => {
+  useFakeAppServer({
+    steps: [
+      // Codex asks, then withdraws the request itself (its reviewer answered,
+      // or the turn moved on) before the chat has answered.
+      { type: 'request', id: 'w-1', noWait: true, method: 'item/fileChange/requestApproval', params: item({ itemId: 'fc', startedAtMs: 0, reason: 'write outside the workspace', grantRoot: '/etc' }) },
+      { type: 'waitFor', method: 'initialized' },
+      { type: 'notify', method: 'serverRequest/resolved', params: { threadId: '$THREAD', requestId: 'w-1' } },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('hello', { sessionId: 'app-withdrawn', cwd: tempRoot }, writer, createContext());
+
+  const request = frames.find((frame) => frame.kind === 'permission_request');
+  assert.equal(request?.toolName, 'Edit');
+  assert.deepEqual(request?.context, { patterns: ['/etc'], always: ['/etc'] });
+  assert.ok(frames.some((frame) => frame.kind === 'permission_cancelled' && frame.requestId === request?.requestId && frame.reason === 'resolved'));
+  assert.deepEqual(codexRuntime.permissions.listPending('app-withdrawn'), []);
+});
+
+test('bypassPermissions answers approvals without asking, and questions as unanswered', async () => {
+  const logPath = useFakeAppServer({
+    steps: [
+      { type: 'request', id: 'cmd', method: 'item/commandExecution/requestApproval', params: item({ kind: 'command', itemId: 'c', startedAtMs: 0, environmentId: null, command: 'ls' }) },
+      { type: 'request', id: 'question', method: 'item/tool/requestUserInput', params: item({ itemId: 'q', isBlocking: true, autoResolutionMs: null, questions: [{ id: 'q1', header: 'Scope', question: 'Which?', isOther: true, isSecret: false, options: null }] }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('go', { sessionId: 'app-bypass', permissionMode: 'bypassPermissions', cwd: tempRoot }, writer, createContext());
+
+  assert.ok(!frames.some((frame) => frame.kind === 'permission_request'));
+  const answers = Object.fromEntries((await readLog(logPath)).filter((line) => !line.method).map((line) => [line.id, line.result]));
+  assert.deepEqual(answers.cmd, { decision: 'accept' });
+  assert.deepEqual(answers.question, { answers: { q1: { answers: [] } } });
+});
+
+test('a plan-mode question reaches the chat as AskUserQuestion and its answers reach Codex', async () => {
+  const logPath = useFakeAppServer({
+    steps: [
+      { type: 'request', id: 'question', method: 'item/tool/requestUserInput', params: item({
+        itemId: 'q', isBlocking: true, autoResolutionMs: null,
+        questions: [
+          { id: 'db', header: 'Database', question: 'Which database?', isOther: false, isSecret: false, options: [{ label: 'Postgres', description: 'SQL' }, { label: 'Mongo', description: 'Documents' }] },
+          { id: 'name', header: 'Name', question: 'Project name?', isOther: true, isSecret: false, options: null },
+        ],
+      }) },
+      { type: 'notify', method: 'item/completed', params: item({ item: { type: 'plan', id: 'plan-1', text: '1. Create schema\n2. Seed data' } }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  const run = codexRuntime.run('plan it', { sessionId: 'app-plan', permissionMode: 'plan', cwd: tempRoot }, writer, createContext());
+
+  await waitFor(() => frames.some((frame) => frame.kind === 'permission_request'), 'question');
+  const question = frames.find((frame) => frame.kind === 'permission_request');
+  assert.equal(question?.toolName, 'AskUserQuestion');
+  assert.deepEqual(question?.context, { answerFormat: 'label-lists' });
+  assert.deepEqual(question?.input.questions[0], {
+    question: 'Which database?', header: 'Database', multiSelect: false, custom: false,
+    options: [{ label: 'Postgres', description: 'SQL' }, { label: 'Mongo', description: 'Documents' }],
+  });
+  codexRuntime.permissions.resolve(question!.requestId, { allow: true, updatedInput: { answers: [['Postgres'], ['shop']] } });
+  await run;
+
+  const answer = (await readLog(logPath)).find((line) => line.id === 'question' && !line.method);
+  assert.deepEqual(answer?.result, { answers: { db: { answers: ['Postgres'] }, name: { answers: ['shop'] } } });
+  assert.deepEqual(frames.find((frame) => frame.toolName === 'ExitPlanMode')?.toolInput, { plan: '1. Create schema\n2. Seed data' });
+});
+
+test('a message steered into a running Codex turn reaches it as turn/steer and is echoed', async () => {
+  const logPath = useFakeAppServer({
+    steps: [
+      { type: 'waitFor', method: 'turn/steer' },
+      { type: 'notify', method: 'item/completed', params: item({ item: { type: 'agentMessage', id: 'm', text: 'Using pnpm instead.' } }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  assert.equal(await codexRuntime.steer('app-steer', 'not running yet', {}), false);
+
+  const run = codexRuntime.run('install deps', { sessionId: 'app-steer', cwd: tempRoot }, writer, createContext());
+  await waitFor(async () => requestsOf(await readLog(logPath), 'turn/start').length > 0, 'turn start');
+  const messageId = '11111111-2222-4333-8444-555555555555';
+  await waitFor(() => codexRuntime.steer('app-steer', 'use pnpm', { messageId }), 'steer accepted');
+  await run;
+
+  const [steer] = requestsOf(await readLog(logPath), 'turn/steer');
+  assert.deepEqual(steer.params, {
+    threadId: 'thread-new',
+    expectedTurnId: 'turn-1',
+    clientUserMessageId: messageId,
+    input: [{ type: 'text', text: 'use pnpm', text_elements: [] }],
+  });
+  const echo = frames.find((frame) => frame.kind === 'text' && frame.role === 'user');
+  assert.equal(echo?.id, messageId);
+  assert.equal(echo?.content, 'use pnpm');
+  assert.equal(await codexRuntime.steer('app-steer', 'too late', {}), false, 'a finished turn takes no steer');
+});
+
+test('aborting a Codex turn interrupts it and reports no completion of its own', async () => {
+  const logPath = useFakeAppServer({
+    steps: [
+      { type: 'request', id: 'pending', method: 'item/commandExecution/requestApproval', params: item({ kind: 'command', itemId: 'c', startedAtMs: 0, environmentId: null, command: 'sleep 100' }) },
+      { type: 'hang' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  const run = codexRuntime.run('wait', { sessionId: 'app-abort', cwd: tempRoot }, writer, createContext());
+  await waitFor(() => frames.some((frame) => frame.kind === 'permission_request'), 'approval');
+
+  assert.equal(await codexRuntime.abort('app-abort'), true);
+  await run;
+
+  const log = await readLog(logPath);
+  assert.deepEqual(requestsOf(log, 'turn/interrupt').map((line) => line.params), [{ threadId: 'thread-new', turnId: 'turn-1' }]);
+  assert.deepEqual(log.find((line) => line.id === 'pending' && !line.method)?.result, { decision: 'cancel' });
+  assert.ok(frames.some((frame) => frame.kind === 'permission_cancelled' && frame.reason === 'aborted'));
+  assert.ok(!frames.some((frame) => frame.kind === 'complete'), 'the gateway sends the aborted completion');
+  assert.ok(!frames.some((frame) => frame.kind === 'error'));
+  assert.equal(await codexRuntime.abort('app-abort'), false, 'nothing left to stop');
+});
+
+test('/compact compacts the Codex thread instead of starting a turn', async () => {
+  const logPath = useFakeAppServer({
+    steps: [
+      { type: 'notify', method: 'item/completed', params: item({ item: { type: 'contextCompaction', id: 'cc-1' } }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('/compact', { sessionId: 'app-compact', cwd: tempRoot }, writer, createContext({ resolveProviderSessionId: () => 'thread-old' }));
+
+  const log = await readLog(logPath);
+  assert.deepEqual(requestsOf(log, 'thread/compact/start').map((line) => line.params), [{ threadId: 'thread-old' }]);
+  assert.equal(requestsOf(log, 'turn/start').length, 0);
+  assert.ok(frames.some((frame) => frame.kind === 'task_notification' && frame.summary === 'Context compacted'));
+  assert.ok(frames.some((frame) => frame.kind === 'complete' && frame.exitCode === 0));
+});
+
+test('shows a command without the login-shell wrapper Codex reports it in', () => {
+  // As Codex 0.177.4 reported `touch created-by-codex.txt && echo made` live.
+  assert.equal(unwrapCodexShellCommand("/bin/bash -lc 'touch a.txt && echo made'"), 'touch a.txt && echo made');
+  assert.equal(unwrapCodexShellCommand("bash -c 'echo '\\''hi'\\'''"), "echo 'hi'");
+  assert.equal(unwrapCodexShellCommand('npm test'), 'npm test');
+  assert.equal(unwrapCodexShellCommand(undefined), '');
+});
+
+test('transforms app-server items into the live event shapes the chat normalizes', () => {
+  assert.equal(transformCodexThreadItem({ type: 'userMessage', id: 'u' }), null);
+  assert.equal(transformCodexThreadItem({ type: 'reasoning', id: 'r', summary: [], content: [] }), null);
+  assert.deepEqual(transformCodexThreadItem({ type: 'reasoning', id: 'r', summary: [], content: ['raw'] }), {
+    type: 'item', itemType: 'reasoning', itemId: 'r', message: { role: 'assistant', content: 'raw', isReasoning: true },
+  });
+  assert.deepEqual(transformCodexThreadItem({ type: 'commandExecution', id: 'c', command: 'rm x', status: 'declined', aggregatedOutput: null, exitCode: null }), {
+    type: 'item', itemType: 'command_execution', itemId: 'c', command: 'rm x', output: 'The command was declined.', exitCode: undefined, status: 'failed',
+  });
+  assert.deepEqual(transformCodexThreadItem({ type: 'webSearch', id: 'w', query: '', action: { type: 'search', query: null, queries: ['a', 'b'] } }), {
+    type: 'item', itemType: 'web_search', itemId: 'w', query: 'a | b',
+  });
+  assert.deepEqual(transformCodexPlanUpdate('t', [{ step: 'A', status: 'pending' }]), {
+    type: 'item', itemType: 'todo_list', itemId: 't-plan', items: [{ text: 'A', completed: false, status: 'pending' }],
+  });
+  assert.equal(extractCodexTokenBudget(null), null);
+  assert.equal(extractCodexTokenBudget({ total: { inputTokens: 10, outputTokens: 5 }, modelContextWindow: null })?.total, 200000);
+});

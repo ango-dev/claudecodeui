@@ -5,8 +5,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { Codex } from '@openai/codex-sdk';
-import type { Thread } from '@openai/codex-sdk';
 import type { WebSocket } from 'ws';
 
 import {
@@ -24,6 +22,7 @@ import {
   isClaudeSDKSessionActive,
   queryClaudeSDK,
 } from '@/modules/providers/list/claude/claude-runtime.provider.js';
+import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
 import { codexRuntime } from '@/modules/providers/list/codex/codex-runtime.provider.js';
 import { cursorRuntime } from '@/modules/providers/list/cursor/cursor-runtime.provider.js';
 import { opencodeRuntime } from '@/modules/providers/list/opencode/opencode-runtime.provider.js';
@@ -261,76 +260,68 @@ test('opencode: a turn whose server dies is still reported as failed', async () 
   }));
 });
 
-/** A Codex thread whose stream starts, then waits for the abort signal and ends the way `mode` says. */
-function createAbortableThread(mode: 'throws' | 'yields'): Thread {
-  return {
-    id: 'codex-native-1',
-    async runStreamed(_input: unknown, options?: { signal?: AbortSignal }) {
-      const signal = options?.signal;
-      return {
-        events: (async function* () {
-          yield { type: 'thread.started', thread_id: 'codex-native-1' };
-          await new Promise<void>((resolve) => {
-            if (signal?.aborted) {
-              resolve();
-              return;
-            }
-            signal?.addEventListener('abort', () => resolve(), { once: true });
-          });
-          if (mode === 'throws') {
-            // What the SDK does: the spawn signal kills the CLI and the
-            // generator rethrows the AbortError once stdout closes.
-            throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
-          }
-          yield { type: 'item.completed', item: { id: 'late', type: 'agent_message', text: 'late' } };
-        })(),
-      };
-    },
-  } as unknown as Thread;
+const FAKE_CODEX_APP_SERVER = fileURLToPath(new URL('./fixtures/fake-codex-app-server.ts', import.meta.url));
+
+/**
+ * Runs `runTest` with Codex turns going to the fake app-server
+ * (fixtures/fake-codex-app-server.ts) playing `scenario`.
+ */
+async function withFakeCodexAppServer(scenario: Record<string, unknown>, runTest: () => Promise<void>): Promise<void> {
+  const originalResolveCommand = codexAppServer.resolveCommand;
+  codexAppServer.resolveCommand = () => ({
+    command: process.execPath,
+    args: ['--import', import.meta.resolve('tsx/esm'), FAKE_CODEX_APP_SERVER],
+    env: { ...process.env, FAKE_CODEX_SCENARIO: JSON.stringify(scenario) },
+  });
+  try {
+    await runTest();
+  } finally {
+    codexAppServer.resolveCommand = originalResolveCommand;
+  }
 }
 
-for (const mode of ['throws', 'yields'] as const) {
-  test(`codex: a cancelled run is reported as stopped/aborted (stream ${mode} after abort)`, async (t) => {
+for (const mode of ['interrupted', 'killed'] as const) {
+  test(`codex: a cancelled run is reported as stopped/aborted (turn ${mode} after abort)`, async () => {
     await withDesktopListener(async ({ userId, payloads }) => {
-      t.mock.method(Codex.prototype, 'startThread', () => createAbortableThread(mode));
-      const sessionId = `codex-abort-session-${mode}`;
-      const writer = createWriter(userId);
+      // The turn runs until `turn/interrupt` ends it, or (`killed`) it
+      // ignores the interrupt, like a CLI that never reports back, and the
+      // abort kills it once its grace period is over.
+      await withFakeCodexAppServer({ threadId: 'codex-native-1', steps: [{ type: 'hang' }], ignoreInterrupt: mode === 'killed' }, async () => {
+        const sessionId = `codex-abort-session-${mode}`;
+        const writer = createWriter(userId);
 
-      const run = codexRuntime.run('hello', { sessionId, cwd: process.cwd() }, writer, runtimeContext);
-      await waitFor(() => writer.sessionIds.length > 0, 'codex to start');
+        const run = codexRuntime.run('hello', { sessionId, cwd: process.cwd() }, writer, runtimeContext);
+        await waitFor(() => writer.sessionIds.length > 0, 'codex to start');
+        await new Promise((resolve) => setTimeout(resolve, 200));
 
-      // Awaited: the abort may be async (it waits for the CLI to exit).
-      assert.equal(await codexRuntime.abort(sessionId), true);
-      await run;
+        // Awaited: the abort may be async (it waits for the CLI to exit).
+        assert.equal(await codexRuntime.abort(sessionId), true);
+        await run;
 
-      assert.deepEqual(payloads.map((payload) => payload.data.code), ['run.stopped'], `notifications sent: ${JSON.stringify(payloads)}`);
-      assert.match(payloads[0].body, /aborted$/);
-      assert.equal(payloads[0].data.sessionId, sessionId);
+        assert.deepEqual(payloads.map((payload) => payload.data.code), ['run.stopped'], `notifications sent: ${JSON.stringify(payloads)}`);
+        assert.match(payloads[0].body, /aborted$/);
+        assert.equal(payloads[0].data.sessionId, sessionId);
+      });
     });
   });
 }
 
-test('codex: an error that only mentions "aborted", with no user abort, is not reported as a cancellation', async (t) => {
+test('codex: an error that only mentions "aborted", with no user abort, is not reported as a cancellation', async () => {
   await withDesktopListener(async ({ userId, payloads }) => {
-    t.mock.method(Codex.prototype, 'startThread', () => ({
-      id: 'codex-native-2',
-      async runStreamed() {
-        return {
-          events: (async function* () {
-            yield { type: 'thread.started', thread_id: 'codex-native-2' };
-            throw new Error('stream aborted by the upstream proxy');
-          })(),
-        };
-      },
-    }) as unknown as Thread);
-    const writer = createWriter(userId);
+    await withFakeCodexAppServer({
+      threadId: 'codex-native-2',
+      steps: [{ type: 'complete', status: 'failed', error: 'stream aborted by the upstream proxy' }],
+    }, async () => {
+      const writer = createWriter(userId);
 
-    await codexRuntime.run('hello', { sessionId: 'codex-not-aborted', cwd: process.cwd() }, writer, runtimeContext).catch(() => {});
+      await codexRuntime.run('hello', { sessionId: 'codex-not-aborted', cwd: process.cwd() }, writer, runtimeContext).catch(() => {});
 
-    assert.ok(
-      !payloads.some((payload) => payload.data.code === 'run.stopped'),
-      `notifications sent: ${JSON.stringify(payloads)}`,
-    );
+      assert.ok(
+        !payloads.some((payload) => payload.data.code === 'run.stopped'),
+        `notifications sent: ${JSON.stringify(payloads)}`,
+      );
+      assert.deepEqual(payloads.map((payload) => payload.data.code), ['run.failed']);
+    });
   });
 });
 

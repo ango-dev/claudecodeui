@@ -68,7 +68,8 @@ type ProviderCapabilities = {
  * - permission modes match the option sets accepted by each CLI/SDK.
  * - the Claude and OpenCode SDK integrations surface interactive permission
  *   requests (and the agent's questions), Antigravity its ACP
- *   `session/request_permission`; Cursor and Codex run without them.
+ *   `session/request_permission`, Codex its app-server approval requests;
+ *   Cursor runs without them.
  * - Cursor has no token usage endpoint support (its store.db has no usage rows).
  */
 const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
@@ -112,24 +113,37 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
   },
   codex: {
     provider: 'codex',
-    permissionModes: ['default', 'acceptEdits', 'bypassPermissions'],
+    // Turns run on the CLI's `app-server`, and each mode maps onto Codex's
+    // sandbox, approval policy, approvals reviewer and collaboration mode:
+    // default asks for every command that is not known safe and every edit
+    // (`untrusted`), acceptEdits asks only to leave the workspace sandbox
+    // (`on-request`), auto lets Codex's auto-review agent answer those
+    // requests, plan is Codex's plan mode in a read-only sandbox, and
+    // bypassPermissions drops the sandbox. See mapPermissionModeToCodexPolicy
+    // in the Codex runtime adapter.
+    permissionModes: ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'],
     defaultPermissionMode: 'default',
     supportsImages: true,
     supportsFiles: true,
     supportsAbort: true,
-    supportsPermissionRequests: false,
+    // The app-server's command, file-change and permission approval requests
+    // (and plan mode's questions) reach the chat's permission banner.
+    supportsPermissionRequests: true,
     supportsTokenUsage: true,
     supportsEffort: true,
-    effortLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-    // Not from the Codex SDK, which only starts and resumes threads: both ride
-    // the same CLI's `app-server` protocol, whose `thread/fork` copies a
-    // thread up to a chosen turn. Editing is that fork plus a new prompt,
-    // which is how Codex's own IDE clients do it.
+    // Every level the CLI's `model/list` reports (0.177.4): `persistent`
+    // (keep working on long-running tasks) is GPT-6.3 Astra's.
+    effortLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+    // `thread/fork` copies a thread up to a chosen turn. Editing is that fork
+    // plus a new prompt, which is how Codex's own IDE clients do it.
     supportsMessageEditing: true,
     supportsSessionForking: true,
     supportsSideQuestions: true,
-    supportsSteering: false,
-    supportsContextClearing: false,
+    // `turn/steer` adds input to the running turn.
+    supportsSteering: true,
+    // The next message starts a new thread; the history reader reads each
+    // earlier thread from its own rollout file.
+    supportsContextClearing: true,
   },
   opencode: {
     provider: 'opencode',

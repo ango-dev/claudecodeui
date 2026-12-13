@@ -92,8 +92,8 @@ test('session creation records the composer selection on the new row', async () 
         initialMessage: 'hello',
         model: 'gpt-5.4',
         effort: 'high',
-        // Codex has no plan mode, so this one is not recorded.
-        permissionMode: 'plan',
+        // No provider has a `dontAsk` mode, so this one is not recorded.
+        permissionMode: 'dontAsk',
       }),
     });
     const payload = await response.json() as { data: { sessionId: string } };
@@ -212,17 +212,18 @@ test('permission mode is persisted per session and seeds the project selection',
       },
     );
 
-    // Codex has no plan mode.
-    assert.equal((await postMode('plan')).status, 400);
+    // No provider has a `dontAsk` mode.
+    assert.equal((await postMode('dontAsk')).status, 400);
     assert.equal((await postMode('acceptEdits')).status, 200);
     assert.equal(sessionsDb.getSessionById('mode-session')?.permission_mode, 'acceptEdits');
-    // A Claude URL cannot store Claude's plan mode on this Codex session.
+    // A Claude URL cannot store Claude's auto mode on a Cursor session.
+    sessionsDb.createAppSession('cursor-mode-session', 'cursor', workspacePath);
     const crossProvider = await fetch(
-      `${baseUrl}/api/providers/claude/sessions/mode-session/active-permission-mode`,
-      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ permissionMode: 'plan' }) },
+      `${baseUrl}/api/providers/claude/sessions/cursor-mode-session/active-permission-mode`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ permissionMode: 'auto' }) },
     );
     assert.equal(crossProvider.status, 400);
-    assert.equal(sessionsDb.getSessionById('mode-session')?.permission_mode, 'acceptEdits');
+    assert.equal(sessionsDb.getSessionById('cursor-mode-session')?.permission_mode, null);
 
     const readResponse = await fetch(
       `${baseUrl}/api/providers/codex/sessions/mode-session/active-model`,

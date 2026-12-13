@@ -1,18 +1,37 @@
 /**
- * OpenAI Codex SDK Integration
- * =============================
+ * OpenAI Codex runtime
+ * ====================
  *
- * This module provides integration with the OpenAI Codex SDK for non-interactive
- * chat sessions. It mirrors the Claude runtime adapter for consistency.
+ * Runs Codex chat turns over the CLI's `codex app-server` JSON-RPC protocol,
+ * the one Codex's own IDE clients use. One app-server process per turn (see
+ * `codexAppServer.connect`): the thread is started (`thread/start`) or resumed
+ * (`thread/resume`), the turn is started (`turn/start`), and the run lasts
+ * until the server reports `turn/completed`.
+ *
+ * It used to run through `@openai/codex-sdk`, a wrapper around `codex exec`.
+ * `exec` cannot ask anyone anything, so Default mode could not prompt for
+ * approvals, a running turn could not be steered, and context could not be
+ * compacted on demand. The app-server can do all three:
+ *
+ * - Approval requests (`item/commandExecution/requestApproval`,
+ *   `item/fileChange/requestApproval`, `item/permissions/requestApproval`)
+ *   and the agent's questions (`item/tool/requestUserInput`, plan mode) reach
+ *   the chat's permission banner as `permission_request` frames, the same
+ *   flow the OpenCode and Antigravity runtimes use. The chat's answer comes
+ *   back through `codexRuntime.permissions.resolve`.
+ * - `codexRuntime.steer` sends a message into the running turn (`turn/steer`).
+ * - A message that is exactly `/compact` compacts the thread's context
+ *   (`thread/compact/start`) instead of starting a turn.
  *
  * ## Usage
  *
- * - codexRuntime.run(command, options, writer, context) - Execute a streamed prompt
- * - codexRuntime.abort(sessionId) - Cancel an active session
+ * - codexRuntime.run(command, options, writer, context) - Run one streamed turn
+ * - codexRuntime.abort(sessionId) - Interrupt a running turn
+ * - codexRuntime.steer(sessionId, command, options) - Add input to a running turn
+ * - codexRuntime.permissions - Answer or list the prompts a turn is waiting on
  */
 
-import { Codex } from '@openai/codex-sdk';
-import type { ModelReasoningEffort, Thread, ThreadOptions } from '@openai/codex-sdk';
+import crypto from 'node:crypto';
 
 import {
   appendFilesInputTag,
@@ -21,54 +40,359 @@ import {
   createCompleteMessage,
   createNormalizedMessage,
 } from '@/shared/index.js';
-import { notifyRunFailed, notifyRunStopped } from '@/modules/notifications/index.js';
+import {
+  createNotificationEvent,
+  notifyRunFailed,
+  notifyRunStopped,
+  notifyUserIfEnabled,
+} from '@/modules/notifications/index.js';
 import type { AnyRecord, ProviderRuntimeContext, ProviderRuntimeWriter } from '@/shared/index.js';
 // Not re-exported through the `@/shared/index.js` barrel yet (same seam the
 // Claude side-question provider already uses), so imported directly.
-import type { SideQuestionOutcome, SideQuestionRequest, SideQuestionSink } from '@/shared/types.js';
+import type {
+  ProviderPermissionDecision,
+  SideQuestionOutcome,
+  SideQuestionRequest,
+  SideQuestionSink,
+} from '@/shared/types.js';
+import { normalizeAttachmentDescriptors } from '@/shared/image-attachments.js';
+import { readObjectRecord, readOptionalString, readQuestionAnswers } from '@/shared/utils.js';
 
 import { codexAppServer } from './codex-app-server.client.js';
-import { createCodexProcessEnv, resolveCodexCli } from './codex-cli.js';
+
+const PROVIDER = 'codex';
+
+const notificationEvent = createNotificationEvent as (event: AnyRecord) => unknown;
+
+// Codex rejects a turn without non-whitespace text even when images are
+// attached, so attachment-only turns need a small text instruction.
+const CODEX_IMAGE_ONLY_PROMPT = 'Please analyze the attached image(s).';
+
+/** A message that is exactly this compacts the thread instead of starting a turn, as Codex's own `/compact` does. */
+const CODEX_COMPACT_COMMAND = '/compact';
+
+const readTimeoutFromEnv = (name: string, fallback: number): number => {
+  const parsed = Number.parseInt(process.env[name] ?? '', 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+};
+
+/**
+ * Unanswered approval requests are declined after this long (0 waits), the
+ * same default the Claude and OpenCode runtimes use, so a run nobody watches
+ * does not hold its CLI forever. A declined request does not end the turn:
+ * Codex tells the model the action was declined and carries on.
+ */
+const TOOL_APPROVAL_TIMEOUT_MS = readTimeoutFromEnv('CODEX_TOOL_APPROVAL_TIMEOUT_MS', 55_000);
+
+/**
+ * Unanswered questions (`request_user_input`, asked in plan mode) are
+ * dismissed after this long (0 waits). Longer than for approvals: a question
+ * usually needs thought, not just a yes or no.
+ */
+const QUESTION_TIMEOUT_MS = readTimeoutFromEnv('CODEX_QUESTION_TIMEOUT_MS', 30 * 60_000);
+
+/** How long an abort waits for Codex to report the interrupted turn before the CLI is killed. */
+const INTERRUPT_GRACE_MS = 3_000;
+
+/** At most this often an in-flight command's growing output is sent to the chat. */
+const COMMAND_OUTPUT_THROTTLE_MS = 250;
+
+const nextMacrotask = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** Upper bound on how many chats keep their "Always allow" approvals in memory. */
+const MAX_REMEMBERED_APPROVAL_SESSIONS = 500;
+
+/** How a call into the turn's app-server connection is made. */
+type AppServerCall = (method: string, params: unknown) => Promise<unknown>;
 
 type ActiveCodexSession = {
-  thread: Thread;
-  codex: Codex;
   status: 'running' | 'aborted' | 'completed';
+  /** Kills the turn's app-server; set once the run starts. */
   abortController: AbortController;
   startedAt: string;
+  /** Set once `thread/start` or `thread/resume` has answered. */
+  threadId: string | null;
+  /** Set once `turn/start` (or the compaction's `turn/started`) has named the turn. */
+  turnId: string | null;
+  /** True once `turn/completed` arrived; a steer then has no turn to join. */
+  turnEnded: boolean;
+  cwd: string;
+  call: AppServerCall | null;
+  /** Asks Codex to stop the turn and waits (briefly) for it to report so. */
+  interrupt: (() => Promise<void>) | null;
+  /** Sends a frame on the run's stream (the steer echo). */
+  send: (message: unknown) => void;
+  /** The session id the run's frames carry (the writer maps it to the app session). */
+  chatSessionId: () => string | null;
+  /** Withdraws every prompt this turn still has open in the chat. */
+  cancelPrompts: (reason: string) => void;
+  /** Settles once a requested stop has finished (turn interrupted, CLI stopped). */
+  abortFinished: Promise<void> | null;
+};
+
+/** An approval or question the turn is waiting on the chat to answer. */
+type PendingCodexPrompt = {
+  requestId: string;
+  /** Session the chat knows the prompt by: the app session id when there is one. */
+  sessionId: string | null;
+  /** The app-server's own id for the request, named again by `serverRequest/resolved`. */
+  serverRequestId: number | string;
+  toolName: string;
+  input: unknown;
+  context: AnyRecord;
+  receivedAt: Date;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  answer(decision: ProviderPermissionDecision): void;
+  /** Drops the prompt from the chat; `reason` marks a withdrawal (timeout, stop). */
+  settle(reason?: string): void;
+};
+
+/** What "Always allow" approved in one chat, remembered across its turns (in memory only). */
+type RememberedCodexApprovals = {
+  commands: Set<string>;
+  filePaths: Set<string>;
 };
 
 const activeCodexSessions = new Map<string, ActiveCodexSession>();
+const pendingPrompts = new Map<string, PendingCodexPrompt>();
+// Codex's own "approve for this session" lives in the app-server's memory,
+// and a turn's app-server stops with the turn. What the user allowed always is
+// kept here per chat instead (never persisted), so a later turn in the same
+// chat is not asked again. A command Codex offers an exec-policy rule for is
+// remembered by Codex itself (its rules file), not here.
+const rememberedApprovals = new Map<string, RememberedCodexApprovals>();
 
-// Codex CLI requires non-whitespace stdin even when --image arguments are
-// present, so attachment-only turns need a small text instruction.
-const CODEX_IMAGE_ONLY_PROMPT = 'Please analyze the attached image(s).';
+// ---------------------------------------------------------------------------
+// Permission modes
+// ---------------------------------------------------------------------------
+
+/** The Codex settings one CloudCLI permission mode runs a turn with. */
+type CodexTurnPolicy = {
+  sandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
+  approvalPolicy: 'untrusted' | 'on-request' | 'never';
+  /** Who answers approval requests: the chat (`user`) or Codex's own reviewer agent (`auto_review`). */
+  approvalsReviewer: 'user' | 'auto_review';
+  /** Codex's plan collaboration mode, or null for its default mode. */
+  collaborationMode: 'plan' | null;
+};
 
 /**
- * Item types whose in-flight updates are worth showing. These are the ones a
- * user waits on — a shell command's output, an MCP call, and the running plan.
+ * Maps a CloudCLI permission mode onto Codex's sandbox, approval policy,
+ * approvals reviewer and collaboration mode:
+ *
+ * | mode              | sandbox            | approvals    | reviewer    | collaboration |
+ * |-------------------|--------------------|--------------|-------------|---------------|
+ * | default           | workspace-write    | `untrusted`  | user        | default       |
+ * | acceptEdits       | workspace-write    | `on-request` | user        | default       |
+ * | auto              | workspace-write    | `on-request` | auto_review | default       |
+ * | plan              | read-only          | `on-request` | user        | plan          |
+ * | bypassPermissions | danger-full-access | `never`      | user        | default       |
+ *
+ * - default: Codex runs only known-safe read-only commands by itself and asks
+ *   the chat for every other command and for file edits (Codex's
+ *   `untrusted`), the closest match to Claude's Default mode.
+ * - acceptEdits: Codex's own default ("Agent") preset — edits and commands
+ *   inside the workspace sandbox go ahead; the chat is asked only when Codex
+ *   wants to leave the sandbox (network, writes outside the project).
+ * - auto: as acceptEdits, but those requests are decided by Codex's
+ *   auto-review agent instead of the chat, like Claude's auto-mode
+ *   classifier.
+ * - plan: Codex's plan mode in a read-only sandbox; it may ask questions.
+ * - bypassPermissions: no sandbox, never asks.
+ *
+ * The reviewer is always sent: eligible ChatGPT accounts default to
+ * `auto_review`, which would answer the chat's requests without asking.
+ * Unknown modes run as default.
+ *
+ * Exported for tests.
  */
-const PROGRESSIVE_CODEX_ITEM_TYPES = new Set(['command_execution', 'mcp_tool_call', 'todo_list']);
+export function mapPermissionModeToCodexPolicy(permissionMode: unknown): CodexTurnPolicy {
+  switch (permissionMode) {
+    case 'acceptEdits':
+      return { sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user', collaborationMode: null };
+    case 'auto':
+      return { sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', collaborationMode: null };
+    case 'plan':
+      return { sandbox: 'read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user', collaborationMode: 'plan' };
+    case 'bypassPermissions':
+      return { sandbox: 'danger-full-access', approvalPolicy: 'never', approvalsReviewer: 'user', collaborationMode: null };
+    case 'default':
+    default:
+      return { sandbox: 'workspace-write', approvalPolicy: 'untrusted', approvalsReviewer: 'user', collaborationMode: null };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Input and event translation
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds a turn's `UserInput` items: the prompt (with the `<files>` tag for
+ * attached files) and each image as a `localImage`, read by Codex from the
+ * asset's path. Images outside the allowed roots are dropped by
+ * `buildCodexInputItems`.
+ */
+function buildTurnInput(command: string, images: unknown, files: unknown, cwd: string): AnyRecord[] {
+  const promptWithFiles = appendFilesInputTag(command, files);
+  const normalizedImages = normalizeImageDescriptors(images);
+  const prompt = !promptWithFiles.trim() && normalizedImages.length > 0 ? CODEX_IMAGE_ONLY_PROMPT : promptWithFiles;
+  return buildCodexInputItems(prompt, normalizedImages, cwd).map((item) => (
+    item.type === 'local_image'
+      ? { type: 'localImage', path: item.path }
+      : { type: 'text', text: item.text, text_elements: [] }
+  ));
+}
+
+/**
+ * The script inside the login-shell wrapper Codex reports a command in
+ * (`/bin/bash -lc 'npm test'` is `npm test`), which is what the history
+ * reader shows for the same command. Anything else is returned as it is.
+ *
+ * Exported for tests.
+ */
+export function unwrapCodexShellCommand(command: unknown): string {
+  const text = typeof command === 'string' ? command : '';
+  const match = /^(?:\S*\/)?(?:bash|zsh|sh) -l?c '((?:[^']|'\\'')*)'$/s.exec(text);
+  return match ? match[1].replaceAll("'\\''", "'") : text;
+}
+
+const COMMAND_STATUS: Record<string, string> = {
+  inProgress: 'in_progress',
+  completed: 'completed',
+  failed: 'failed',
+  declined: 'failed',
+};
+
+const readCommandStatus = (status: unknown): string => COMMAND_STATUS[String(status)] ?? 'completed';
+
+/**
+ * Translates one app-server `ThreadItem` into the live event shape the Codex
+ * sessions provider normalizes (`{ type: 'item', itemType, itemId, … }`, the
+ * shape the SDK runtime produced), so the chat renders it exactly as before.
+ * `streamedOutput` stands in for a command's `aggregatedOutput` while the
+ * command runs. null for items the chat does not show (the user's own message,
+ * hook prompts, raw function outputs).
+ *
+ * Exported for tests.
+ */
+export function transformCodexThreadItem(item: AnyRecord, streamedOutput?: string): AnyRecord | null {
+  const itemId = readOptionalString(item.id);
+  switch (item.type) {
+    case 'agentMessage':
+      return { type: 'item', itemType: 'agent_message', itemId, message: { role: 'assistant', content: String(item.text ?? '') } };
+    case 'reasoning': {
+      const summary = Array.isArray(item.summary) ? item.summary.filter((part: unknown) => typeof part === 'string') : [];
+      const content = Array.isArray(item.content) ? item.content.filter((part: unknown) => typeof part === 'string') : [];
+      const text = (summary.length > 0 ? summary : content).join('\n\n');
+      return text.trim()
+        ? { type: 'item', itemType: 'reasoning', itemId, message: { role: 'assistant', content: text, isReasoning: true } }
+        : null;
+    }
+    case 'commandExecution': {
+      const status = readCommandStatus(item.status);
+      const output = typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : (streamedOutput ?? '');
+      return {
+        type: 'item',
+        itemType: 'command_execution',
+        itemId,
+        command: unwrapCodexShellCommand(item.command),
+        output: item.status === 'declined' && !output ? 'The command was declined.' : output,
+        exitCode: typeof item.exitCode === 'number' ? item.exitCode : undefined,
+        status,
+      };
+    }
+    case 'fileChange':
+      return {
+        type: 'item',
+        itemType: 'file_change',
+        itemId,
+        changes: (Array.isArray(item.changes) ? item.changes : []).map((change: AnyRecord) => ({
+          path: change?.path,
+          kind: readOptionalString(change?.kind?.type) ?? 'update',
+          diff: typeof change?.diff === 'string' ? change.diff : undefined,
+        })),
+        status: readCommandStatus(item.status),
+      };
+    case 'mcpToolCall':
+      return {
+        type: 'item',
+        itemType: 'mcp_tool_call',
+        itemId,
+        server: item.server,
+        tool: item.tool,
+        arguments: item.arguments,
+        result: item.result ?? undefined,
+        error: item.error ?? undefined,
+        status: readCommandStatus(item.status),
+      };
+    case 'webSearch': {
+      const action = readObjectRecord(item.action);
+      const query = readOptionalString(item.query)
+        ?? readOptionalString(action?.query)
+        ?? (Array.isArray(action?.queries) ? action.queries.join(' | ') : undefined)
+        ?? readOptionalString(action?.url)
+        ?? '';
+      return { type: 'item', itemType: 'web_search', itemId, query };
+    }
+    case 'plan':
+      return { type: 'item', itemType: 'plan', itemId, text: String(item.text ?? '') };
+    case 'contextCompaction':
+      return { type: 'item', itemType: 'context_compaction', itemId };
+    case 'userMessage':
+    case 'hookPrompt':
+    case 'functionCallOutput':
+      return null;
+    default:
+      return { type: 'item', itemType: item.type, itemId, item };
+  }
+}
+
+/**
+ * The live plan (`turn/plan/updated`) as the `todo_list` item the chat
+ * renders as a TodoWrite card. One stable id per turn, so each update
+ * replaces the card instead of adding one.
+ *
+ * Exported for tests.
+ */
+export function transformCodexPlanUpdate(turnId: string, plan: unknown): AnyRecord {
+  const PLAN_STATUS: Record<string, string> = { pending: 'pending', inProgress: 'in_progress', completed: 'completed' };
+  return {
+    type: 'item',
+    itemType: 'todo_list',
+    itemId: `${turnId}-plan`,
+    items: (Array.isArray(plan) ? plan : []).map((step: AnyRecord) => ({
+      text: String(step?.step ?? ''),
+      completed: step?.status === 'completed',
+      status: PLAN_STATUS[String(step?.status)] ?? 'pending',
+    })),
+  };
+}
 
 function readUsageNumber(value: unknown) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function extractCodexTokenBudget(event: AnyRecord) {
-  const info = event?.info || event?.payload?.info || event?.usage?.info;
-  const usage = info?.total_token_usage || event?.usage?.total_token_usage || event?.usage;
-  if (!usage || typeof usage !== 'object') {
+/**
+ * The chat's token budget from `thread/tokenUsage/updated`. Counted the way
+ * the Codex history reader counts a transcript's `token_count` (the thread's
+ * running total against the model's context window), so the context ring
+ * shows the same number live and after a reload.
+ *
+ * Exported for tests.
+ */
+export function extractCodexTokenBudget(tokenUsage: unknown) {
+  const usage = readObjectRecord(tokenUsage);
+  const total = readObjectRecord(usage?.total);
+  if (!total) {
     return null;
   }
 
-  const inputTokens = readUsageNumber(usage.input_tokens);
-  const outputTokens = readUsageNumber(usage.output_tokens);
-  const used = readUsageNumber(usage.total_tokens) || inputTokens + outputTokens;
-
+  const inputTokens = readUsageNumber(total.inputTokens);
+  const outputTokens = readUsageNumber(total.outputTokens);
   return {
-    used,
-    total: readUsageNumber(info?.model_context_window || event?.usage?.model_context_window) || 200000,
+    used: readUsageNumber(total.totalTokens) || inputTokens + outputTokens,
+    total: readUsageNumber(usage?.modelContextWindow) || 200000,
     inputTokens,
     outputTokens,
     breakdown: {
@@ -78,189 +402,38 @@ function extractCodexTokenBudget(event: AnyRecord) {
   };
 }
 
-/**
- * Transform Codex SDK event to WebSocket message format
- * @param {object} event - SDK event
- * @returns {object} - Transformed event for WebSocket
- */
-function transformCodexEvent(event: AnyRecord): AnyRecord {
-  // Map SDK event types to a consistent format
-  switch (event.type) {
-    case 'item.started':
-    case 'item.updated':
-    case 'item.completed':
-      const item = event.item;
-      if (!item) {
-        return { type: event.type, item: null };
-      }
+// ---------------------------------------------------------------------------
+// "Always allow" memory
+// ---------------------------------------------------------------------------
 
-      // `itemId` is the SDK's stable per-item id. Carrying it through means an
-      // in-progress row and its later completion normalize to the same message
-      // id, so the client updates one transcript entry instead of appending a
-      // new one for every progress tick.
-      switch (item.type) {
-        case 'agent_message':
-          return {
-            type: 'item',
-            itemType: 'agent_message',
-            itemId: item.id,
-            message: {
-              role: 'assistant',
-              content: item.text
-            }
-          };
-
-        case 'reasoning':
-          return {
-            type: 'item',
-            itemType: 'reasoning',
-            itemId: item.id,
-            message: {
-              role: 'assistant',
-              content: item.text,
-              isReasoning: true
-            }
-          };
-
-        case 'command_execution':
-          return {
-            type: 'item',
-            itemType: 'command_execution',
-            itemId: item.id,
-            command: item.command,
-            output: item.aggregated_output,
-            exitCode: item.exit_code,
-            status: item.status
-          };
-
-        case 'file_change':
-          return {
-            type: 'item',
-            itemType: 'file_change',
-            itemId: item.id,
-            changes: item.changes,
-            status: item.status
-          };
-
-        case 'mcp_tool_call':
-          return {
-            type: 'item',
-            itemType: 'mcp_tool_call',
-            itemId: item.id,
-            server: item.server,
-            tool: item.tool,
-            arguments: item.arguments,
-            result: item.result,
-            error: item.error,
-            status: item.status
-          };
-
-        case 'web_search':
-          return {
-            type: 'item',
-            itemType: 'web_search',
-            itemId: item.id,
-            query: item.query
-          };
-
-        case 'todo_list':
-          return {
-            type: 'item',
-            itemType: 'todo_list',
-            itemId: item.id,
-            items: item.items
-          };
-
-        case 'error':
-          return {
-            type: 'item',
-            itemType: 'error',
-            itemId: item.id,
-            message: {
-              role: 'error',
-              content: item.message
-            }
-          };
-
-        default:
-          return {
-            type: 'item',
-            itemType: item.type,
-            itemId: item.id,
-            item: item
-          };
-      }
-
-    case 'turn.started':
-      return {
-        type: 'turn_started'
-      };
-
-    case 'turn.completed':
-      return {
-        type: 'turn_complete',
-        usage: event.usage
-      };
-
-    case 'turn.failed':
-      return {
-        type: 'turn_failed',
-        error: event.error
-      };
-
-    case 'thread.started':
-      return {
-        type: 'thread_started',
-        threadId: event.thread_id || event.id
-      };
-
-    case 'error':
-      return {
-        type: 'error',
-        message: event.message
-      };
-
-    default:
-      return {
-        type: event.type,
-        data: event
-      };
+function readRememberedApprovals(chatKey: string): RememberedCodexApprovals {
+  let approvals = rememberedApprovals.get(chatKey);
+  if (approvals) {
+    // Most recently used last, so the oldest chat is the one forgotten.
+    rememberedApprovals.delete(chatKey);
+  } else {
+    approvals = { commands: new Set(), filePaths: new Set() };
   }
+  rememberedApprovals.set(chatKey, approvals);
+  while (rememberedApprovals.size > MAX_REMEMBERED_APPROVAL_SESSIONS) {
+    const oldest = rememberedApprovals.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    rememberedApprovals.delete(oldest);
+  }
+  return approvals;
 }
 
-/**
- * Map permission mode to Codex SDK options
- * @param {string} permissionMode - 'default', 'acceptEdits', or 'bypassPermissions'
- * @returns {object} - { sandboxMode, approvalPolicy }
- */
-function mapPermissionModeToCodexOptions(permissionMode: string): Pick<ThreadOptions, 'sandboxMode' | 'approvalPolicy'> {
-  switch (permissionMode) {
-    case 'acceptEdits':
-      return {
-        sandboxMode: 'workspace-write',
-        approvalPolicy: 'never'
-      };
-    case 'bypassPermissions':
-      return {
-        sandboxMode: 'danger-full-access',
-        approvalPolicy: 'never'
-      };
-    case 'default':
-    default:
-      return {
-        sandboxMode: 'workspace-write',
-        // Current Codex CLI versions reject the retired `untrusted` policy.
-        // Keep sandboxing enabled; exec cannot grant interactive approval requests.
-        approvalPolicy: 'on-request'
-      };
-  }
-}
+// ---------------------------------------------------------------------------
+// Turn
+// ---------------------------------------------------------------------------
 
 /**
- * Execute a Codex query with streaming
- * @param {string} command - The prompt to send
- * @param {object} options - Options including cwd, sessionId, model, permissionMode
- * @param {WebSocket|object} ws - WebSocket connection or response writer
+ * Runs one Codex turn for a chat message.
+ * @param command - The prompt to send
+ * @param options - cwd, sessionId, model, effort, permissionMode, images, files
+ * @param ws - The run's writer
  */
 async function queryCodex(
   command: string,
@@ -280,195 +453,597 @@ async function queryCodex(
     permissionMode = 'default'
   } = options;
 
-  // Callers pass the stable app session id; the SDK resumes threads with the
+  // Callers pass the stable app session id; the thread is resumed by the
   // provider-native id recorded on the session row.
   const providerSessionId = context.resolveProviderSessionId(sessionId);
 
   const resolvedModel = await context.resolveResumeModel(sessionId, model);
 
   const workingDirectory = cwd || projectPath || process.cwd();
-  const { sandboxMode, approvalPolicy } = mapPermissionModeToCodexOptions(permissionMode);
+  const policy = mapPermissionModeToCodexPolicy(permissionMode);
   const catalog = await context.getProviderModels();
   const selectedModel = catalog.OPTIONS.find((option) => option.value === resolvedModel) || null;
   const allowedEfforts = selectedModel?.effort?.values?.map((value) => value.value) || [];
   const resolvedEffort = typeof effort === 'string' && effort !== 'default' && allowedEfforts.includes(effort)
-    ? effort as ModelReasoningEffort
+    ? effort
     : undefined;
+  const isCompaction = command.trim() === CODEX_COMPACT_COMMAND
+    && normalizeImageDescriptors(images).length === 0
+    && normalizeAttachmentDescriptors(files).length === 0;
 
-  let codex: Codex;
-  let thread: Thread;
-  // Provider-native thread id (starts as the resume id, or is captured from
-  // the stream for brand-new sessions).
-  let capturedSessionId = providerSessionId;
-  let sessionCreatedSent = false;
-  // A user abort ends the run on one of two paths (the loop breaks, or the SDK
-  // throws its AbortError); either way it is reported as a cancellation.
-  const notifyCodexRunAborted = () => {
-    notifyRunStopped({
-      userId: ws?.userId || null,
-      provider: 'codex',
-      sessionId: sessionId || capturedSessionId || null,
-      sessionName: sessionSummary,
-      stopReason: 'aborted'
-    });
-  };
+  // Provider-native thread id (starts as the resume id, or is learned from
+  // `thread/start` for brand-new sessions).
+  let capturedSessionId: string | null = providerSessionId;
   let terminalFailure: { message: string } | null = null;
-  // Codex surfaces API failures as streamed error items/turn.failed events, and
-  // then the SDK also throws "Codex Exec exited with code N: <stderr>" once the
-  // process dies. Showing both means the rendered error is followed by a raw
-  // stderr dump of unrelated CLI log lines, so the thrown wrapper is dropped
-  // when the stream already reported the failure.
+  // A failure already shown in the chat (a failed turn) is not repeated when
+  // the run then also throws.
   let errorSurfaced = false;
   const abortController = new AbortController();
   // Session-map key: the app session id when the caller supplied one, else
   // the provider-native thread id once captured (legacy/direct API callers).
   const sessionKey = () => sessionId || capturedSessionId || null;
+  const chatSessionId = () => capturedSessionId || sessionId || null;
+  const send = (message: unknown) => sendMessage(ws, message);
+  // A notification that cannot be delivered must not fail the request it
+  // announces: the prompt is already in the chat.
+  const notify = (event: AnyRecord) => {
+    try {
+      notifyUserIfEnabled({ userId: ws?.userId || null, event: notificationEvent(event) });
+    } catch (error) {
+      console.warn('[Codex] Could not send the notification:', error instanceof Error ? error.message : error);
+    }
+  };
+  const notifyCodexRunAborted = () => {
+    notifyRunStopped({
+      userId: ws?.userId || null,
+      provider: PROVIDER,
+      sessionId: sessionId || capturedSessionId || null,
+      sessionName: sessionSummary,
+      stopReason: 'aborted'
+    });
+  };
+
+  /** Prompts this turn raised, settled as cancelled when the turn ends. */
+  const turnPromptIds = new Set<string>();
+
+  const session: ActiveCodexSession = {
+    status: 'running',
+    abortController,
+    startedAt: new Date().toISOString(),
+    threadId: null,
+    turnId: null,
+    turnEnded: false,
+    cwd: workingDirectory,
+    call: null,
+    interrupt: null,
+    send,
+    chatSessionId,
+    cancelPrompts: (reason) => {
+      for (const requestId of [...turnPromptIds]) {
+        pendingPrompts.get(requestId)?.settle(reason);
+      }
+    },
+    abortFinished: null,
+  };
+  /**
+   * A stopped run settles only after its stop has finished: the chat
+   * gateway reports a stopped turn once `abort` returns, and a run that
+   * settled first would get the gateway's failed `complete` instead.
+   */
+  const waitForAbortToFinish = async () => {
+    await session.abortFinished;
+    await nextMacrotask();
+  };
+  const registerSession = () => {
+    const key = sessionKey();
+    if (key) {
+      activeCodexSessions.set(key, session);
+    }
+  };
+  registerSession();
+  const approvalsKey = () => sessionId || capturedSessionId || 'codex';
+
+  /**
+   * Shows a request in the chat and resolves with the chat's answer, or null
+   * when it times out or the turn ends first.
+   */
+  const askChat = (prompt: {
+    serverRequestId: number | string;
+    toolName: string;
+    input: unknown;
+    context: AnyRecord;
+    timeoutMs: number;
+    notification: AnyRecord;
+  }): Promise<ProviderPermissionDecision | null> => new Promise((resolve) => {
+    const requestId = `codex-${crypto.randomUUID()}`;
+    const pending: PendingCodexPrompt = {
+      requestId,
+      // Keyed by the app session id so `chat.subscribe` can find it after a refresh.
+      sessionId: sessionKey(),
+      serverRequestId: prompt.serverRequestId,
+      toolName: prompt.toolName,
+      input: prompt.input,
+      context: prompt.context,
+      receivedAt: new Date(),
+      timer: undefined,
+      answer: (decision) => {
+        if (pendingPrompts.get(requestId) !== pending) {
+          return;
+        }
+        // Announced on the run stream so the replay buffer and every other
+        // tab watching the run drop the prompt as well.
+        pending.settle();
+        resolve(decision);
+      },
+      settle: (reason) => {
+        if (pendingPrompts.get(requestId) !== pending) {
+          return;
+        }
+        clearTimeout(pending.timer);
+        pendingPrompts.delete(requestId);
+        turnPromptIds.delete(requestId);
+        send(createNormalizedMessage({
+          kind: reason ? 'permission_cancelled' : 'permission_resolved',
+          requestId,
+          ...(reason ? { reason } : {}),
+          sessionId: chatSessionId(),
+          provider: PROVIDER,
+        }));
+        if (reason) {
+          resolve(null);
+        }
+      },
+    };
+
+    pendingPrompts.set(requestId, pending);
+    turnPromptIds.add(requestId);
+    if (prompt.timeoutMs > 0) {
+      pending.timer = setTimeout(() => pending.settle('timeout'), prompt.timeoutMs);
+    }
+
+    send(createNormalizedMessage({
+      kind: 'permission_request',
+      requestId,
+      toolName: prompt.toolName,
+      input: prompt.input,
+      context: prompt.context,
+      sessionId: chatSessionId(),
+      provider: PROVIDER,
+    }));
+    notify({
+      provider: PROVIDER,
+      sessionId: chatSessionId(),
+      kind: 'action_required',
+      severity: 'warning',
+      requiresUserAction: true,
+      dedupeKey: `codex:prompt:${chatSessionId()}:${requestId}`,
+      ...prompt.notification,
+    });
+  });
+
+  /** The latest copy of each item this turn reported, for approval requests that name only its id. */
+  const itemsById = new Map<string, AnyRecord>();
+
+  const askCommandApproval = async (params: AnyRecord, serverRequestId: number | string): Promise<unknown> => {
+    const commandText = unwrapCodexShellCommand(readOptionalString(params.command)
+      ?? readOptionalString(itemsById.get(String(params.itemId))?.command)
+      ?? '');
+    const remembered = readRememberedApprovals(approvalsKey());
+    if (commandText && remembered.commands.has(commandText)) {
+      return 'accept';
+    }
+
+    const network = readObjectRecord(params.networkApprovalContext);
+    const amendment = Array.isArray(params.proposedExecpolicyAmendment)
+      ? params.proposedExecpolicyAmendment.filter((part: unknown): part is string => typeof part === 'string')
+      : [];
+    const patterns = network ? [String(network.host ?? '')] : [commandText];
+    // "Always allow" is Codex's own exec-policy rule when it offers one (the
+    // command prefix, saved to its rules file); otherwise this exact command,
+    // for the rest of this chat.
+    const always = !network && amendment.length > 0 ? [`${amendment.join(' ')} …`] : patterns;
+    const decision = await askChat({
+      serverRequestId,
+      toolName: network ? 'Network' : 'Bash',
+      input: {
+        command: commandText,
+        ...(params.cwd ? { cwd: params.cwd } : {}),
+        ...(params.reason ? { description: params.reason } : {}),
+        ...(network ? { host: network.host, protocol: network.protocol } : {}),
+      },
+      context: { patterns, always },
+      timeoutMs: TOOL_APPROVAL_TIMEOUT_MS,
+      notification: { code: 'permission.required', meta: { toolName: network ? 'Network' : 'Bash', sessionName: sessionSummary } },
+    });
+    if (!decision?.allow) {
+      return session.status === 'aborted' ? 'cancel' : 'decline';
+    }
+    if (!decision.rememberEntry) {
+      return 'accept';
+    }
+    if (!network && amendment.length > 0) {
+      return { acceptWithExecpolicyAmendment: { execpolicy_amendment: amendment } };
+    }
+    if (commandText && !network) {
+      remembered.commands.add(commandText);
+    }
+    return 'acceptForSession';
+  };
+
+  const askFileChangeApproval = async (params: AnyRecord, serverRequestId: number | string): Promise<unknown> => {
+    const item = itemsById.get(String(params.itemId));
+    const changes = (Array.isArray(item?.changes) ? item.changes : []) as AnyRecord[];
+    const paths = changes.map((change) => String(change?.path ?? '')).filter(Boolean);
+    const remembered = readRememberedApprovals(approvalsKey());
+    if (paths.length > 0 && paths.every((filePath) => remembered.filePaths.has(filePath))) {
+      return 'accept';
+    }
+
+    const toolName = changes.length > 0 && changes.every((change) => change?.kind?.type === 'add') ? 'Write' : 'Edit';
+    const patterns = paths.length > 0 ? paths : [String(params.grantRoot ?? 'file changes')];
+    const decision = await askChat({
+      serverRequestId,
+      toolName,
+      input: {
+        ...(paths.length === 1 ? { file_path: paths[0] } : {}),
+        changes: changes.map((change) => ({ path: change?.path, kind: change?.kind?.type, diff: change?.diff })),
+        ...(params.reason ? { reason: params.reason } : {}),
+        ...(params.grantRoot ? { grantRoot: params.grantRoot } : {}),
+      },
+      context: { patterns, always: patterns },
+      timeoutMs: TOOL_APPROVAL_TIMEOUT_MS,
+      notification: { code: 'permission.required', meta: { toolName, sessionName: sessionSummary } },
+    });
+    if (!decision?.allow) {
+      return session.status === 'aborted' ? 'cancel' : 'decline';
+    }
+    if (decision.rememberEntry) {
+      paths.forEach((filePath) => remembered.filePaths.add(filePath));
+    }
+    return 'accept';
+  };
+
+  const askPermissionsApproval = async (params: AnyRecord, serverRequestId: number | string): Promise<unknown> => {
+    const requested = readObjectRecord(params.permissions) ?? {};
+    const fileSystem = readObjectRecord(requested.fileSystem);
+    const network = readObjectRecord(requested.network);
+    const patterns = [
+      ...(network?.enabled ? ['network access'] : []),
+      ...(Array.isArray(fileSystem?.write) ? fileSystem.write.map((entry: unknown) => `write ${String(entry)}`) : []),
+      ...(Array.isArray(fileSystem?.read) ? fileSystem.read.map((entry: unknown) => `read ${String(entry)}`) : []),
+    ];
+    const decision = await askChat({
+      serverRequestId,
+      toolName: 'Permissions',
+      input: { ...(params.reason ? { reason: params.reason } : {}), permissions: requested },
+      context: { patterns, always: patterns },
+      timeoutMs: TOOL_APPROVAL_TIMEOUT_MS,
+      notification: { code: 'permission.required', meta: { toolName: 'Permissions', sessionName: sessionSummary } },
+    });
+    if (!decision?.allow) {
+      return { permissions: {}, scope: 'turn' };
+    }
+    return {
+      permissions: {
+        ...(network ? { network } : {}),
+        ...(fileSystem ? { fileSystem } : {}),
+      },
+      scope: decision.rememberEntry ? 'session' : 'turn',
+    };
+  };
+
+  const askQuestions = async (params: AnyRecord, serverRequestId: number | string): Promise<unknown> => {
+    const questions = (Array.isArray(params.questions) ? params.questions : []) as AnyRecord[];
+    const unanswered = () => ({
+      answers: Object.fromEntries(questions.map((question) => [String(question.id), { answers: [] }])),
+    });
+    // Nobody is asked in bypassPermissions (also how /api/agent runs); the
+    // agent is told the questions went unanswered and carries on.
+    if (permissionMode === 'bypassPermissions' || questions.length === 0) {
+      return unanswered();
+    }
+
+    const panelQuestions = questions.map((question) => ({
+      question: String(question.question ?? ''),
+      header: String(question.header ?? ''),
+      options: (Array.isArray(question.options) ? question.options : []).map((option: AnyRecord) => ({
+        label: String(option?.label ?? ''),
+        description: String(option?.description ?? ''),
+      })),
+      multiSelect: false,
+      ...(question.isOther === false ? { custom: false } : {}),
+    }));
+    const decision = await askChat({
+      serverRequestId,
+      toolName: 'AskUserQuestion',
+      input: { questions: panelQuestions },
+      // Tells the panel to answer with one label list per question.
+      context: { answerFormat: 'label-lists' },
+      timeoutMs: QUESTION_TIMEOUT_MS,
+      notification: {
+        code: 'agent.notification',
+        meta: { message: panelQuestions[0]?.question || 'Codex has a question for you', sessionName: sessionSummary },
+      },
+    });
+    if (!decision?.allow) {
+      return unanswered();
+    }
+    const labels = readQuestionAnswers(decision.updatedInput, panelQuestions);
+    return {
+      answers: Object.fromEntries(questions.map((question, index) => [String(question.id), { answers: labels[index] ?? [] }])),
+    };
+  };
+
+  /** Answers every request the app-server sends during the turn. */
+  const handleServerRequest = async (method: string, rawParams: unknown, serverRequestId: number | string): Promise<unknown> => {
+    const params = readObjectRecord(rawParams) ?? {};
+    const automatic = session.status === 'aborted' || permissionMode === 'bypassPermissions';
+    switch (method) {
+      case 'item/commandExecution/requestApproval':
+        if (automatic) {
+          return { decision: session.status === 'aborted' ? 'cancel' : 'accept' };
+        }
+        return { decision: await askCommandApproval(params, serverRequestId) };
+      case 'item/fileChange/requestApproval':
+        if (automatic) {
+          return { decision: session.status === 'aborted' ? 'cancel' : 'accept' };
+        }
+        return { decision: await askFileChangeApproval(params, serverRequestId) };
+      case 'item/permissions/requestApproval':
+        if (automatic) {
+          return { permissions: session.status === 'aborted' ? {} : readObjectRecord(params.permissions) ?? {}, scope: 'turn' };
+        }
+        return askPermissionsApproval(params, serverRequestId);
+      case 'item/tool/requestUserInput':
+        return askQuestions(params, serverRequestId);
+      case 'mcpServer/elicitation/request':
+        // MCP forms are not shown for Codex yet; cancelling lets the tool
+        // call fail cleanly instead of stalling the turn.
+        return { action: 'cancel', content: null, _meta: null };
+      default:
+        throw new Error(`CloudCLI does not handle the Codex request "${method}".`);
+    }
+  };
 
   try {
-    // The SDK finds the bundled CLI by itself; the user's own Codex is handed
-    // over with the PATH helpers the SDK would otherwise add for the bundle.
-    const cli = resolveCodexCli();
-    codex = cli?.source === 'user'
-      ? new Codex({ codexPathOverride: cli.executablePath, env: createCodexProcessEnv(cli) })
-      : new Codex();
-
-    const threadOptions: ThreadOptions = {
-      workingDirectory,
-      skipGitRepoCheck: true,
-      sandboxMode,
-      approvalPolicy,
-      model: resolvedModel,
-      modelReasoningEffort: resolvedEffort,
-    };
-
-    if (providerSessionId) {
-      thread = codex.resumeThread(providerSessionId, threadOptions);
-    } else {
-      thread = codex.startThread(threadOptions);
+    if (abortController.signal.aborted) {
+      return;
     }
 
-    const registerSession = (id: string | null) => {
-      if (!id) {
-        return;
-      }
-      activeCodexSessions.set(id, {
-        thread,
-        codex,
-        status: 'running',
-        abortController,
-        startedAt: new Date().toISOString()
+    await codexAppServer.connect(async ({ call, onNotification, onExit }) => {
+      session.call = call;
+
+      let resolveTurn!: () => void;
+      let rejectTurn!: (error: Error) => void;
+      const turnFinished = new Promise<void>((resolve, reject) => {
+        resolveTurn = resolve;
+        rejectTurn = reject;
       });
-    };
+      // A failure before anything awaits it is still observed below.
+      turnFinished.catch(() => {});
 
-    if (sessionKey()) {
-      registerSession(sessionKey());
-    }
+      const streamedOutput = new Map<string, string>();
+      const lastOutputSentAt = new Map<string, number>();
 
-    // Execute with streaming. Turns with image attachments send structured
-    // input items so Codex reads the images from their local asset paths.
-    const promptWithFiles = appendFilesInputTag(command, files);
-    const normalizedImages = normalizeImageDescriptors(images);
-    const promptWithImageFallback = !promptWithFiles.trim() && normalizedImages.length > 0
-      ? CODEX_IMAGE_ONLY_PROMPT
-      : promptWithFiles;
-    const turnInput = normalizedImages.length > 0
-      ? buildCodexInputItems(promptWithImageFallback, normalizedImages, workingDirectory)
-      : promptWithFiles;
-    const streamedTurn = await thread.runStreamed(turnInput, {
-      signal: abortController.signal
-    });
+      const forward = (transformed: AnyRecord | null) => {
+        if (!transformed) {
+          return;
+        }
+        for (const message of context.normalizeMessage(transformed, chatSessionId())) {
+          send(message);
+        }
+      };
 
-    for await (const event of streamedTurn.events) {
-      // Capture thread/session id lazily from the stream (Codex emits this asynchronously).
-      if (event.type === 'thread.started') {
-        const discoveredSessionId = event.thread_id || null;
-        if (discoveredSessionId && !capturedSessionId) {
-          capturedSessionId = discoveredSessionId;
-          registerSession(sessionKey());
+      const removeExitListener = onExit((reason) => {
+        if (!session.turnEnded) {
+          rejectTurn(new Error(`Codex exited before the turn finished (${reason}).`));
+        }
+      });
 
+      const removeNotificationListener = onNotification((method, rawParams) => {
+        const params = readObjectRecord(rawParams);
+        // Sub-agents run on threads of their own over the same connection;
+        // only this thread's events belong to this chat.
+        if (!params || !session.threadId || params.threadId !== session.threadId) {
+          return;
+        }
+
+        switch (method) {
+          case 'turn/started': {
+            session.turnId ??= readOptionalString(params.turn?.id) ?? null;
+            return;
+          }
+          case 'item/started':
+          case 'item/completed': {
+            const item = readObjectRecord(params.item);
+            const itemId = readOptionalString(item?.id);
+            if (!item || !itemId) {
+              return;
+            }
+            itemsById.set(itemId, item);
+            // In-flight rows are worth showing only for what a user waits on —
+            // a shell command and an MCP call. Everything else arrives whole.
+            if (method === 'item/started' && item.type !== 'commandExecution' && item.type !== 'mcpToolCall') {
+              return;
+            }
+            forward(transformCodexThreadItem(item, streamedOutput.get(itemId)));
+            if (method === 'item/completed') {
+              streamedOutput.delete(itemId);
+              lastOutputSentAt.delete(itemId);
+            }
+            return;
+          }
+          case 'item/commandExecution/outputDelta': {
+            const itemId = readOptionalString(params.itemId);
+            const item = itemId ? itemsById.get(itemId) : undefined;
+            if (!itemId || !item || typeof params.delta !== 'string') {
+              return;
+            }
+            streamedOutput.set(itemId, (streamedOutput.get(itemId) ?? '') + params.delta);
+            // Throttled: a chatty command would otherwise send a frame per line.
+            const now = Date.now();
+            if (now - (lastOutputSentAt.get(itemId) ?? 0) >= COMMAND_OUTPUT_THROTTLE_MS) {
+              lastOutputSentAt.set(itemId, now);
+              forward(transformCodexThreadItem(item, streamedOutput.get(itemId)));
+            }
+            return;
+          }
+          case 'turn/plan/updated': {
+            const turnId = readOptionalString(params.turnId) ?? session.turnId ?? 'turn';
+            forward(transformCodexPlanUpdate(turnId, params.plan));
+            return;
+          }
+          case 'thread/tokenUsage/updated': {
+            const tokenBudget = extractCodexTokenBudget(params.tokenUsage);
+            if (tokenBudget) {
+              send(createNormalizedMessage({ kind: 'status', text: 'token_budget', tokenBudget, sessionId: chatSessionId(), provider: PROVIDER }));
+            }
+            return;
+          }
+          case 'serverRequest/resolved': {
+            // Codex withdrew a request (the turn moved on, or its reviewer
+            // answered it): drop it from the chat too.
+            for (const prompt of pendingPrompts.values()) {
+              if (turnPromptIds.has(prompt.requestId) && prompt.serverRequestId === params.requestId) {
+                prompt.settle('resolved');
+              }
+            }
+            return;
+          }
+          case 'turn/completed': {
+            const turn = readObjectRecord(params.turn);
+            const turnId = readOptionalString(turn?.id);
+            if (session.turnId && turnId && turnId !== session.turnId) {
+              return;
+            }
+            session.turnEnded = true;
+            if (turn?.status === 'failed') {
+              const message = readOptionalString(readObjectRecord(turn.error)?.message) ?? 'Codex reported the turn as failed.';
+              terminalFailure = { message };
+              errorSurfaced = true;
+              forward({ type: 'turn_failed', error: { message } });
+              notifyRunFailed({
+                userId: ws?.userId || null,
+                provider: PROVIDER,
+                sessionId: sessionId || capturedSessionId || null,
+                sessionName: sessionSummary,
+                error: terminalFailure,
+              });
+            }
+            resolveTurn();
+            return;
+          }
+          default:
+            return;
+        }
+      });
+
+      session.interrupt = async () => {
+        const waitAtMost = (promise: Promise<unknown>) => Promise.race([
+          promise.catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, INTERRUPT_GRACE_MS).unref?.()),
+        ]);
+        if (session.threadId && session.turnId && !session.turnEnded) {
+          await waitAtMost(call('turn/interrupt', { threadId: session.threadId, turnId: session.turnId }));
+          await waitAtMost(turnFinished);
+        }
+      };
+
+      try {
+        const threadSettings = {
+          cwd: workingDirectory,
+          approvalPolicy: policy.approvalPolicy,
+          approvalsReviewer: policy.approvalsReviewer,
+          sandbox: policy.sandbox,
+          ...(resolvedModel ? { model: resolvedModel } : {}),
+        };
+        const threadResult = readObjectRecord(providerSessionId
+          ? await call('thread/resume', { threadId: providerSessionId, excludeTurns: true, ...threadSettings })
+          : await call('thread/start', threadSettings));
+        const threadId = readOptionalString(threadResult?.thread?.id) ?? providerSessionId;
+        if (!threadId) {
+          throw new Error('Codex started a thread without an id.');
+        }
+        session.threadId = threadId;
+
+        if (!capturedSessionId) {
+          capturedSessionId = threadId;
+          registerSession();
           if (ws.setSessionId && typeof ws.setSessionId === 'function') {
             ws.setSessionId(capturedSessionId);
           }
-
-          if (!providerSessionId && !sessionCreatedSent) {
-            sessionCreatedSent = true;
-            sendMessage(ws, createNormalizedMessage({ kind: 'session_created', newSessionId: capturedSessionId, sessionId: capturedSessionId, provider: 'codex' }));
-          }
+          send(createNormalizedMessage({ kind: 'session_created', newSessionId: capturedSessionId, sessionId: capturedSessionId, provider: PROVIDER }));
         }
-      }
 
-      // Check if session was aborted
-      if (abortController.signal.aborted) {
-        break;
-      }
-      if (sessionKey()) {
-        const session = activeCodexSessions.get(sessionKey() || '');
-        if (session?.status === 'aborted') {
-          break;
+        if (abortController.signal.aborted || session.status === 'aborted') {
+          return;
         }
-      }
 
-      // Progress events used to be dropped, so a long shell command or a
-      // growing plan showed nothing until it finished. They are forwarded now;
-      // every item carries a stable id, so the client replaces the row it
-      // already has rather than stacking a new one per tick. Text items are
-      // still skipped mid-flight because assistant prose arrives through the
-      // separate streaming path.
-      if (
-        (event.type === 'item.started' || event.type === 'item.updated')
-        && !PROGRESSIVE_CODEX_ITEM_TYPES.has(event.item?.type)
-      ) {
-        continue;
-      }
-
-      const transformed = transformCodexEvent(event);
-      if (transformed.type === 'error' || transformed.itemType === 'error') {
-        errorSurfaced = true;
-      }
-
-      // Normalize the transformed event into NormalizedMessage(s) via adapter
-      const normalizedMsgs = context.normalizeMessage(transformed, capturedSessionId || sessionId || null);
-      for (const msg of normalizedMsgs) {
-        sendMessage(ws, msg);
-      }
-
-      if (event.type === 'turn.failed' && !terminalFailure) {
-        terminalFailure = event.error || new Error('Turn failed');
-        errorSurfaced = true;
-        // Notifications are app-facing, so they carry the app session id.
-        notifyRunFailed({
-          userId: ws?.userId || null,
-          provider: 'codex',
-          sessionId: sessionId || capturedSessionId || null,
-          sessionName: sessionSummary,
-          error: terminalFailure
-        });
-      }
-
-      // Extract and send token usage if available (normalized to match Claude format)
-      if (event.type === 'turn.completed') {
-        const tokenBudget = extractCodexTokenBudget(event);
-        if (tokenBudget) {
-          sendMessage(ws, createNormalizedMessage({ kind: 'status', text: 'token_budget', tokenBudget, sessionId: capturedSessionId || sessionId || null, provider: 'codex' }));
+        if (isCompaction) {
+          await call('thread/compact/start', { threadId });
+        } else {
+          const turnResult = readObjectRecord(await call('turn/start', {
+            threadId,
+            input: buildTurnInput(command, images, files, workingDirectory),
+            cwd: workingDirectory,
+            approvalPolicy: policy.approvalPolicy,
+            approvalsReviewer: policy.approvalsReviewer,
+            ...(resolvedModel ? { model: resolvedModel } : {}),
+            ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+            // Sent for a plan turn, and for the first turn after one: the
+            // mode a turn sets carries over to the thread's later turns, so
+            // a resumed thread still in plan mode is switched back.
+            ...(policy.collaborationMode || readObjectRecord(threadResult?.collaborationMode)?.mode === 'plan'
+              ? {
+                collaborationMode: {
+                  mode: policy.collaborationMode ?? 'default',
+                  settings: {
+                    model: resolvedModel ?? readOptionalString(threadResult?.model) ?? '',
+                    reasoning_effort: resolvedEffort ?? null,
+                    // null keeps Codex's built-in instructions for the mode.
+                    developer_instructions: null,
+                  },
+                },
+              }
+              : {}),
+          }));
+          session.turnId ??= readOptionalString(readObjectRecord(turnResult?.turn)?.id) ?? null;
         }
+
+        await turnFinished;
+      } finally {
+        removeNotificationListener();
+        removeExitListener();
+        session.turnEnded = true;
+        session.call = null;
+        session.interrupt = null;
       }
-    }
+    }, {
+      signal: abortController.signal,
+      onServerRequest: handleServerRequest,
+      // `turn/start`'s `collaborationMode` is gated behind the experimental
+      // API, and whether a turn needs it is known only once the thread is
+      // resumed, after the handshake.
+      experimentalApi: true,
+    });
 
     // Send the terminal completion event — skipped for aborted runs, whose
-    // terminal `complete` (aborted: true) was already sent by abort-session.
-    const runSession = activeCodexSessions.get(sessionKey() || '');
-    const runAborted = runSession?.status === 'aborted' || abortController.signal.aborted;
+    // terminal `complete` (aborted: true) is sent by the abort handler.
+    const runAborted = session.status === 'aborted' || abortController.signal.aborted;
+    if (runAborted) {
+      await waitForAbortToFinish();
+    }
     if (!runAborted) {
-      sendMessage(ws, createCompleteMessage({
-        provider: 'codex',
-        sessionId: capturedSessionId || sessionId || null,
-        actualSessionId: capturedSessionId || thread.id || sessionId || null,
+      send(createCompleteMessage({
+        provider: PROVIDER,
+        sessionId: chatSessionId(),
+        actualSessionId: capturedSessionId || sessionId || null,
         exitCode: terminalFailure ? 1 : 0,
       }));
       if (!terminalFailure) {
         notifyRunStopped({
           userId: ws?.userId || null,
-          provider: 'codex',
+          provider: PROVIDER,
           sessionId: sessionId || capturedSessionId || null,
           sessionName: sessionSummary,
           stopReason: 'completed'
@@ -477,79 +1052,161 @@ async function queryCodex(
     } else if (!terminalFailure) {
       notifyCodexRunAborted();
     }
-
   } catch (error) {
-    const session = activeCodexSessions.get(sessionKey() || '');
     const runError = error instanceof Error ? error : new Error(String(error));
-    const wasAborted =
-      session?.status === 'aborted' ||
-      runError.name === 'AbortError' ||
-      runError.message.toLowerCase().includes('aborted');
+    const wasAborted = session.status === 'aborted' || abortController.signal.aborted;
 
     if (!wasAborted) {
-      console.error('[Codex] Error:', error);
+      console.error('[Codex] Error:', runError.message);
 
       if (!errorSurfaced) {
-        // Check if Codex SDK is available for a clearer error message
         const installed = await context.isProviderInstalled();
         const errorContent = !installed
           ? 'Codex CLI is not configured. Please set up authentication first.'
           : runError.message;
 
-        sendMessage(ws, createNormalizedMessage({ kind: 'error', content: errorContent, sessionId: capturedSessionId || sessionId || null, provider: 'codex' }));
+        send(createNormalizedMessage({ kind: 'error', content: errorContent, sessionId: chatSessionId(), provider: PROVIDER }));
       }
-      sendMessage(ws, createCompleteMessage({
-        provider: 'codex',
-        sessionId: capturedSessionId || sessionId || null,
+      send(createCompleteMessage({
+        provider: PROVIDER,
+        sessionId: chatSessionId(),
         exitCode: 1,
       }));
       if (!terminalFailure) {
         notifyRunFailed({
           userId: ws?.userId || null,
-          provider: 'codex',
+          provider: PROVIDER,
           sessionId: sessionId || capturedSessionId || null,
           sessionName: sessionSummary,
           error
         });
       }
-    } else if (!terminalFailure && (session?.status === 'aborted' || abortController.signal.aborted)) {
-      // The SDK rethrows the spawn AbortError once the CLI is killed. Only a
-      // real user abort counts; an error that merely mentions "aborted" stays
-      // silent as before.
-      notifyCodexRunAborted();
-    }
-
-  } finally {
-    // Update session status
-    if (sessionKey()) {
-      const session = activeCodexSessions.get(sessionKey() || '');
-      if (session) {
-        session.status = session.status === 'aborted' ? 'aborted' : 'completed';
+    } else {
+      await waitForAbortToFinish();
+      if (!terminalFailure) {
+        // A user abort kills the CLI, which fails whatever was in flight. Only
+        // a real user abort counts; an error that merely mentions "aborted"
+        // stays an error.
+        notifyCodexRunAborted();
       }
     }
+  } finally {
+    // Whatever the turn still had open in the chat is gone with it.
+    session.cancelPrompts(session.status === 'aborted' ? 'aborted' : 'turn_ended');
+    session.status = session.status === 'aborted' ? 'aborted' : 'completed';
+    // The run is over: a later stop has nothing to wait for or to stop.
+    session.abortFinished = null;
   }
 }
 
 /**
- * Abort an active Codex session
- * @param {string} sessionId - Session ID to abort
- * @returns {boolean} - Whether abort was successful
+ * Stops a running Codex turn: asks Codex to interrupt it (so the transcript
+ * records the turn as interrupted), waits briefly for it to say so, then
+ * stops the CLI.
+ * @param sessionId - Session ID to abort
+ * @returns Whether a running turn was found
  */
-function abortCodexSession(sessionId: string) {
+async function abortCodexSession(sessionId: string): Promise<boolean> {
   const session = activeCodexSessions.get(sessionId);
-
   if (!session) {
     return false;
   }
 
-  session.status = 'aborted';
-  try {
-    session.abortController?.abort();
-  } catch (error) {
-    console.warn(`[Codex] Failed to abort session ${sessionId}:`, error);
+  // A second stop (Stop pressed twice, Esc twice) waits for the first one, so
+  // the run is reported stopped only once the turn really has been.
+  if (session.abortFinished) {
+    await session.abortFinished;
+    return true;
+  }
+  if (session.status !== 'running') {
+    return false;
   }
 
+  // Flagged synchronously so the turn sends no `complete` of its own.
+  session.status = 'aborted';
+  session.abortFinished = (async () => {
+    // Prompts still open would hold the turn; they answer `cancel` once
+    // settled. Their answers are written a few microtasks later, so they go
+    // out before the interrupt rather than racing it.
+    session.cancelPrompts('aborted');
+    await nextMacrotask();
+    try {
+      await session.interrupt?.();
+    } catch (error) {
+      console.warn(`[Codex] Failed to interrupt session ${sessionId}:`, error);
+    }
+    session.abortController.abort();
+  })();
+
+  await session.abortFinished;
   return true;
+}
+
+/**
+ * Sends a message into the session's running turn (`turn/steer`). Codex adds
+ * it to the turn's input, and the model reads it at its next step. The
+ * message is echoed on the run's stream once Codex has taken it, which is how
+ * every attached tab learns it was sent. Resolves false when no turn can take
+ * it (none running, or it has already ended); the caller then sends it as a
+ * new turn.
+ */
+async function steerCodexTurn(sessionId: string, command: string, options: AnyRecord): Promise<boolean> {
+  const session = activeCodexSessions.get(sessionId);
+  if (!session || session.status !== 'running' || session.turnEnded || !session.call || !session.threadId || !session.turnId) {
+    return false;
+  }
+
+  const messageId = typeof options.messageId === 'string' && options.messageId ? options.messageId : crypto.randomUUID();
+  try {
+    await session.call('turn/steer', {
+      threadId: session.threadId,
+      expectedTurnId: session.turnId,
+      clientUserMessageId: messageId,
+      input: buildTurnInput(command, options.images, options.files, session.cwd),
+    });
+  } catch {
+    // The turn ended (or moved on) between the check and the request.
+    return false;
+  }
+
+  const images = normalizeAttachmentDescriptors(options.images);
+  const files = normalizeAttachmentDescriptors(options.files);
+  session.send(createNormalizedMessage({
+    id: messageId,
+    kind: 'text',
+    role: 'user',
+    content: command,
+    ...(images.length > 0 ? { images } : {}),
+    ...(files.length > 0 ? { files } : {}),
+    sessionId: session.chatSessionId(),
+    provider: PROVIDER,
+  }));
+  return true;
+}
+
+/**
+ * Applies the chat's answer to a pending Codex approval or question. Called
+ * for every provider's requests, so unknown ids are ignored.
+ */
+function resolveCodexPrompt(requestId: string, decision: ProviderPermissionDecision): void {
+  pendingPrompts.get(requestId)?.answer(decision);
+}
+
+/**
+ * Pending prompts of a session, replayed to a client that subscribes after a
+ * refresh. Same shape as the other runtimes' pending approvals.
+ */
+function getPendingCodexPrompts(sessionId: string) {
+  return Array.from(pendingPrompts.values())
+    .filter((prompt) => prompt.sessionId === sessionId)
+    .map((prompt) => ({
+      requestId: prompt.requestId,
+      toolName: prompt.toolName,
+      input: prompt.input,
+      context: prompt.context,
+      sessionId,
+      receivedAt: prompt.receivedAt,
+    }));
 }
 
 /**
@@ -588,17 +1245,27 @@ async function askCodexSideQuestion(
   }
 }
 
-/** Used by the providers module's CodexProvider to run and abort SDK turns. */
+/**
+ * The Codex runtime facet. Used by the Codex provider wrapper, through which
+ * providerRuntimeService runs chat turns, queued and scheduled messages and
+ * /api/agent runs, steers messages into a running turn, answers side
+ * questions, and routes the chat's permission answers.
+ */
 export const codexRuntime = {
   run: queryCodex,
   abort: abortCodexSession,
+  steer: steerCodexTurn,
   askSideQuestion: askCodexSideQuestion,
+  permissions: {
+    resolve: resolveCodexPrompt,
+    listPending: getPendingCodexPrompts,
+  },
 };
 
 /**
  * Helper to send message via WebSocket or writer
- * @param {WebSocket|object} ws - WebSocket or response writer
- * @param {object} data - Data to send
+ * @param ws - WebSocket or response writer
+ * @param data - Data to send
  */
 function sendMessage(ws: ProviderRuntimeWriter, data: unknown) {
   try {

@@ -7,6 +7,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import type { ProviderPermissionDecision, ProviderRuntimeContext } from '@/shared/types.js';
+import { readQuestionAnswers } from '@/shared/utils.js';
 
 /**
  * Drives the OpenCode runtime and the real `@opencode-ai/sdk` against a fake
@@ -21,7 +22,6 @@ process.env.OPENCODE_TOOL_APPROVAL_TIMEOUT_MS = '1500';
 const {
   isCoveredByApprovals,
   opencodeRuntime,
-  readQuestionAnswers,
   reapOrphanedOpenCodeServers,
   resolveAutomaticPermissionReply,
   toOpenCodePermissionReply,

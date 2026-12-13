@@ -20,9 +20,9 @@ const FALLBACK_PROVIDER_EFFORT_VALUES: Partial<Record<LLMProvider, readonly stri
   // selection from being reset during catalog hydration.
   claude: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'],
   // Superset used only before the model catalog loads. Per-model metadata
-  // narrows this once available; including the GPT-5.6 tiers here prevents a
-  // valid Max/Ultra selection from being reset during catalog hydration.
-  codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  // narrows this once available; including the Max/Ultra/Persistent tiers
+  // here prevents a valid selection from being reset during catalog hydration.
+  codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
   opencode: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
   // The levels the server's capability matrix accepts for Antigravity.
   antigravity: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -38,7 +38,7 @@ const FALLBACK_DEFAULT_MODEL: Record<LLMProvider, string> = {
   // The server catalog's DEFAULT. A new browser keeps this model for as long
   // as the catalog lists it, so it must be one the bundled Codex CLI knows;
   // any other model runs on the CLI's fallback metadata.
-  codex: 'gpt-5.6-sol',
+  codex: 'gpt-6.3-astra',
   opencode: 'anthropic/claude-sonnet-4-5',
   // The server catalog's fallback DEFAULT (a model family; the effort picks
   // its level). Used only until that catalog loads, which then decides.
@@ -72,7 +72,7 @@ const providerModelStorageKey = (provider: LLMProvider): string => `${provider}-
 const FALLBACK_PERMISSION_MODES: Record<LLMProvider, PermissionMode[]> = {
   claude: ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'],
   cursor: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
-  codex: ['default', 'acceptEdits', 'bypassPermissions'],
+  codex: ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'],
   opencode: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
   antigravity: ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'],
 };

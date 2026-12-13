@@ -1282,8 +1282,10 @@ const CODEX_COLLABORATION_CONTROL_TOOLS = new Set([
  * Reads one Codex rollout file and produces the compact per-message records
  * `normalizeHistoryEntry` turns into `NormalizedMessage`s.
  */
-async function getCodexSessionMessages(sessionId: string): Promise<CodexHistoryResult> {
-  const sessionFilePath = sessionsDb.getSessionById(sessionId)?.jsonl_path;
+async function getCodexSessionMessages(sessionId: string, transcriptPath?: string): Promise<CodexHistoryResult> {
+  // An earlier part of a session whose context was cleared names its own
+  // rollout file, which the session row no longer points at.
+  const sessionFilePath = transcriptPath ?? sessionsDb.getSessionById(sessionId)?.jsonl_path;
 
   if (!sessionFilePath) {
     console.warn(`Codex session file not found for session ${sessionId}`);
@@ -2027,7 +2029,8 @@ export class CodexSessionsProvider implements IProviderSessions {
   /**
    * Normalizes a persisted Codex JSONL entry.
    *
-   * Live Codex SDK events are transformed before they reach normalizeMessage(),
+   * Live app-server events are transformed by the Codex runtime before they
+   * reach normalizeMessage(),
    * while history entries already use the compact message/tool shape produced
    * by getCodexSessionMessages().
    */
@@ -2151,7 +2154,8 @@ export class CodexSessionsProvider implements IProviderSessions {
   }
 
   /**
-   * Normalizes either a Codex history entry or a transformed live SDK event.
+   * Normalizes either a Codex history entry or a live app-server event as the
+   * Codex runtime transforms it (`transformCodexThreadItem`).
    */
   normalizeMessage(rawMessage: unknown, sessionId: string | null): NormalizedMessage[] {
     const raw = readObjectRecord(rawMessage);
@@ -2159,7 +2163,11 @@ export class CodexSessionsProvider implements IProviderSessions {
       return [];
     }
 
-    if (raw.message?.role) {
+    // Live items are told apart first: an agent message or reasoning item
+    // carries a `message.role` too, and taken for a history entry its
+    // reasoning read as an assistant reply and its plan and memory citations
+    // were never parsed.
+    if (raw.message?.role && raw.type !== 'item') {
       return this.normalizeHistoryEntry(raw, sessionId);
     }
 
@@ -2167,7 +2175,7 @@ export class CodexSessionsProvider implements IProviderSessions {
     const baseId = raw.uuid || generateMessageId('codex');
 
     if (raw.type === 'item') {
-      // Live items carry a stable SDK id, so an in-progress row and its later
+      // Live items carry a stable item id, so an in-progress row and its later
       // completion collapse onto the same transcript entry instead of stacking.
       const itemId = readNonEmptyString(raw.itemId as string | undefined) ?? baseId;
 
@@ -2244,18 +2252,34 @@ export class CodexSessionsProvider implements IProviderSessions {
         }
         case 'file_change': {
           // One row per file so each change gets the same diff view as an Edit.
+          // The app-server sends each file's diff with the change (an added
+          // file's whole content, a deleted file's old content, or a unified
+          // diff for an update), so the live row shows what history shows.
           const changes = Array.isArray(raw.changes) ? raw.changes : [];
-          return changes.map((change: AnyRecord, index: number) => createNormalizedMessage({
-            id: `${itemId}_${index}`,
-            sessionId,
-            timestamp: ts,
-            provider: PROVIDER,
-            kind: 'tool_use',
-            toolName: change?.kind === 'add' ? 'Write' : 'Edit',
-            toolInput: { file_path: change?.path, old_string: '', new_string: '' },
-            toolId: `${itemId}_${index}`,
-            status: raw.status,
-          }));
+          return changes.map((change: AnyRecord, index: number) => {
+            const diff = typeof change?.diff === 'string' ? change.diff : '';
+            const texts = change?.kind === 'add'
+              ? { oldText: '', newText: diff }
+              : change?.kind === 'delete'
+                ? { oldText: diff, newText: '' }
+                : unifiedDiffToTexts(diff);
+            return createNormalizedMessage({
+              id: `${itemId}_${index}`,
+              sessionId,
+              timestamp: ts,
+              provider: PROVIDER,
+              kind: 'tool_use',
+              toolName: change?.kind === 'add' ? 'Write' : 'Edit',
+              toolInput: {
+                file_path: change?.path,
+                old_string: texts.oldText,
+                new_string: texts.newText,
+                ...(change?.kind === 'delete' ? { deleted: true } : {}),
+              },
+              toolId: `${itemId}_${index}`,
+              status: raw.status,
+            });
+          });
         }
         case 'mcp_tool_call': {
           const toolName = raw.server ? `mcp__${String(raw.server)}__${String(raw.tool ?? 'tool')}` : String(raw.tool || 'MCP');
@@ -2310,10 +2334,41 @@ export class CodexSessionsProvider implements IProviderSessions {
             toolInput: {
               todos: (Array.isArray(raw.items) ? raw.items : []).map((item: AnyRecord) => ({
                 content: String(item?.text ?? ''),
-                status: item?.completed ? 'completed' : 'pending',
+                // The app-server's plan also marks the step in progress.
+                status: typeof item?.status === 'string' ? item.status : item?.completed ? 'completed' : 'pending',
               })),
             },
             toolId: itemId,
+          })];
+        case 'plan': {
+          // Plan mode's proposed plan, a separate item in the app-server
+          // protocol (`<proposed_plan>` text in history): the same plan card.
+          const plan = typeof raw.text === 'string' ? raw.text.trim() : '';
+          if (!plan) {
+            return [];
+          }
+          return [createNormalizedMessage({
+            id: itemId,
+            sessionId,
+            timestamp: ts,
+            provider: PROVIDER,
+            kind: 'tool_use',
+            toolName: 'ExitPlanMode',
+            toolInput: { plan },
+            toolId: itemId,
+          })];
+        }
+        case 'context_compaction':
+          // `/compact`, or Codex compacting a full context by itself. The
+          // same note the history reader makes of `context_compacted`.
+          return [createNormalizedMessage({
+            id: itemId,
+            sessionId,
+            timestamp: ts,
+            provider: PROVIDER,
+            kind: 'task_notification',
+            summary: 'Context compacted',
+            status: 'info',
           })];
         case 'error':
           return [createNormalizedMessage({
@@ -2373,7 +2428,7 @@ export class CodexSessionsProvider implements IProviderSessions {
 
     let result: CodexHistoryResult;
     try {
-      result = await getCodexSessionMessages(sessionId);
+      result = await getCodexSessionMessages(sessionId, options.transcriptPath);
     } catch (error) {
       // A broken inherited snapshot must not masquerade as an empty thread.
       if (error instanceof AppError && error.code.startsWith('CODEX_HISTORY_SOURCE_')) {

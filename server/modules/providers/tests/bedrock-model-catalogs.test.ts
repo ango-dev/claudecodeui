@@ -277,17 +277,17 @@ test('Codex on amazon-bedrock lists the models the CLI knows for it and Mantle r
 
     assert.deepEqual(catalog.OPTIONS, [
       {
-        // The built-in catalog has no GPT-6.2 Sol: the CLI's name and description stand.
+        // Label and description of the built-in `gpt-6.2-sol` (in it since Codex 0.177), effort levels of the CLI.
         value: 'openai.gpt-6.2-sol',
         label: 'GPT-6.2 Sol',
-        description: 'GPT-6.2 Sol, as the CLI describes it.',
+        description: 'Fast, go-to model for coding and everyday work.',
         effort: { default: 'medium', values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'xhigh' }] },
       },
       {
         // Label and description of the built-in `gpt-6-astra`, effort levels of the CLI.
         value: 'openai.gpt-6-astra',
         label: 'GPT-6 Astra',
-        description: 'Our most capable model for complex, demanding work.',
+        description: 'Previous generation model for complex coding and professional work.',
         effort: { default: 'medium', values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] },
       },
     ]);

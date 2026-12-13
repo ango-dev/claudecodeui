@@ -213,7 +213,7 @@ Current session sync roots are:
 | Provider | Scan Roots | Metadata Helpers / Notes |
 | --- | --- | --- |
 | Claude | `~/.claude/projects/**/*.jsonl` | Uses `~/.claude/history.jsonl` for name lookup and the trailing `ai-title`, `last-prompt`, or `custom-title` entries for title recovery. |
-| Codex | `~/.codex/sessions/**/*.jsonl` | Uses `~/.codex/session_index.jsonl` for title lookup and the last `task_complete` message for a fallback title. |
+| Codex | `~/.codex/sessions/**/*.jsonl` | Uses `~/.codex/session_index.jsonl` for title lookup and the last `task_complete` message for a fallback title. Threads CloudCLI starts over `codex app-server` are recorded with `source: "vscode"` and `originator: "cloudcli"` (`codex exec` turns had `source: "exec"`); the indexer reads both. |
 | Cursor | `~/.cursor/projects/**/*.jsonl` | Uses sibling `worker.log` to recover `workspacePath`, then derives the session title from the first user prompt. |
 | OpenCode | `~/.local/share/opencode/opencode.db` | Reads active sessions/messages/parts from OpenCode's shared SQLite database and stores `jsonl_path` as `null` so deleting one app session cannot remove the shared DB. |
 | Antigravity | agy's own ACP `session/list` (watcher: change events on `~/.gemini/antigravity-cli/conversations/<id>.db`) | Never opens agy's files: sessions come from `session/list`, history from a `session/load` replay, both in a short-lived `agy acp`. `jsonl_path` stays `null`. Full listings are throttled to one per 15 s; every listing returns every session, so nothing is missed. |
@@ -290,6 +290,70 @@ Mappings:
 Tests: `tests/antigravity-*.test.ts`, against the fake agy in
 `tests/fixtures/fake-agy.ts` (its message shapes are the ones recorded from
 agy 1.5.19).
+
+## Codex (`codex app-server`)
+
+Every Codex operation runs over the CLI's own JSON-RPC surface,
+`codex app-server` (newline-delimited JSON on stdio, the protocol Codex's IDE
+clients use). CloudCLI depends on a pinned `@openai/codex` (0.177.4); a newer
+`codex` on the server's PATH wins over it (`codex-cli.ts`). The protocol's
+exact shapes come from the installed CLI:
+`codex app-server generate-ts --out <dir>` (add `--experimental` for gated
+fields such as `turn/start.collaborationMode`).
+
+| File | Role |
+| --- | --- |
+| `codex-cli.ts` | Which Codex runs: the user's own install when at least as new as the bundled one, else the bundled package's native binary. |
+| `codex-app-server.client.ts` | The JSON-RPC client: one `codex app-server` per operation, `initialize`, request/response correlation, notifications, the server's own requests (`onServerRequest`), and `connect` / `listModels` / `forkThread` / `askSideQuestion`. |
+| `codex-runtime.provider.ts` | One app-server per chat turn: `thread/start` or `thread/resume`, `turn/start`, streamed items, approval requests, `turn/steer`, `turn/interrupt`, `/compact` (`thread/compact/start`). |
+| `codex-models.provider.ts` | The picker from `model/list` (cached 30 min, retried after 1 min on failure, re-read on refresh), else the built-in catalog; Bedrock as before. |
+| `codex-sessions.provider.ts` | Normalizes live items (as the runtime transforms them) and reads rollout history from `~/.codex/sessions`. |
+
+Mappings:
+
+- Permission modes (sent on `thread/start`/`thread/resume` and `turn/start`):
+
+  | CloudCLI mode | sandbox | approvalPolicy | approvalsReviewer | collaboration mode |
+  | --- | --- | --- | --- | --- |
+  | `default` | `workspace-write` | `untrusted` | `user` | default |
+  | `acceptEdits` | `workspace-write` | `on-request` | `user` | default |
+  | `auto` | `workspace-write` | `on-request` | `auto_review` | default |
+  | `plan` | `read-only` | `on-request` | `user` | `plan` |
+  | `bypassPermissions` | `danger-full-access` | `never` | `user` | default |
+
+  The reviewer is always sent, because eligible ChatGPT accounts default to
+  `auto_review`. Plan mode needs `experimentalApi`, which every turn declares;
+  the first turn after a plan turn sends `collaborationMode: default` so the
+  thread leaves plan mode.
+- Approval requests: `item/commandExecution/requestApproval` → Bash (Network
+  for a managed-network request), `item/fileChange/requestApproval` →
+  Edit/Write, `item/permissions/requestApproval` → Permissions, all with the
+  `context: { patterns, always }` shape, so the banner offers "Always allow".
+  That answer is Codex's own exec-policy rule when Codex proposes one
+  (`acceptWithExecpolicyAmendment`, saved in `~/.codex/rules`), else an
+  approval CloudCLI remembers for the chat (exact command or file paths).
+  Deny is `decline` (Codex tells the model and carries on); a stop answers
+  `cancel`. `item/tool/requestUserInput` (plan mode) → AskUserQuestion.
+  `serverRequest/resolved` withdraws a prompt Codex no longer waits on. MCP
+  elicitations are cancelled.
+- Items: `agentMessage` → text, `reasoning` → thinking, `commandExecution` →
+  Bash (output streamed from `item/commandExecution/outputDelta`, shell
+  wrapper stripped), `fileChange` → Edit/Write with the diff,
+  `mcpToolCall` → `mcp__server__tool`, `webSearch` → WebSearch,
+  `turn/plan/updated` → TodoWrite, `plan` → ExitPlanMode,
+  `contextCompaction` → a "Context compacted" note,
+  `thread/tokenUsage/updated` → the token budget. Sub-agent threads on the
+  same connection are ignored.
+- Effort: the model's `supportedReasoningEfforts` (`low` … `ultra`, and
+  `persistent` on GPT-6.3 Astra), passed as `turn/start.effort`.
+- Context clearing: the next turn starts a new thread; earlier threads are
+  read from their own rollout files (`FetchHistoryOptions.transcriptPath`).
+
+Tests: `tests/codex-*.test.ts` and
+`websocket/tests/chat-codex-app-server.test.ts`, against the fake app-server
+in `tests/fixtures/fake-codex-app-server.ts` (shapes from the 0.177.4
+protocol). `codex-models.test.ts` also asks the real bundled CLI for
+`model/list` with an empty `CODEX_HOME`.
 
 ## Minimal Wrapper Template
 

@@ -419,7 +419,7 @@ test('allowed effort levels come from the provider, not from the built-in models
   // weakest first, and an empty list where effort is unsupported.
   const expectedLevels: Record<LLMProvider, string[]> = {
     claude: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'],
-    codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+    codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
     cursor: [],
     opencode: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'thinking'],
     antigravity: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -591,19 +591,19 @@ test('setSessionPermissionMode ignores unsupported modes and sessions without a 
   const sessions = createSessionStore({ 'session-1': 'gpt-5.4' });
   const { service } = createTestService({ sessions });
 
-  // Codex has no plan mode.
-  assert.equal(service.setSessionPermissionMode('codex', 'session-1', 'plan'), null);
+  // No provider has a `dontAsk` mode.
+  assert.equal(service.setSessionPermissionMode('codex', 'session-1', 'dontAsk'), null);
   assert.equal(service.setSessionPermissionMode('codex', 'missing-session', 'acceptEdits'), null);
   assert.equal(service.readSessionPermissionMode('session-1'), null);
 });
 
 test('setSessionPermissionMode checks the mode against the session row provider', () => {
   const sessions = createSessionStore({ 'session-1': 'gpt-5.4' });
-  Object.assign(sessions.sessions.get('session-1')!, { provider: 'codex' });
+  Object.assign(sessions.sessions.get('session-1')!, { provider: 'cursor' });
   const { service } = createTestService({ sessions });
 
-  // A Claude URL cannot store Claude's plan mode on a Codex session.
-  assert.equal(service.setSessionPermissionMode('claude', 'session-1', 'plan'), null);
+  // A Claude URL cannot store Claude's auto mode on a Cursor session.
+  assert.equal(service.setSessionPermissionMode('claude', 'session-1', 'auto'), null);
   assert.equal(service.readSessionPermissionMode('session-1'), null);
 });
 

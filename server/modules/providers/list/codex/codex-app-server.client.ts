@@ -13,17 +13,15 @@ import {
 /**
  * Minimal JSON-RPC client for `codex app-server`.
  *
- * Codex ships two entry points and they expose different things. The
- * `@openai/codex-sdk` this app runs conversations through is a wrapper around
- * `codex exec`, and its whole surface is `startThread` and `resumeThread` —
- * there is no way to branch a thread or to resume one partway. The same
- * binary's `app-server` subcommand speaks JSON-RPC and does have that
- * primitive, `thread/fork`, which is what the Codex IDE clients build their
- * own "fork" and "edit an earlier message" on top of.
- *
- * So this is a second transport to the same CLI, opened only for the
- * operations the SDK cannot express. Everything else still goes through the
- * SDK.
+ * `codex app-server` is the CLI's JSON-RPC surface, the one Codex's own IDE
+ * clients run on. Everything CloudCLI does with Codex goes through it: chat
+ * turns (`thread/start`/`thread/resume`, `turn/start`, `turn/steer`,
+ * `turn/interrupt`, `thread/compact/start`, and the approval requests the
+ * server sends back while a turn runs — see codex-runtime.provider.ts), forks
+ * and edits (`thread/fork`), side questions, and the model catalog
+ * (`model/list`). The `@openai/codex-sdk` wrapper around `codex exec` that
+ * chats used to run through cannot ask for approvals, steer a turn or list
+ * models, which is why the runtime moved here.
  */
 
 /** How long a single request may take before the child is killed. */
@@ -39,14 +37,14 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const SIDE_QUESTION_TURN_TIMEOUT_MS = 5 * 60_000;
 
 type JsonRpcResponse = {
-  id?: number;
+  id?: number | string | null;
   result?: unknown;
   error?: { code?: number; message?: string };
 };
 
-/** A line from the app-server: a reply to us, a notification, or a server request. */
+/** A line from the app-server: a reply to us, a notification, or a server request (whose id may be a string). */
 type JsonRpcLine = {
-  id?: number;
+  id?: number | string | null;
   method?: string;
   params?: unknown;
   result?: unknown;
@@ -55,6 +53,47 @@ type JsonRpcLine = {
 
 /** Handler for a notification the app-server sent us (never a reply). */
 type NotificationHandler = (method: string, params: unknown) => void;
+
+/**
+ * Answers a request the app-server sends us mid-turn (an approval, a question
+ * for the user, an MCP elicitation). The resolved value is the JSON-RPC
+ * `result`; a rejection becomes a JSON-RPC error. `requestId` is the id the
+ * server will name in `serverRequest/resolved` when it withdraws the request.
+ */
+type ServerRequestHandler = (method: string, params: unknown, requestId: number | string) => Promise<unknown>;
+
+/** How `withAppServer` starts and talks to its child. */
+type AppServerOptions = {
+  /** Kills the child when aborted; a pending call then fails. */
+  signal?: AbortSignal;
+  /**
+   * Answers the server's requests. Without one every request is refused at
+   * once, which suits forks and side questions: nobody is there to answer,
+   * and an unanswered request stalls the turn that waits on it.
+   */
+  onServerRequest?: ServerRequestHandler;
+  /**
+   * Declares `experimentalApi` in `initialize`. Needed only for fields the
+   * stable protocol gates, such as `turn/start`'s `collaborationMode` (plan
+   * mode): Codex 0.177.4 refuses it with "turn/start.collaborationMode
+   * requires experimentalApi capability" otherwise.
+   */
+  experimentalApi?: boolean;
+};
+
+/** What a connection opened by `codexAppServer.connect` hands its caller. */
+type AppServerConnection = {
+  call: (method: string, params: unknown) => Promise<unknown>;
+  /** Registers a handler for every notification (no `id`) the app-server sends. Returns a function that removes it. */
+  onNotification: (handler: NotificationHandler) => () => void;
+  /**
+   * Registers a handler for the child exiting or erroring. Separate from
+   * `call()`'s own rejection: a waiter that is not sitting on a pending
+   * request (e.g. one waiting on a `turn/completed` notification) would
+   * otherwise only learn the child is gone once its own timeout fires.
+   */
+  onExit: (handler: (reason: string) => void) => () => void;
+};
 
 /**
  * One fork of a Codex thread.
@@ -71,28 +110,18 @@ export type CodexThreadFork = {
 /**
  * Runs one exchange against a freshly spawned `codex app-server`.
  *
- * A process per operation rather than a pooled long-lived one: the handshake
- * costs a fraction of a second, forking happens at most once per user action,
- * and a shared child would need lifecycle handling — restarts, back-pressure,
- * a crash taking every pending fork with it — for no measurable gain next to
- * the model turn that follows.
+ * A process per operation (a fork, a side question, a model listing, one chat
+ * turn) rather than a pooled long-lived one: the handshake costs a fraction
+ * of a second, and a shared child would need lifecycle handling — restarts,
+ * back-pressure, a crash taking every session's turn with it — for no
+ * measurable gain next to the model turn that follows. It is also what the
+ * `codex exec` runtime did before: one CLI process per turn.
  */
 async function withAppServer<T>(
-  run: (helpers: {
-    call: (method: string, params: unknown) => Promise<unknown>;
-    /** Registers a handler for every notification (no `id`) the app-server sends. Returns a function that removes it. */
-    onNotification: (handler: NotificationHandler) => () => void;
-    /**
-     * Registers a handler for the child exiting or erroring. Separate from
-     * `call()`'s own rejection: a waiter that is not sitting on a pending
-     * request (e.g. `askSideQuestion` waiting on a `turn/completed`
-     * notification) would otherwise only learn the child is gone once its
-     * own timeout fires, minutes later.
-     */
-    onExit: (handler: (reason: string) => void) => () => void;
-  }) => Promise<T>,
-  signal?: AbortSignal,
+  run: (connection: AppServerConnection) => Promise<T>,
+  options: AppServerOptions = {},
 ): Promise<T> {
+  const { signal, onServerRequest } = options;
   // Resolved through the exported object, not a module-local function, so
   // tests can replace `codexAppServer.resolveCommand` with a fake app-server
   // script the same way they already replace `forkThread`.
@@ -143,17 +172,27 @@ async function withAppServer<T>(
     // match one of our own pending requests (the app-server reuses our
     // `turn/start` id when it turns around and asks *us* something).
     if (typeof message.method === 'string') {
-      if (typeof message.id === 'number') {
-        // A server request (`item/tool/requestUserInput`,
-        // `mcpServer/elicitation/request`, `item/tool/call`, …) that
-        // `approvalPolicy: 'never'` does not suppress. A side question has no
-        // one to answer it, so it is rejected at once rather than left
-        // pending — an unanswered one stalls the turn that is waiting on it.
-        child.stdin?.write(`${JSON.stringify({
-          jsonrpc: '2.0',
-          id: message.id,
-          error: { code: -32601, message: 'Side questions do not support interactive requests.' },
-        })}\n`);
+      if (message.id !== undefined && message.id !== null) {
+        const requestId = message.id;
+        const reply = (body: { result: unknown } | { error: { code: number; message: string } }) => {
+          if (exitReason) {
+            return;
+          }
+          child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: requestId, ...body })}\n`);
+        };
+        if (!onServerRequest) {
+          // A server request (`item/tool/requestUserInput`,
+          // `mcpServer/elicitation/request`, `item/tool/call`, …) that
+          // `approvalPolicy: 'never'` does not suppress. Without a handler
+          // nobody can answer it, so it is rejected at once rather than left
+          // pending — an unanswered one stalls the turn that is waiting on it.
+          reply({ error: { code: -32601, message: 'Side questions do not support interactive requests.' } });
+          return;
+        }
+        onServerRequest(message.method, message.params, requestId).then(
+          (result) => reply({ result: result ?? {} }),
+          (error: unknown) => reply({ error: { code: -32603, message: error instanceof Error ? error.message : String(error) } }),
+        );
         return;
       }
       for (const handler of notificationListeners) {
@@ -235,12 +274,12 @@ async function withAppServer<T>(
   signal?.addEventListener('abort', killOnAbort, { once: true });
 
   try {
-    // `capabilities` is deliberately empty. `thread/fork` with `lastTurnId` is
-    // in the stable protocol; only `beforeTurnId` and the turn-listing methods
-    // are gated behind `experimentalApi`, and neither is needed here.
+    // `capabilities` stays empty unless a caller needs an experimental
+    // field. `thread/fork` with `lastTurnId`, approvals, `turn/steer` and
+    // `model/list` are all in the stable protocol.
     await call('initialize', {
       clientInfo: { name: 'cloudcli', title: 'CloudCLI', version: '1' },
-      capabilities: {},
+      capabilities: options.experimentalApi ? { experimentalApi: true } : {},
     });
     child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} })}\n`);
 
@@ -260,7 +299,17 @@ async function withAppServer<T>(
   }
 }
 
-/** Used by the Codex fork, sessions and runtime providers for forks, edits and side questions, which the SDK cannot express. */
+/** Page size asked of `model/list`; the bundled catalog has about a dozen visible models. */
+const MODEL_LIST_PAGE_SIZE = 100;
+
+/** Upper bound on `model/list` pages followed, against a server that never stops handing out cursors. */
+const MODEL_LIST_MAX_PAGES = 10;
+
+/**
+ * Used by the Codex fork, sessions, models and runtime providers: chat turns,
+ * forks, edits, side questions and the model catalog, all over the CLI's
+ * `app-server`.
+ */
 export const codexAppServer = {
   /**
    * Resolves how to start the Codex that chats run, without its `app-server`
@@ -273,12 +322,59 @@ export const codexAppServer = {
   resolveCommand(): { command: string; args: string[]; env: NodeJS.ProcessEnv } {
     const cli = resolveCodexCli();
     if (!cli) {
-      throw new AppError('The Codex CLI is not installed, so Codex conversations cannot be branched.', {
+      throw new AppError('The Codex CLI is not installed.', {
         code: 'CODEX_APP_SERVER_UNAVAILABLE',
         statusCode: 501,
       });
     }
     return { command: cli.command, args: cli.commandArgs, env: createCodexProcessEnv(cli) };
+  },
+
+  /**
+   * Opens one `codex app-server` for the duration of `run` and closes it
+   * afterwards. Used by the Codex runtime (codex-runtime.provider.ts), which
+   * runs a whole chat turn on the connection: it starts or resumes the
+   * thread, starts the turn, answers the approval requests the server sends
+   * through `onServerRequest`, steers and interrupts the turn, and returns
+   * once `turn/completed` arrives.
+   */
+  connect<T>(run: (connection: AppServerConnection) => Promise<T>, options: AppServerOptions = {}): Promise<T> {
+    return withAppServer(run, options);
+  },
+
+  /**
+   * The models `model/list` offers, as the server sends them (each a
+   * `v2/Model`: `id`, `model`, `displayName`, `description`, `hidden`,
+   * `supportedReasoningEfforts`, `defaultReasoningEffort`, `isDefault`,
+   * `upgrade`, …), every page followed. Hidden models are left out, as in
+   * Codex's own picker. Used by the Codex models provider.
+   *
+   * Signed in with ChatGPT the CLI answers with the account's catalog; signed
+   * out, or with an API key, it answers from the catalog bundled with the
+   * CLI (measured against 0.177.4 with an empty CODEX_HOME: the same models
+   * `codex debug models --bundled` prints). Rejects when the CLI is missing or
+   * cannot start.
+   */
+  async listModels(): Promise<unknown[]> {
+    return withAppServer(async ({ call }) => {
+      const models: unknown[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < MODEL_LIST_MAX_PAGES; page += 1) {
+        const result = await call('model/list', {
+          includeHidden: false,
+          limit: MODEL_LIST_PAGE_SIZE,
+          ...(cursor ? { cursor } : {}),
+        }) as { data?: unknown; nextCursor?: unknown } | undefined;
+        if (Array.isArray(result?.data)) {
+          models.push(...result.data);
+        }
+        cursor = typeof result?.nextCursor === 'string' && result.nextCursor ? result.nextCursor : null;
+        if (!cursor) {
+          break;
+        }
+      }
+      return models;
+    });
   },
 
   /**
@@ -647,7 +743,7 @@ export const codexAppServer = {
           settle(() => reject(error));
         });
       });
-    }, input.signal).catch((error: unknown) => {
+    }, { signal: input.signal }).catch((error: unknown) => {
       // A dismiss during `initialize` surfaces as the killed child's exit;
       // report it as the abort it was.
       throw input.signal.aborted ? abortedError() : error;

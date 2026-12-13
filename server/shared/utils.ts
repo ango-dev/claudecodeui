@@ -1646,6 +1646,40 @@ export function findApplicationRoot(startDirectory: string): string {
 }
 
 // ---------------------------
+//----------------- AGENT QUESTION ANSWER UTILITIES ------------
+/**
+ * Reads the answers the chat's question panel (AskUserQuestion) sent for an
+ * agent's question request: one list of labels per question, in question
+ * order. The panel answers a request whose permission context says
+ * `answerFormat: 'label-lists'` with `{ answers: string[][] }`; answers keyed
+ * by question text (the shape Claude's panel uses) are accepted as one label
+ * each. Missing or empty answers become an empty list, never a gap, so the
+ * result always has one entry per question.
+ *
+ * Used by the OpenCode runtime (its `question.asked` replies) and the Codex
+ * runtime (`item/tool/requestUserInput` answers).
+ */
+export function readQuestionAnswers(
+  updatedInput: unknown,
+  questions: Array<{ question: string }>,
+): string[][] {
+  const answers = readObjectRecord(updatedInput)?.answers;
+  const toLabels = (value: unknown): string[] => {
+    if (Array.isArray(value)) {
+      return value.filter((label): label is string => typeof label === 'string' && label.trim().length > 0);
+    }
+    return typeof value === 'string' && value.trim() ? [value] : [];
+  };
+
+  if (Array.isArray(answers)) {
+    return questions.map((_, index) => toLabels(answers[index]));
+  }
+
+  const keyedAnswers = readObjectRecord(answers);
+  return questions.map((question) => toLabels(keyedAnswers?.[question.question]));
+}
+
+// ---------------------------
 //----------------- SIDE-QUESTION ID VALIDATION ------------
 /**
  * Shape a `chat.side_question` side-question id must satisfy end to end: the websocket

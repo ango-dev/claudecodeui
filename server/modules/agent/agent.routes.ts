@@ -16,16 +16,17 @@ const AGENT_RUN_PROVIDERS = ['claude', 'cursor', 'codex', 'opencode', 'antigravi
  * can actually honour are listed:
  *   - claude: `default` asks for every edit and command, `acceptEdits` only for commands (requests show in the
  *     session's tab, as in a chat turn); `plan` only plans;
- *   - codex: `acceptEdits` runs in the `workspace-write` sandbox without approval requests. Codex `default` is not
- *     offered: the Codex runtime cannot surface approval requests (see mapPermissionModeToCodexOptions), so a
- *     request for approval could never be answered;
+ *   - codex: `default` asks for every command that is not known safe and every edit, `acceptEdits` only to leave the
+ *     workspace sandbox (requests show in the session's tab, as in a chat turn); `plan` only plans, in a read-only
+ *     sandbox; `auto` lets Codex's own auto-review agent answer its requests, so nobody has to
+ *     (see mapPermissionModeToCodexPolicy);
  *   - opencode: `default` asks in the session's tab;
  *   - antigravity: `default` and `acceptEdits` ask in the session's tab (agy's own modes);
  *   - cursor: its CLI cannot ask, so bypass is the only mode.
  */
 export const AGENT_PERMISSION_MODES: Readonly<Record<string, readonly string[]>> = {
   claude: ['bypassPermissions', 'default', 'acceptEdits', 'plan'],
-  codex: ['bypassPermissions', 'acceptEdits'],
+  codex: ['bypassPermissions', 'default', 'acceptEdits', 'plan', 'auto'],
   opencode: ['bypassPermissions', 'default'],
   antigravity: ['bypassPermissions', 'default', 'acceptEdits', 'plan'],
   cursor: ['bypassPermissions'],

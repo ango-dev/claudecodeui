@@ -66,6 +66,7 @@ import {
   createNormalizedMessage,
   getOpenCodeDatabasePath,
   readObjectRecord,
+  readQuestionAnswers,
   SIDE_CONVERSATION_DEVELOPER_INSTRUCTIONS,
   SIDE_QUESTION_ANSWER_SEPARATOR,
   stripJsonComments,
@@ -420,33 +421,6 @@ function toAskUserQuestionInput(request: OpenCodeQuestionRequest): AnyRecord {
       ...(question.custom === false ? { custom: false } : {}),
     })),
   };
-}
-
-/**
- * Reads the answers the chat sent for a question request: one list of labels
- * per question, in question order. Answers keyed by question text (the shape
- * Claude's panel uses) are accepted as one label each.
- *
- * Exported for tests only.
- */
-export function readQuestionAnswers(
-  updatedInput: unknown,
-  questions: Array<{ question: string }>,
-): string[][] {
-  const answers = readObjectRecord(updatedInput)?.answers;
-  const toLabels = (value: unknown): string[] => {
-    if (Array.isArray(value)) {
-      return value.filter((label): label is string => typeof label === 'string' && label.trim().length > 0);
-    }
-    return typeof value === 'string' && value.trim() ? [value] : [];
-  };
-
-  if (Array.isArray(answers)) {
-    return questions.map((_, index) => toLabels(answers[index]));
-  }
-
-  const keyedAnswers = readObjectRecord(answers);
-  return questions.map((question) => toLabels(keyedAnswers?.[question.question]));
 }
 
 // ---------------------------------------------------------------------------

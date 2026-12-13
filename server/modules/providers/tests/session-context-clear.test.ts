@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { ClaudeSessionSynchronizer } from '@/modules/providers/list/claude/claude-session-synchronizer.provider.js';
+import { CodexSessionSynchronizer } from '@/modules/providers/list/codex/codex-session-synchronizer.provider.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
@@ -180,14 +181,14 @@ test('clearing context is refused while the session is working', { concurrency: 
 
 test('clearing context is refused for a provider that cannot do it, and for an unknown session', { concurrency: false }, async () => {
   await withIsolatedSessions(async () => {
-    sessionsDb.createAppSession('codex-session', 'codex', PROJECT_PATH);
-    sessionsDb.assignProviderSessionId('codex-session', 'codex-thread');
+    sessionsDb.createAppSession('cursor-session', 'cursor', PROJECT_PATH);
+    sessionsDb.assignProviderSessionId('cursor-session', 'cursor-chat');
 
     await assert.rejects(
-      sessionsService.clearSessionContext('codex-session'),
+      sessionsService.clearSessionContext('cursor-session'),
       isAppError('CONTEXT_CLEAR_NOT_SUPPORTED', 409),
     );
-    assert.equal(sessionsDb.getSessionById('codex-session')?.provider_session_id, 'codex-thread');
+    assert.equal(sessionsDb.getSessionById('cursor-session')?.provider_session_id, 'cursor-chat');
 
     await assert.rejects(sessionsService.clearSessionContext('missing'), isAppError('SESSION_NOT_FOUND', 404));
   });
@@ -232,5 +233,47 @@ test('clearing context lets go of a process still held for the session, and only
     } finally {
       runtime.releaseHeldProcess = originalRelease;
     }
+  });
+});
+
+/** Writes a Codex rollout of alternating user prompts and assistant replies and returns its path. */
+async function writeCodexRollout(directory: string, threadId: string, texts: string[]): Promise<string> {
+  const rows: unknown[] = [{ type: 'session_meta', timestamp: '2026-01-01T00:00:00.000Z', payload: { id: threadId, cwd: PROJECT_PATH } }];
+  texts.forEach((text, ordinal) => {
+    const timestamp = new Date(Date.UTC(2026, 0, 1, 0, 0, ordinal + 1)).toISOString();
+    rows.push(ordinal % 2 === 0
+      ? { type: 'event_msg', timestamp, payload: { type: 'user_message', message: text } }
+      : { type: 'response_item', timestamp, payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } });
+  });
+  const rolloutPath = path.join(directory, `rollout-${threadId}.jsonl`);
+  await writeFile(rolloutPath, `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`, 'utf8');
+  return rolloutPath;
+}
+
+test('a Codex session keeps its earlier threads readable after its context is cleared', { concurrency: false }, async () => {
+  await withIsolatedSessions(async (directory) => {
+    const sessionId = 'codex-app-session';
+    sessionsDb.createAppSession(sessionId, 'codex', PROJECT_PATH);
+    sessionsDb.assignProviderSessionId(sessionId, 'codex-thread-1');
+    // Indexed the way the synchronizer records a thread the app created.
+    const firstRollout = await writeCodexRollout(directory, 'codex-thread-1', ['one', 'reply one']);
+    sessionsDb.createSession('codex-thread-1', 'codex', PROJECT_PATH, 'Codex', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:10.000Z', firstRollout);
+
+    assert.deepEqual(await sessionsService.clearSessionContext(sessionId), { sessionId, cleared: true });
+    // The next Codex run starts a new thread instead of resuming this one.
+    assert.equal(sessionsService.resolveProviderSessionId(sessionId), null);
+    // The indexer does not hand the cleared thread back as a session of its own.
+    assert.equal(await new CodexSessionSynchronizer().synchronizeFile(firstRollout), null);
+    assert.equal(sessionsDb.getAllSessions().length, 1);
+
+    const secondRollout = await writeCodexRollout(directory, 'codex-thread-2', ['two', 'reply two']);
+    sessionsDb.assignProviderSessionId(sessionId, 'codex-thread-2');
+    sessionsDb.createSession('codex-thread-2', 'codex', PROJECT_PATH, 'Codex', '2026-01-01T00:01:00.000Z', '2026-01-01T00:01:10.000Z', secondRollout);
+
+    const stitched = await sessionsService.fetchHistory(sessionId);
+    assert.deepEqual(
+      stitched.messages.map((message) => message.content),
+      ['one', 'reply one', 'Context cleared', 'two', 'reply two'],
+    );
   });
 });

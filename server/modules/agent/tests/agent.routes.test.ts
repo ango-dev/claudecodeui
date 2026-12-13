@@ -491,22 +491,24 @@ test('Agent route maps permissionMode per provider and rejects modes a provider 
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ projectPath: '/home/test/project', message: 'Run', stream: false, ...body }),
     });
-    assert.equal((await post({ provider: 'codex', permissionMode: 'acceptEdits' })).status, 200);
-    // Codex `default` is refused: the Codex runtime cannot surface approval requests, so none could be answered.
-    for (const [provider, permissionMode] of [['codex', 'default'], ['codex', 'plan'], ['cursor', 'default'], ['claude', 'yolo'], ['claude', 42]]) {
+    // Codex runs on the app-server, whose approval requests reach the session's tab, so every mode is honoured.
+    for (const permissionMode of ['acceptEdits', 'default', 'plan', 'auto']) {
+      assert.equal((await post({ provider: 'codex', permissionMode })).status, 200, `codex/${permissionMode}`);
+    }
+    for (const [provider, permissionMode] of [['codex', 'yolo'], ['cursor', 'default'], ['claude', 'yolo'], ['claude', 42]]) {
       const response = await post({ provider, permissionMode });
       assert.equal(response.status, 400, `${provider}/${String(permissionMode)}`);
       assert.match(((await response.json()) as { error: string }).error, /permissionMode must be one of/);
     }
   });
-  assert.deepEqual(codexModes, ['acceptEdits']);
+  assert.deepEqual(codexModes, ['acceptEdits', 'default', 'plan', 'auto']);
 });
 
 test('Agent capabilities list the permission modes per provider behind the same API key check', async () => {
   await withAgentServer(createDependencies(), async (baseUrl) => {
     const body = await (await fetch(`${baseUrl}/api/agent/capabilities`)).json() as { permissionModes: Record<string, string[]> };
     assert.deepEqual(body.permissionModes.cursor, ['bypassPermissions']);
-    assert.deepEqual(body.permissionModes.codex, ['bypassPermissions', 'acceptEdits']);
+    assert.deepEqual(body.permissionModes.codex, ['bypassPermissions', 'default', 'acceptEdits', 'plan', 'auto']);
     assert.ok(body.permissionModes.claude.includes('acceptEdits'));
   });
   await withAgentServer(createDependencies({ platformMode: false }), async (baseUrl) => {
