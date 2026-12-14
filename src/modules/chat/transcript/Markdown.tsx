@@ -1,5 +1,6 @@
-import React, { memo, useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
+import type { Options as ReactMarkdownOptions } from 'react-markdown';
 import type { Nodes, Root } from 'mdast';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
@@ -155,6 +156,49 @@ const childrenToText = (children: React.ReactNode): string => {
 const MATH_DELIMITER = /\$\$/;
 
 const EMPTY_PLUGINS: never[] = [];
+
+// The rehype plugin list once KaTeX is loaded: one shared array, so that the
+// rendered-markdown cache below can tell the standard lists apart from any
+// other a caller builds.
+type RehypePluginList = NonNullable<ReactMarkdownOptions['rehypePlugins']>;
+let mathRehypePlugins: RehypePluginList | null = null;
+const readMathRehypePlugins = (mathPlugin: RehypePluginList[number]): RehypePluginList => {
+  if (mathRehypePlugins?.[0] !== mathPlugin) {
+    mathRehypePlugins = [mathPlugin];
+  }
+  return mathRehypePlugins;
+};
+
+/**
+ * Rendered markdown of rows that have unmounted, by text and rendering
+ * options, so the same reply mounting again does not parse again. Rows
+ * unmount and remount all the time: the lazy-row observer swaps rows far
+ * from the viewport for placeholders, and switching sessions and back
+ * remounts a whole transcript, and parsing (remark, GFM, rehype) is the
+ * largest part of mounting a long reply. Filled only as a row unmounts, so
+ * a streaming reply, whose text changes on every update, never fills it.
+ */
+const renderedMarkdownCache = new Map<string, React.ReactElement>();
+const RENDERED_MARKDOWN_CACHE_SIZE = 100;
+
+const readRenderedMarkdown = (key: string): React.ReactElement | undefined => {
+  const rendered = renderedMarkdownCache.get(key);
+  if (rendered) {
+    // Least recently used goes first: a hit moves to the back.
+    renderedMarkdownCache.delete(key);
+    renderedMarkdownCache.set(key, rendered);
+  }
+  return rendered;
+};
+
+const keepRenderedMarkdown = (key: string, rendered: React.ReactElement): void => {
+  renderedMarkdownCache.delete(key);
+  renderedMarkdownCache.set(key, rendered);
+  if (renderedMarkdownCache.size > RENDERED_MARKDOWN_CACHE_SIZE) {
+    const oldest = renderedMarkdownCache.keys().next().value;
+    if (oldest !== undefined) renderedMarkdownCache.delete(oldest);
+  }
+};
 
 // Only parser-recognized, attribute-free HTML breaks inside table cells are safe
 // to promote. Text, escaped tags and code nodes keep react-markdown's defaults.
@@ -480,7 +524,7 @@ function MarkdownBodyRenderer({ children, breaks = false, onQuoteClick }: Omit<M
   );
   const rehypePlugins = useMemo(() => {
     const mathPlugin = rendersMath ? getLoadedMathPlugin() : null;
-    return mathPlugin ? [mathPlugin] : EMPTY_PLUGINS;
+    return mathPlugin ? readMathRehypePlugins(mathPlugin) : EMPTY_PLUGINS;
   }, [rendersMath]);
   const { openFileInEditor, openDirectory } = usePaletteOps();
 
@@ -569,11 +613,31 @@ function MarkdownBodyRenderer({ children, breaks = false, onQuoteClick }: Omit<M
     [openFileInEditor, openDirectory, onQuoteClick],
   );
 
-  return (
-    <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components as any}>
-      {content}
-    </ReactMarkdown>
+  // A message rendered with the standard plugins and handlers depends on
+  // nothing but the key, so a remount reuses what an earlier mount rendered.
+  // A quote-linked turn (the user's own) has handlers of its own, and any
+  // other rehype list is not the standard one, so neither is cached.
+  // ReactMarkdown is a plain function component: calling it is rendering it.
+  const usesStandardPlugins = rehypePlugins === EMPTY_PLUGINS || rehypePlugins === mathRehypePlugins;
+  const cacheKey = onQuoteClick || !usesStandardPlugins
+    ? null
+    : `${breaks ? 'b' : '-'}${rendersMath ? 'm' : '-'}${content}`;
+  const rendered = useMemo(
+    () => (cacheKey === null ? undefined : readRenderedMarkdown(cacheKey))
+      ?? ReactMarkdown({ remarkPlugins, rehypePlugins, components: components as any, children: content }),
+    [cacheKey, components, content, rehypePlugins, remarkPlugins],
   );
+  // Kept as the row unmounts, with the text it ended on.
+  const latestRenderRef = useRef({ cacheKey, rendered });
+  latestRenderRef.current = { cacheKey, rendered };
+  useEffect(() => () => {
+    const { cacheKey: finalKey, rendered: finalRender } = latestRenderRef.current;
+    if (finalKey !== null) {
+      keepRenderedMarkdown(finalKey, finalRender);
+    }
+  }, []);
+
+  return rendered;
 }
 
 /**
