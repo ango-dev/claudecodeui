@@ -6,7 +6,7 @@ import '@/index.css'
 import 'katex/dist/katex.min.css'
 
 // Initialize i18n
-import '@/modules/i18n'
+import { i18nReady } from '@/modules/i18n'
 
 // React Scan is a render-diagnostics overlay, and an expensive one: measured on
 // this app it roughly halves the dev frame rate, adds ~14 MB of heap and injects
@@ -34,8 +34,12 @@ if (!rootElement) {
   throw new Error('Unable to mount the app: #root is missing from the document')
 }
 
-ReactDOM.createRoot(rootElement).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-)
+// English resolves at once; another saved language first loads its own
+// translation chunks, so the first frame is already in that language.
+void i18nReady.then(() => {
+  ReactDOM.createRoot(rootElement).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>,
+  )
+})

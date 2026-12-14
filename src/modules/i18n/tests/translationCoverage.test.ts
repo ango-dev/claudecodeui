@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, test } from 'vitest';
+import { beforeAll, describe, expect, test } from 'vitest';
 
 import { i18n } from '@/modules/i18n';
 import koGit from '@/modules/i18n/locales/ko/git.json';
@@ -49,6 +49,11 @@ const gitBundles = {
   'zh-CN': zhCNGit,
   'zh-TW': zhTWGit,
 } as const;
+
+// Only English ships in the entry chunk; every other locale loads on demand.
+beforeAll(async () => {
+  await i18n.loadLanguages([...GIT_LOCALES]);
+});
 
 describe('Git namespace coverage', () => {
   // Without this floor every assertion below would pass vacuously if the
