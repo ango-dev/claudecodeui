@@ -140,7 +140,8 @@ test('tokens refreshed while the workspace is open do not remount it', async () 
 
   renderApp();
   await screen.findByText('workspace');
-  assert.equal(workspaceMounts, 1);
+  // The text can be found a moment before the workspace's mount effect runs.
+  await waitFor(() => assert.equal(workspaceMounts, 1));
   const bootstrapRequests = requestedPaths.length;
 
   // In-flight requests that still carried the aged token each come back with
