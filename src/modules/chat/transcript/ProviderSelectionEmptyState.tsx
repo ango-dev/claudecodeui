@@ -28,7 +28,7 @@ import ModelGroupList, {
 import ModelLibraryPanel from "@/modules/chat/modals/ModelLibraryPanel";
 import { writeSelectedProvider } from "@/shared/selectedProvider";
 import { formatShortcut } from "@/shared/utils";
-import { useShowOtherAgents } from "@/shared/agentVisibility";
+import { LLM_PROVIDERS } from "@/shared/constants";
 
 const PROVIDER_META: { id: LLMProvider; name: string }[] = [
   { id: "claude", name: "Anthropic" },
@@ -125,20 +125,16 @@ export default function ProviderSelectionEmptyState({
     }
   }, []);
 
-  /** One collapsible branch per provider, in the order the picker lists them. */
-  // Agents other than Claude Code are hidden unless turned on (agentVisibility).
-  const showOtherAgents = useShowOtherAgents();
+  /** One collapsible branch per enabled agent (LLM_PROVIDERS), in the order the picker lists them. */
   const visibleProviderGroups = useMemo<ModelGroup[]>(
     () =>
-      PROVIDER_META.filter(
-        (meta) => showOtherAgents || meta.id === "claude",
-      ).map((meta) => ({
+      PROVIDER_META.filter((meta) => LLM_PROVIDERS.includes(meta.id)).map((meta) => ({
         key: meta.id,
         provider: meta.id,
         name: meta.name,
         models: providerModelCatalog[meta.id]?.OPTIONS ?? [],
       })),
-    [providerModelCatalog, showOtherAgents],
+    [providerModelCatalog],
   );
 
   /**
@@ -149,6 +145,7 @@ export default function ProviderSelectionEmptyState({
   const customOnlyGroupNames = useMemo(
     () => PROVIDER_META
       .filter((meta) => {
+        if (!LLM_PROVIDERS.includes(meta.id)) return false;
         const catalog = providerModelCatalog[meta.id];
         return catalog?.CUSTOM_MODELS_ONLY === true && catalog.OPTIONS.some((option) => option.isCustom);
       })
@@ -197,20 +194,11 @@ export default function ProviderSelectionEmptyState({
       <div className="flex h-full items-center justify-center px-4">
         <div className="w-full max-w-[34.25rem]">
           <div className="mb-8 text-center">
-            {/* With Claude Code the only agent there is no provider to choose, only a model. */}
             <h2 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl">
-              {showOtherAgents
-                ? t("providerSelection.title")
-                : t("providerSelection.titleClaudeOnly", {
-                    defaultValue: "New session",
-                  })}
+              {t("providerSelection.title")}
             </h2>
             <p className="mt-1 text-[13px] text-muted-foreground">
-              {showOtherAgents
-                ? t("providerSelection.description")
-                : t("providerSelection.descriptionClaudeOnly", {
-                    defaultValue: "Pick a model, then type your message below.",
-                  })}
+              {t("providerSelection.description")}
             </p>
           </div>
 
@@ -222,25 +210,18 @@ export default function ProviderSelectionEmptyState({
                 tabIndex={0}
               >
                 <div className="flex items-center gap-2 p-3">
-                  {/* With Claude Code the only agent, its logo and name say nothing. */}
-                  {showOtherAgents && (
-                    <LLMProviderLogo
-                      provider={provider}
-                      className="h-5 w-5 shrink-0"
-                    />
-                  )}
+                  <LLMProviderLogo
+                    provider={provider}
+                    className="h-5 w-5 shrink-0"
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1">
-                      {showOtherAgents && (
-                        <>
-                          <span className="text-xs font-semibold text-foreground">
-                            {getProviderDisplayName(provider)}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            ·
-                          </span>
-                        </>
-                      )}
+                      <span className="text-xs font-semibold text-foreground">
+                        {getProviderDisplayName(provider)}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        ·
+                      </span>
                       <span className="truncate text-xs text-foreground">
                         {currentModelLabel}
                       </span>
@@ -308,7 +289,6 @@ export default function ProviderSelectionEmptyState({
                     currentModel={currentModel}
                     loading={providerModelsLoading}
                     searching={modelSearch.trim().length > 0}
-                    showHeadings={showOtherAgents}
                     onSelect={handleModelSelect}
                     loadingLabel={t("providerSelection.loadingModels", {
                       defaultValue: "Loading models…",
@@ -347,34 +327,25 @@ export default function ProviderSelectionEmptyState({
             </DialogContent>
           </Dialog>
 
-          {showOtherAgents && (
-            <p className="mt-4 text-center text-sm text-muted-foreground/70">
-              {/* "Ready to use X with ." reads broken: with no model, say how to get one. */}
-              {!currentModel ? t("providerSelection.noProviderModels", {
-                defaultValue: "No models yet. Sign in under Settings → Agents.",
-              }) : (
-                {
-                  claude: t("providerSelection.readyPrompt.claude", {
-                    model: providerModels.claude,
-                  }),
-                  cursor: t("providerSelection.readyPrompt.cursor", {
-                    model: providerModels.cursor,
-                  }),
-                  codex: t("providerSelection.readyPrompt.codex", {
-                    model: providerModels.codex,
-                  }),
-                  opencode: t("providerSelection.readyPrompt.opencode", {
-                    model: providerModels.opencode,
-                    defaultValue: "Ready with OpenCode {{model}}",
-                  }),
-                  antigravity: t("providerSelection.readyPrompt.antigravity", {
-                    model: providerModels.antigravity,
-                    defaultValue: "Ready to use Antigravity with {{model}}. Start typing your message below.",
-                  }),
-                }[provider]
-              )}
-            </p>
-          )}
+          <p className="mt-4 text-center text-sm text-muted-foreground/70">
+            {/* "Ready to use X with ." reads broken: with no model, say how to get one. */}
+            {!currentModel ? t("providerSelection.noProviderModels", {
+              defaultValue: "No models yet. Sign in under Settings → Agents.",
+            }) : (
+              {
+                claude: t("providerSelection.readyPrompt.claude", {
+                  model: providerModels.claude,
+                }),
+                codex: t("providerSelection.readyPrompt.codex", {
+                  model: providerModels.codex,
+                }),
+                antigravity: t("providerSelection.readyPrompt.antigravity", {
+                  model: providerModels.antigravity,
+                  defaultValue: "Ready to use Antigravity with {{model}}. Start typing your message below.",
+                }),
+              } as Partial<Record<LLMProvider, string>>
+            )[provider]}
+          </p>
 
           {/* A keyboard hint: left out on touch screens, which have no keyboard to press it on. */}
           <p className="mt-3 flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground/60 touch:hidden">

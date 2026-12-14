@@ -423,7 +423,7 @@
     "apiDocsLink": "API Documentation",
     "documentation": {
       "title": "External API Documentation",
-      "description": "Learn how to use the external API to trigger Claude/Cursor sessions from your applications.",
+      "description": "Learn how to use the external API to trigger Claude, Codex and Antigravity sessions from your applications.",
       "viewLink": "View API Documentation →"
     },
     "loading": "Loading...",
@@ -531,13 +531,6 @@
       "reLoginButton": "Re-login"
     },
     "error": "Error: {{error}}",
-    "otherAgents": {
-      "advanced": "Advanced",
-      "label": "Show other agents",
-      "description": "Cursor, Codex, OpenCode and Antigravity.",
-      "warning": "Not tested with this app. They may not work properly.",
-      "saveFailed": "Failed to save."
-    },
     "vsCodeSessions": {
       "label": "Show these sessions in VS Code",
       "description": "Lets the VS Code Claude Code panel and <cmd>claude --resume</cmd> list the sessions you start here. Applies from each session's next message; turning it off doesn't hide sessions already listed."
@@ -1045,9 +1038,9 @@
     "menuLabel": "Add MCP Server",
     "globalButtonLabel": "Add Global MCP Server",
     "providerButtonLabel": "Add {{provider}} MCP Server",
-    "globalAddDescription": "Add Global MCP Server writes one common stdio or HTTP server to Claude, Cursor, Codex, OpenCode, and Antigravity.",
+    "globalAddDescription": "Add Global MCP Server writes one common stdio or HTTP server to Claude, Codex, and Antigravity.",
     "providerAddDescription": "{{button}} only changes {{provider}}.",
-    "globalModalDescription": "Adds this MCP server to every provider: Claude, Cursor, Codex, OpenCode, and Antigravity. Only stdio and HTTP transports are supported because the same config must work across all providers.",
+    "globalModalDescription": "Adds this MCP server to every provider: Claude, Codex, and Antigravity. Only stdio and HTTP transports are supported because the same config must work across all providers.",
     "refreshingScopes": "Refreshing project scopes...",
     "loadingServers": "Loading MCP servers...",
     "configCwd": "Cwd",

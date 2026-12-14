@@ -4,6 +4,7 @@ import path from "path";
 import express from "express";
 
 import { parseFrontMatter } from "../../shared/frontmatter.js";
+import { ENABLED_PROVIDERS } from "../../shared/utils.js";
 
 type CommandsRouterDependencies = {
   fileSystem: typeof import('node:fs/promises');
@@ -47,7 +48,8 @@ const providerModelsService = dependencies.models;
 const process = dependencies.runtime;
 const router = express.Router();
 
-const MODEL_PROVIDERS = ["claude", "cursor", "codex", "opencode", "antigravity"];
+// The enabled agents only: `/models` from a turned-off one (Cursor, OpenCode) reports Claude's.
+const MODEL_PROVIDERS = ENABLED_PROVIDERS;
 
 const MODEL_PROVIDER_LABELS = {
   claude: "Claude",

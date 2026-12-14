@@ -12,8 +12,12 @@ import spawn from 'cross-spawn';
 import { ClaudeProviderAuth } from '@/modules/providers/list/claude/claude-auth.provider.js';
 import { CodexProviderAuth } from '@/modules/providers/list/codex/codex-auth.provider.js';
 import { CursorProviderAuth } from '@/modules/providers/list/cursor/cursor-auth.provider.js';
+import { CursorProvider } from '@/modules/providers/list/cursor/cursor.provider.js';
 import { OpenCodeProviderAuth } from '@/modules/providers/list/opencode/opencode-auth.provider.js';
+import { OpenCodeProvider } from '@/modules/providers/list/opencode/opencode.provider.js';
+import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { createProviderCliService } from '@/modules/providers/services/provider-cli.service.js';
+import type { IProvider } from '@/shared/interfaces.js';
 import type { LLMProvider } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -165,7 +169,16 @@ afterEach(() => {
   assert.deepEqual(unexpectedRegistryCalls.splice(0), [], 'the registry must not be contacted in this test');
 });
 
+// Cursor and OpenCode are turned off, so the registry refuses them. Their fake
+// CLIs still drive the shared updater here (OpenCode is on npm, Cursor is not),
+// so their adapters are resolved directly and every other provider as usual.
+const turnedOffProviders: Partial<Record<string, IProvider>> = {
+  cursor: new CursorProvider(),
+  opencode: new OpenCodeProvider(),
+};
+
 const createService = (overrides: Parameters<typeof createProviderCliService>[0] = {}) => createProviderCliService({
+  resolveProvider: (provider) => turnedOffProviders[provider] ?? providerRegistry.resolveProvider(provider),
   listBusyProviders: async () => [],
   platformMode: false,
   fetch: (async (input: string | URL | Request) => {

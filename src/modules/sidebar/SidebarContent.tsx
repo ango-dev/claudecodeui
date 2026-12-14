@@ -14,7 +14,6 @@ import SidebarRecentConversations from '@/modules/sidebar/SidebarRecentConversat
 import SidebarBulkActions from '@/modules/sidebar/SidebarBulkActions';
 import { useSidebarBulkSelection } from '@/modules/sidebar/hooks/useSidebarBulkSelection';
 import { ARCHIVED_SESSIONS_SELECTION_SCOPE } from '@/modules/sidebar/utils/sidebarSelectionScopes';
-import { useShowOtherAgents } from '@/shared/agentVisibility';
 import { dragSelectRowProps } from '@/modules/sidebar/hooks/useSidebarDragSelect';
 import SidebarPinnedSessions from '@/modules/sidebar/SidebarPinnedSessions';
 import SessionOptions from '@/modules/sidebar/SessionOptions';
@@ -241,8 +240,6 @@ export default function SidebarContent({
   projectListProps,
   t,
 }: SidebarContentProps) {
-  // Agent logos only tell agents apart when there is more than one (agentVisibility).
-  const showOtherAgents = useShowOtherAgents();
   // Archive projects the user folded shut, kept while the archive is filtered or
   // reloaded so a project's disclosure choice survives a search.
   const [collapsedArchiveProjects, setCollapsedArchiveProjects] = useState(() => new Set<string>());
@@ -431,11 +428,9 @@ export default function SidebarContent({
                           )}
                           onContextMenu={openSearchResultMenu(menuKey)}
                         >
-                          {showOtherAgents && (
-                            <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md bg-muted/60">
-                              <LLMProviderLogo provider={session.provider} className="h-3.5 w-3.5" />
-                            </span>
-                          )}
+                          <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md bg-muted/60">
+                            <LLMProviderLogo provider={session.provider} className="h-3.5 w-3.5" />
+                          </span>
                           <span className="min-w-0 flex-1">
                             <span className="flex min-w-0 items-center gap-1.5">
                               <span className="truncate text-[13px] font-normal leading-4 text-foreground">
@@ -819,11 +814,9 @@ export default function SidebarContent({
                               isProjectArchived: true,
                             })}
                           >
-                            {showOtherAgents && (
-                              <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-background/70">
-                                <LLMProviderLogo provider={session.__provider} className="h-3.5 w-3.5" />
-                              </span>
-                            )}
+                            <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-background/70">
+                              <LLMProviderLogo provider={session.__provider} className="h-3.5 w-3.5" />
+                            </span>
                             <div className="min-w-0 flex-1">
                               <p className="truncate text-xs text-foreground">
                                 {(typeof session.summary === 'string' && session.summary.trim().length > 0
@@ -908,11 +901,9 @@ export default function SidebarContent({
                             onArchivedSessionClick(session);
                           }}
                         >
-                          {showOtherAgents && (
-                            <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-background/70">
-                              <LLMProviderLogo provider={session.provider} className="h-3.5 w-3.5" />
-                            </span>
-                          )}
+                          <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-background/70">
+                            <LLMProviderLogo provider={session.provider} className="h-3.5 w-3.5" />
+                          </span>
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-xs text-foreground">
                               {session.sessionTitle}

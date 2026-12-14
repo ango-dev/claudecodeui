@@ -1,4 +1,3 @@
-import { isAgentVisible } from '@/shared/agentVisibility';
 import { LLM_PROVIDERS } from '@/shared/constants';
 import type { LLMProvider } from '@/shared/types';
 import { readUserPreference, writeUserPreference } from '@/shared/userSettings';
@@ -22,8 +21,9 @@ const DEFAULT_PROVIDER: LLMProvider = 'claude';
 
 export function readSelectedProvider(): LLMProvider {
   const stored = readUserPreference<string | null>('selectedProvider', null);
-  // A hidden agent (see agentVisibility) is never the one a new chat starts with.
-  return LLM_PROVIDERS.includes(stored as LLMProvider) && isAgentVisible(stored) ? (stored as LLMProvider) : DEFAULT_PROVIDER;
+  // A turned-off agent (Cursor, OpenCode; see LLM_PROVIDERS) stored by an
+  // earlier version, or any unknown value, falls back to Claude Code.
+  return LLM_PROVIDERS.includes(stored as LLMProvider) ? (stored as LLMProvider) : DEFAULT_PROVIDER;
 }
 
 export function writeSelectedProvider(provider: LLMProvider): void {

@@ -8,7 +8,6 @@ import { cn } from '@/shared/utils';
 import type { LLMProvider, Project, ProjectSession, SessionWithProvider } from '@/shared/types';
 import { createSessionViewModel, formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import SessionOptions from '@/modules/sidebar/SessionOptions';
-import { useShowOtherAgents } from '@/shared/agentVisibility';
 import { dragSelectRowProps } from '@/modules/sidebar/hooks/useSidebarDragSelect';
 
 type SidebarSessionItemProps = {
@@ -87,8 +86,6 @@ function SidebarSessionItem({
   isPinned = false,
   t,
 }: SidebarSessionItemProps) {
-  // Agent logos only tell agents apart when there is more than one (agentVisibility).
-  const showOtherAgents = useShowOtherAgents();
   const sessionView = createSessionViewModel(session, currentTime, t);
   const isSelected = selectedSession?.id === session.id;
   const compactSessionAge = formatCompactAge(sessionView.sessionTime, currentTime);
@@ -209,7 +206,7 @@ function SidebarSessionItem({
         >
           {/* Hidden, not removed, while the rename editor covers the row: the row keeps its height. */}
           <div className={cn('flex w-full min-w-0 items-center gap-2', isEditing && 'invisible')}>
-            {showOtherAgents && <LLMProviderLogo provider={session.__provider} className="h-3.5 w-3.5 flex-shrink-0" />}
+            <LLMProviderLogo provider={session.__provider} className="h-3.5 w-3.5 flex-shrink-0" />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <div

@@ -1,17 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
 import '@/modules/i18n';
 import type { ProviderAuthStatus, ProviderAuthStatusMap } from '@/shared/types';
 
-// Onboarding lists a login card per agent; Antigravity's appears only once the
-// other agents are shown, as Cursor, Codex and OpenCode do.
-
-const visibility = vi.hoisted(() => ({ showOtherAgents: false }));
-
-vi.mock('@/shared/agentVisibility', () => ({
-  useShowOtherAgents: () => visibility.showOtherAgents,
-}));
+// Onboarding lists a login card per enabled agent: Claude Code, Codex and
+// Antigravity, always. Cursor and OpenCode are turned off and get none.
 
 const { default: AgentConnectionsStep } = await import('@/modules/onboarding/AgentConnectionsStep');
 
@@ -25,18 +19,17 @@ const statuses: ProviderAuthStatusMap = {
 };
 
 describe('AgentConnectionsStep with Antigravity', () => {
-  beforeEach(() => {
-    visibility.showOtherAgents = false;
-  });
-
-  it('leaves Antigravity out in Claude-only mode', () => {
+  it('offers a login card for Claude Code, Codex and Antigravity only', () => {
     render(<AgentConnectionsStep providerStatuses={statuses} onOpenProviderLogin={() => {}} />);
 
-    expect(screen.queryByText('Google Antigravity')).toBeNull();
+    expect(screen.getByText('Claude Code')).toBeTruthy();
+    expect(screen.getByText('OpenAI Codex')).toBeTruthy();
+    expect(screen.getByText('Google Antigravity')).toBeTruthy();
+    expect(screen.queryByText('Cursor')).toBeNull();
+    expect(screen.queryByText('OpenCode')).toBeNull();
   });
 
-  it('offers an Antigravity login card once the other agents are shown', () => {
-    visibility.showOtherAgents = true;
+  it('runs the Antigravity login from its card', () => {
     const onOpenProviderLogin = vi.fn();
     render(<AgentConnectionsStep providerStatuses={statuses} onOpenProviderLogin={onOpenProviderLogin} />);
 

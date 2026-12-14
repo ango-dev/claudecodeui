@@ -7,6 +7,7 @@ import chokidar, { type FSWatcher } from 'chokidar';
 import { sessionSynchronizerService } from '@/modules/providers/services/session-synchronizer.service.js';
 import { broadcastSessionUpsertedBatch } from '@/modules/websocket/index.js';
 import type { LLMProvider } from '@/shared/types.js';
+import { isEnabledProvider } from '@/shared/utils.js';
 
 type WatcherEventType = 'add' | 'change';
 
@@ -253,7 +254,8 @@ export async function initializeSessionsWatcher(): Promise<void> {
     failures: initialSync.failures,
   });
 
-  for (const { provider, rootPath } of PROVIDER_WATCH_PATHS) {
+  // Cursor's and OpenCode's folders are neither created nor watched (see ENABLED_PROVIDERS).
+  for (const { provider, rootPath } of PROVIDER_WATCH_PATHS.filter((entry) => isEnabledProvider(entry.provider))) {
     try {
       await fsPromises.mkdir(rootPath, { recursive: true });
 

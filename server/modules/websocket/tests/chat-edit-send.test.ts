@@ -280,7 +280,7 @@ test('an anchor the transcript does not hold is refused', async () => {
 });
 
 test('a provider that cannot re-run from a point is refused rather than sending a new message', async () => {
-  await withGateway('cursor', async ({ socket, runs }) => {
+  await withGateway('antigravity', async ({ socket, runs }) => {
     socket.emit('message', JSON.stringify({
       type: 'chat.edit-send',
       sessionId: SESSION_ID,
@@ -293,6 +293,30 @@ test('a provider that cannot re-run from a point is refused rather than sending 
     assert.equal(socket.frames.at(-1)?.code, 'EDIT_NOT_SUPPORTED');
   });
 });
+
+for (const provider of ['cursor', 'opencode']) {
+  test(`a send or an edit in a ${provider} session is refused: the agent is turned off`, async () => {
+    // Its sessions are hidden from every list; one opened by its id must not
+    // run, even though a runtime for it is still constructed.
+    await withGateway(provider, async ({ socket, runs }) => {
+      socket.emit('message', JSON.stringify({ type: 'chat.send', sessionId: SESSION_ID, content: 'hello' }));
+      await settle();
+      socket.emit('message', JSON.stringify({
+        type: 'chat.edit-send',
+        sessionId: SESSION_ID,
+        anchorId: 'e-u2',
+        content: 'replacement',
+      }));
+      await settle();
+
+      assert.equal(runs.length, 0);
+      const refusals = socket.frames.filter((frame) => frame.kind === 'protocol_error');
+      assert.deepEqual(refusals.map((frame) => frame.code), ['PROVIDER_DISABLED', 'PROVIDER_DISABLED']);
+      assert.match(String(refusals[0]?.error), /turned off/);
+      assert.equal(refusals[0]?.sessionId, SESSION_ID);
+    });
+  });
+}
 
 test('a refused send never rewinds the conversation', async () => {
   await withGateway('codex', async ({ socket, runs }) => {

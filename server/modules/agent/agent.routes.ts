@@ -5,10 +5,14 @@ import express from 'express';
 
 import type { ProviderRunFunction } from '@/shared/types.js';
 
-import { normalizeProjectPath } from '../../shared/utils.js';
+import { ENABLED_PROVIDERS, normalizeProjectPath } from '../../shared/utils.js';
 
-/** The providers an Agent API run can start: the ones with a runtime and a model catalog. */
-const AGENT_RUN_PROVIDERS = ['claude', 'cursor', 'codex', 'opencode', 'antigravity'];
+/**
+ * The providers an Agent API run can start: the enabled ones. Cursor and
+ * OpenCode are turned off (their dispatch branches below stay for merging
+ * with CloudCLI, unreachable).
+ */
+const AGENT_RUN_PROVIDERS: readonly string[] = ENABLED_PROVIDERS;
 
 /**
  * Permission modes an Agent API caller may ask for, per provider. The first entry is what a request that names
@@ -20,16 +24,13 @@ const AGENT_RUN_PROVIDERS = ['claude', 'cursor', 'codex', 'opencode', 'antigravi
  *     workspace sandbox (requests show in the session's tab, as in a chat turn); `plan` only plans, in a read-only
  *     sandbox; `auto` lets Codex's own auto-review agent answer its requests, so nobody has to
  *     (see mapPermissionModeToCodexPolicy);
- *   - opencode: `default` asks in the session's tab;
- *   - antigravity: `default` and `acceptEdits` ask in the session's tab (agy's own modes);
- *   - cursor: its CLI cannot ask, so bypass is the only mode.
+ *   - antigravity: `default` and `acceptEdits` ask in the session's tab (agy's own modes).
+ * Cursor and OpenCode are turned off, so they have no entry (see ENABLED_PROVIDERS).
  */
 export const AGENT_PERMISSION_MODES: Readonly<Record<string, readonly string[]>> = {
   claude: ['bypassPermissions', 'default', 'acceptEdits', 'plan'],
   codex: ['bypassPermissions', 'default', 'acceptEdits', 'plan', 'auto'],
-  opencode: ['bypassPermissions', 'default'],
   antigravity: ['bypassPermissions', 'default', 'acceptEdits', 'plan'],
-  cursor: ['bypassPermissions'],
 };
 
 /** What the route reads off a session row it continues: the row, not the request, says which provider and project a session belongs to. */
@@ -655,7 +656,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    *                          - Source for auto-generated branch names (if createBranch=true and no branchName)
    *                          - Fallback for PR title if no commits are made
    *
-   * @param {string} provider - (Optional) AI provider to use. Options: 'claude' | 'cursor' | 'codex' | 'opencode' | 'antigravity'
+   * @param {string} provider - (Optional) AI provider to use. Options: 'claude' | 'codex' | 'antigravity'
    *                           Default: 'claude'
    *
    * @param {boolean} stream - (Optional) Enable Server-Sent Events (SSE) streaming for real-time updates.
@@ -670,16 +671,11 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    *
    * @param {string} model - (Optional) Model identifier for providers.
    *                        Omitted: the provider's catalog DEFAULT from GET /api/providers/:provider/models,
-   *                        which is the first custom model while "Use only my models" is on. Cursor
-   *                        without that setting leaves the choice to its CLI.
+   *                        which is the first custom model while "Use only my models" is on.
    *
    *                        Claude models: 'default', 'sonnet', 'opus', 'haiku', 'sonnet[1m]', 'opus[1m]', 'fable',
    *                                       or a pinned version such as 'claude-opus-5-5', 'claude-sonnet-5-5',
    *                                       'claude-fable-5-2', 'claude-haiku-5-5' (full list in the catalog)
-   *                        Cursor models: 'gpt-5' (default), 'gpt-5.2', 'gpt-5.2-high', 'sonnet-4.5', 'opus-4.5',
-   *                                       'composer-1', 'auto', 'gpt-5.1', 'gpt-5.1-high',
-   *                                       'gpt-5.1-codex', 'gpt-5.1-codex-high', 'gpt-5.1-codex-max',
-   *                                       'gpt-5.1-codex-max-high', 'opus-4.1', 'grok', and thinking variants
    *                        Codex models: 'gpt-5.6-sol' (default), 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra',
    *                                      'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5'
    *
@@ -692,9 +688,8 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    *                                   Allowed per provider (see GET /api/agent/capabilities):
    *                                   claude: bypassPermissions | default | acceptEdits | plan
    *                                   codex: bypassPermissions | acceptEdits (workspace-write sandbox, never asks)
-   *                                   opencode: bypassPermissions | default;  cursor: bypassPermissions
    *                                   antigravity: bypassPermissions | default | acceptEdits | plan
-   *                                   Claude and Antigravity default/acceptEdits and OpenCode default show approval requests in
+   *                                   Claude and Antigravity default/acceptEdits show approval requests in
    *                                   the session's tab.
    *
    * @param {boolean} unattended - (Optional) Whether nobody will answer the run's MCP elicitation forms.
@@ -805,7 +800,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    * Input Validations (400 Bad Request):
    *   - Either githubUrl OR projectPath must be provided (not neither)
    *   - message must be non-empty string
-   *   - provider must be 'claude', 'cursor', 'codex', 'opencode', or 'antigravity'
+   *   - provider must be 'claude', 'codex', or 'antigravity' (Cursor and OpenCode are turned off)
    *   - createBranch/createPR requires githubUrl OR projectPath (not neither)
    *   - branchName must pass Git naming rules (if provided)
    *
@@ -967,7 +962,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
     }
 
     if (requestedProvider !== null && !AGENT_RUN_PROVIDERS.includes(requestedProvider)) {
-      return res.status(400).json({ error: 'provider must be "claude", "cursor", "codex", "opencode", or "antigravity"' });
+      return res.status(400).json({ error: 'provider must be "claude", "codex", or "antigravity"' });
     }
 
     // Validate GitHub branch/PR creation requirements
@@ -989,6 +984,10 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       }
       if (requestedProvider !== null && requestedProvider !== sessionRow.provider) {
         return res.status(400).json({ error: `Session "${sessionRow.session_id}" belongs to provider "${sessionRow.provider}"` });
+      }
+      // A Cursor or OpenCode session cannot be continued: those agents are turned off.
+      if (!AGENT_RUN_PROVIDERS.includes(sessionRow.provider)) {
+        return res.status(400).json({ error: `Session "${sessionRow.session_id}" belongs to provider "${sessionRow.provider}", which this app no longer runs` });
       }
       // Refused before any side effect — a clone per retry would pile up
       // under external-projects. startRun below still has the last word.
@@ -1107,7 +1106,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       // A request without `model` runs on the catalog's DEFAULT, the value
       // /api/providers/:provider/models and the API docs advertise. It is the
       // first custom model while the provider lists only custom models.
-      // Only the four runnable providers have a catalog: a continued legacy
+      // Only the enabled providers have a catalog: a continued legacy
       // session whose provider is no longer registered must not fail here.
       const providerModels = AGENT_RUN_PROVIDERS.includes(provider)
         ? await providerModelsService.getProviderModels(provider)

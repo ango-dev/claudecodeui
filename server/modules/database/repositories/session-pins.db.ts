@@ -1,9 +1,13 @@
 import { getConnection } from '@/modules/database/connection.js';
+import { enabledProviderSqlCondition } from '@/shared/index.js';
 import type { SessionPinRecord } from '@/shared/index.js';
 
 /** Providers uses this repository to persist each authenticated user's session pins. */
 export const sessionPinsDb = {
-  /** Visible pins are independent of recent-session pages; archived items stay hidden until restored. */
+  /**
+   * Visible pins are independent of recent-session pages; archived items stay hidden until restored,
+   * and a turned-off agent's sessions (Cursor, OpenCode) stay hidden for good.
+   */
   list(userId: number): SessionPinRecord[] {
     return getConnection().prepare(`
       SELECT sessions.session_id, sessions.provider, sessions.project_path, sessions.forked_from_session_id,
@@ -14,6 +18,7 @@ export const sessionPinsDb = {
       LEFT JOIN projects ON projects.project_path = sessions.project_path
       WHERE session_pins.user_id = ? AND sessions.isArchived = 0
         AND COALESCE(projects.isArchived, 0) = 0
+        AND ${enabledProviderSqlCondition('sessions.provider')}
       ORDER BY session_pins.pin_id DESC
     `).all(userId) as SessionPinRecord[];
   },

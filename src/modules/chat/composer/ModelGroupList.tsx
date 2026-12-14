@@ -33,11 +33,6 @@ type ModelGroupListProps = {
    * providers) answers. Without the row cmdk drops the whole branch.
    */
   emptyLabel: string;
-  /**
-   * False lists the models flat, with no branch heading or indent: with one
-   * agent shown (agentVisibility) its heading only repeats what the picker is for.
-   */
-  showHeadings?: boolean;
 };
 
 const STORAGE_KEY = "model-groups-collapsed";
@@ -63,7 +58,6 @@ export default function ModelGroupList({
   onSelect,
   loadingLabel,
   emptyLabel,
-  showHeadings = true,
 }: ModelGroupListProps) {
   const [collapsedKeys, setCollapsedKeys] = useState<string[]>(readCollapsed);
   const collapsed = useMemo(() => new Set(collapsedKeys), [collapsedKeys]);
@@ -90,11 +84,8 @@ export default function ModelGroupList({
   return (
     <>
       {groups.map((group, index) => {
-        const isCollapsed =
-          showHeadings && collapsed.has(group.key) && !searching;
-        const itemIndent = showHeadings
-          ? "ml-4 border-l border-border/40 pl-4"
-          : "";
+        const isCollapsed = collapsed.has(group.key) && !searching;
+        const itemIndent = "ml-4 border-l border-border/40 pl-4";
 
         return (
           <CommandGroup
@@ -105,28 +96,26 @@ export default function ModelGroupList({
                 : "[&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-wider"
             }
             heading={
-              showHeadings ? (
-                <button
-                  type="button"
-                  onClick={() => toggle(group.key)}
-                  className="flex w-full items-center gap-1.5 text-left hover:text-foreground"
-                  aria-expanded={!isCollapsed}
-                >
-                  {isCollapsed ? (
-                    <ChevronRight className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <ChevronDown className="h-3 w-3 shrink-0" />
-                  )}
-                  <LLMProviderLogo
-                    provider={group.provider}
-                    className="h-3.5 w-3.5 shrink-0"
-                  />
-                  {group.name}
-                  <span className="ml-auto text-[10px] font-normal normal-case tracking-normal text-muted-foreground">
-                    {group.models.length}
-                  </span>
-                </button>
-              ) : undefined
+              <button
+                type="button"
+                onClick={() => toggle(group.key)}
+                className="flex w-full items-center gap-1.5 text-left hover:text-foreground"
+                aria-expanded={!isCollapsed}
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="h-3 w-3 shrink-0" />
+                ) : (
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                )}
+                <LLMProviderLogo
+                  provider={group.provider}
+                  className="h-3.5 w-3.5 shrink-0"
+                />
+                {group.name}
+                <span className="ml-auto text-[10px] font-normal normal-case tracking-normal text-muted-foreground">
+                  {group.models.length}
+                </span>
+              </button>
             }
           >
             {group.models.length === 0 ? (

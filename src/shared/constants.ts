@@ -128,13 +128,18 @@ export const FILE_STATUS_GROUPS: GitStatusGroupEntry[] = [
 //----------------- LLM PROVIDERS ------------
 
 /**
- * Every coding-agent provider the app can run, in the order provider lists show
- * them. Iterate this instead of hand-writing a provider array, so a newly added
- * provider (Antigravity was the last) reaches every model, auth and selection
- * list at once. Visibility is separate: agentVisibility still hides all but
- * Claude Code unless "Show other agents" is on.
+ * Every coding agent the app runs, in the order provider lists show them:
+ * Claude Code, Codex and Antigravity. Iterate or filter through this instead of
+ * hand-writing a provider array, so every model, auth, settings and selection
+ * list shows the same agents.
+ *
+ * `LLMProvider` still names Cursor and OpenCode, and per-provider records and
+ * logos keep their entries so CloudCLI updates keep merging, but both are
+ * turned off: nothing lists them, and a stored choice of either falls back to
+ * Claude Code. The server's copy is `ENABLED_PROVIDERS` in
+ * `server/shared/utils.ts`; turning an agent back on means adding it to both.
  */
-export const LLM_PROVIDERS: readonly LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode', 'antigravity'];
+export const LLM_PROVIDERS: readonly LLMProvider[] = ['claude', 'codex', 'antigravity'];
 
 // ---------------------------
 

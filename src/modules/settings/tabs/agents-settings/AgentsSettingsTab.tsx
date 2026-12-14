@@ -4,7 +4,6 @@ import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSetting
 import AgentCategoryContentSection from '@/modules/settings/tabs/agents-settings/sections/AgentCategoryContentSection';
 import AgentCategoryTabsSection from '@/modules/settings/tabs/agents-settings/sections/AgentCategoryTabsSection';
 import AgentSelectorSection from '@/modules/settings/tabs/agents-settings/sections/AgentSelectorSection';
-import { useShowOtherAgents } from '@/shared/agentVisibility';
 import { LLM_PROVIDERS } from '@/shared/constants';
 
 type ProviderAuthStatusByProvider = Record<AgentProvider, ProviderAuthStatus>;
@@ -33,10 +32,7 @@ export default function AgentsSettingsTab({
   onCodexPermissionModeChange,
   projects,
 }: AgentsSettingsTabProps) {
-  const [chosenAgent, setSelectedAgent] = useState<AgentProvider>('claude');
-  // Agents other than Claude Code are hidden unless turned on (agentVisibility).
-  const showOtherAgents = useShowOtherAgents();
-  const selectedAgent: AgentProvider = showOtherAgents ? chosenAgent : 'claude';
+  const [selectedAgent, setSelectedAgent] = useState<AgentProvider>('claude');
   const [selectedCategory, setSelectedCategory] = useState<AgentCategory>('account');
   const visibleCategories = useMemo<AgentCategory[]>(() => {
     if (selectedAgent === 'opencode') {
@@ -53,9 +49,8 @@ export default function AgentsSettingsTab({
       : ['account', 'permissions', 'mcp', 'skills'];
   }, [selectedAgent]);
 
-  const visibleAgents = useMemo<AgentProvider[]>(() => (
-    showOtherAgents ? [...LLM_PROVIDERS] : ['claude']
-  ), [showOtherAgents]);
+  // The enabled agents only (LLM_PROVIDERS): Cursor and OpenCode are turned off.
+  const visibleAgents = useMemo<AgentProvider[]>(() => [...LLM_PROVIDERS], []);
 
   const agentContextById = useMemo<AgentContextByProvider>(() => ({
     claude: {
@@ -95,15 +90,12 @@ export default function AgentsSettingsTab({
 
   return (
     <div className="-mx-4 -mb-4 -mt-2 flex min-h-[300px] min-w-0 flex-col overflow-hidden md:-mx-6 md:-mb-6 md:-mt-2 md:min-h-[500px]">
-      {/* No agent to pick between when Claude Code is the only one. */}
-      {visibleAgents.length > 1 && (
-        <AgentSelectorSection
-          agents={visibleAgents}
-          selectedAgent={selectedAgent}
-          onSelectAgent={setSelectedAgent}
-          agentContextById={agentContextById}
-        />
-      )}
+      <AgentSelectorSection
+        agents={visibleAgents}
+        selectedAgent={selectedAgent}
+        onSelectAgent={setSelectedAgent}
+        agentContextById={agentContextById}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <AgentCategoryTabsSection

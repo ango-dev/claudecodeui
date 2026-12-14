@@ -3,11 +3,12 @@ import { access } from 'node:fs/promises';
 
 import { scanStateDb, sessionsDb } from '@/modules/database/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
-import { agentVisibilityService } from '@/modules/providers/services/agent-visibility.service.js';
 import type { LLMProvider } from '@/shared/types.js';
+import { ENABLED_PROVIDERS, isEnabledProvider } from '@/shared/utils.js';
 
 type SessionSynchronizeResult = {
-  processedByProvider: Record<LLMProvider, number>;
+  /** Sessions indexed per enabled provider; Cursor and OpenCode are never scanned. */
+  processedByProvider: Partial<Record<LLMProvider, number>>;
   /** Indexed sessions dropped because their transcript file no longer exists. */
   prunedOrphans: number;
   failures: string[];
@@ -80,18 +81,14 @@ let inFlightSynchronization: Promise<SessionSynchronizeResult> | null = null;
 async function runSessionSynchronization(): Promise<SessionSynchronizeResult> {
   const lastScanAt = scanStateDb.getLastScannedAt();
   const scanBoundary = new Date();
-  const processedByProvider: Record<LLMProvider, number> = {
-    claude: 0,
-    codex: 0,
-    cursor: 0,
-    opencode: 0,
-    antigravity: 0,
-  };
+  const processedByProvider: Partial<Record<LLMProvider, number>> = Object.fromEntries(
+    ENABLED_PROVIDERS.map((provider) => [provider, 0]),
+  );
   const failures: string[] = [];
 
   const results = await Promise.allSettled(
-    // Hidden agents are not scanned; turning them on scans them in full.
-    providerRegistry.listProviders().filter((provider) => agentVisibilityService.isVisible(provider.id)).map(async (provider) => ({
+    // The registry lists the enabled agents only: Cursor and OpenCode are not scanned.
+    providerRegistry.listProviders().map(async (provider) => ({
       provider: provider.id,
       processed: await provider.sessionSynchronizer.synchronize(lastScanAt ?? undefined),
     }))
@@ -153,7 +150,8 @@ export const sessionSynchronizerService = {
     provider: LLMProvider,
     filePath: string
   ): Promise<{ provider: LLMProvider; indexed: boolean; sessionId: string | null }> {
-    if (!agentVisibilityService.isVisible(provider)) {
+    // A turned-off agent's file is not indexed (the watcher does not watch them either).
+    if (!isEnabledProvider(provider)) {
       return { provider, indexed: false, sessionId: null };
     }
     const resolvedProvider = providerRegistry.resolveProvider(provider);

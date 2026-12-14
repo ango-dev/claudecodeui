@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { act, renderHook } from '@testing-library/react';
-import { beforeEach, test, vi } from 'vitest';
+import { beforeEach, test } from 'vitest';
 
 import { useSelectedProvider } from '@/shared/hooks/useSelectedProvider';
 import { writeSelectedProvider } from '@/shared/selectedProvider';
@@ -10,15 +10,6 @@ import {
   subscribeToUserPreferences,
   writeUserPreference,
 } from '@/shared/userSettings';
-
-// These tests cover choosing among all the agents, so the others are shown
-// (this fork hides them by default; see agentVisibility).
-vi.mock('@/shared/agentVisibility', () => ({
-  isAgentVisible: () => true,
-  useShowOtherAgents: () => true,
-  getShowOtherAgents: () => true,
-  loadAgentVisibility: async () => undefined,
-}));
 
 /**
  * The receiving half of the provider-selection contract.
@@ -55,10 +46,10 @@ test('a switch made in this tab reaches the panel', () => {
   const { result } = renderHook(() => useSelectedProvider());
 
   act(() => {
-    writeSelectedProvider('cursor');
+    writeSelectedProvider('antigravity');
   });
 
-  assert.equal(result.current, 'cursor');
+  assert.equal(result.current, 'antigravity');
 });
 
 test('a switch made elsewhere reaches the panel', () => {
@@ -67,10 +58,23 @@ test('a switch made elsewhere reaches the panel', () => {
   const { result } = renderHook(() => useSelectedProvider());
 
   act(() => {
-    writeUserPreference('selectedProvider', 'opencode');
+    writeUserPreference('selectedProvider', 'codex');
   });
 
-  assert.equal(result.current, 'opencode');
+  assert.equal(result.current, 'codex');
+});
+
+test('a turned-off agent stored by an earlier version reads as Claude Code', () => {
+  // Cursor and OpenCode are turned off (LLM_PROVIDERS); a choice of either
+  // saved before, here or on another device, must not reach the panel.
+  writeUserPreference('selectedProvider', 'cursor');
+  const { result } = renderHook(() => useSelectedProvider());
+  assert.equal(result.current, 'claude');
+
+  act(() => {
+    writeUserPreference('selectedProvider', 'opencode');
+  });
+  assert.equal(result.current, 'claude');
 });
 
 test('an unrelated preference change does not change the reported provider', () => {
@@ -96,12 +100,12 @@ test('the panel releases its subscription when it unmounts', () => {
   const stopCounting = subscribeToUserPreferences(countLive);
 
   const { unmount } = renderHook(() => useSelectedProvider());
-  writeUserPreference('selectedProvider', 'cursor');
+  writeUserPreference('selectedProvider', 'codex');
   const withPanelMounted = liveSubscribers;
 
   unmount();
   liveSubscribers = 0;
-  writeUserPreference('selectedProvider', 'opencode');
+  writeUserPreference('selectedProvider', 'antigravity');
 
   stopCounting();
   assert.equal(withPanelMounted, 1, 'the counter itself must be notified once per write');

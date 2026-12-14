@@ -1,6 +1,5 @@
 import express, { type Request, type Response } from 'express';
 
-import { agentVisibilityService } from '@/modules/providers/services/agent-visibility.service.js';
 import { providerAuthService } from '@/modules/providers/services/provider-auth.service.js';
 import { claudeSettingsPermissionsService } from '@/modules/providers/services/claude-settings-permissions.service.js';
 import { providerCapabilitiesService } from '@/modules/providers/services/provider-capabilities.service.js';
@@ -24,7 +23,7 @@ import type {
   ProviderSkillCreateInput,
   UpsertProviderMcpServerInput,
 } from '@/shared/index.js';
-import { AppError, asyncHandler, createApiSuccessResponse, SIDE_QUESTION_ID_PATTERN } from '@/shared/index.js';
+import { AppError, assertEnabledProvider, asyncHandler, createApiSuccessResponse, SIDE_QUESTION_ID_PATTERN } from '@/shared/index.js';
 
 const router = express.Router();
 
@@ -351,23 +350,8 @@ const parseProviderSkillCreatePayload = (payload: unknown): ProviderSkillCreateI
   return { entries };
 };
 
-const parseProvider = (value: unknown): LLMProvider => {
-  const normalized = normalizeProviderParam(value);
-  if (
-    normalized === 'claude'
-    || normalized === 'codex'
-    || normalized === 'cursor'
-    || normalized === 'opencode'
-    || normalized === 'antigravity'
-  ) {
-    return normalized;
-  }
-
-  throw new AppError(`Unsupported provider "${normalized}".`, {
-    code: 'UNSUPPORTED_PROVIDER',
-    statusCode: 400,
-  });
-};
+/** Cursor and OpenCode are refused with `PROVIDER_DISABLED` (see ENABLED_PROVIDERS). */
+const parseProvider = (value: unknown): LLMProvider => assertEnabledProvider(normalizeProviderParam(value));
 
 /** Both fields are optional: an empty body forks the whole conversation. */
 const parseSessionForkPayload = (payload: unknown): { upToAnchorId?: string; title?: string } => {
@@ -663,24 +647,6 @@ const parseCustomModelsOnlyPayload = (payload: unknown): boolean => {
 
   return enabled;
 };
-
-router.get(
-  '/visibility',
-  asyncHandler(async (_req: Request, res: Response) => {
-    res.json(createApiSuccessResponse({ showOtherAgents: agentVisibilityService.showOtherAgents() }));
-  }),
-);
-
-router.put(
-  '/visibility',
-  asyncHandler(async (req: Request, res: Response) => {
-    const show = req.body?.showOtherAgents;
-    if (typeof show !== 'boolean') {
-      throw new AppError('showOtherAgents must be true or false.', { code: 'INVALID_AGENT_VISIBILITY', statusCode: 400 });
-    }
-    res.json(createApiSuccessResponse({ showOtherAgents: await agentVisibilityService.setShowOtherAgents(show) }));
-  }),
-);
 
 router.get(
   '/:provider/auth/status',

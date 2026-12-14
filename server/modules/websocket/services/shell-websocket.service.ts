@@ -6,7 +6,7 @@ import pty, { type IPty } from 'node-pty';
 import { WebSocket, type RawData } from 'ws';
 
 import { resolveCodexCommandLine } from '@/modules/providers/index.js';
-import { parseIncomingJsonObject, stripAnsiSequences } from '@/shared/utils.js';
+import { isEnabledProvider, parseIncomingJsonObject, stripAnsiSequences } from '@/shared/utils.js';
 
 type ShellIncomingMessage = {
   type?: string;
@@ -232,6 +232,13 @@ function buildShellCommand(
 
   if (isPlainShell) {
     return otherProgram(initialCommand);
+  }
+
+  // Only an enabled agent's CLI is started; anything else gets a plain shell.
+  // Cursor and OpenCode are turned off (see ENABLED_PROVIDERS), so their
+  // branches below stay for merging with CloudCLI, unreachable.
+  if (!isEnabledProvider(provider)) {
+    return otherProgram('');
   }
 
   if (provider === 'cursor') {

@@ -5,15 +5,6 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import { resetUserPreferences, writeUserPreference } from '@/shared/userSettings';
 
-// These tests cover choosing among all the agents, so the others are shown
-// (this fork hides them by default; see agentVisibility).
-vi.mock('@/shared/agentVisibility', () => ({
-  isAgentVisible: () => true,
-  useShowOtherAgents: () => true,
-  getShowOtherAgents: () => true,
-  loadAgentVisibility: async () => undefined,
-}));
-
 /**
  * The four per-provider default models used to be four useState slots with four
  * copy-pasted reconciliation effects and a four-branch setter. They are now one
@@ -70,9 +61,7 @@ afterEach(() => {
 
 test('each provider gets its own model from its own storage key', async () => {
   localStorage.setItem('claude-model', 'claude-stored');
-  localStorage.setItem('cursor-model', 'cursor-stored');
   localStorage.setItem('codex-model', 'codex-stored');
-  localStorage.setItem('opencode-model', 'opencode-stored');
   localStorage.setItem('antigravity-model', 'antigravity-stored');
 
   const { result } = await renderProviderState();
@@ -80,10 +69,10 @@ test('each provider gets its own model from its own storage key', async () => {
   await waitFor(() => {
     assert.equal(result.current.providerModels.claude, 'claude-stored');
   });
-  assert.equal(result.current.providerModels.cursor, 'cursor-stored');
   assert.equal(result.current.providerModels.codex, 'codex-stored');
-  assert.equal(result.current.providerModels.opencode, 'opencode-stored');
   assert.equal(result.current.providerModels.antigravity, 'antigravity-stored');
+  // Cursor and OpenCode are turned off: the composer keeps no model for them.
+  assert.deepEqual(Object.keys(result.current.providerModels), ['claude', 'codex', 'antigravity']);
 });
 
 test('a provider with no stored model falls back to its own default, not another provider’s', async () => {
@@ -147,13 +136,24 @@ test('setting the same model twice keeps the record identity stable', async () =
 test('the active provider’s model is what currentProviderModel reports', async () => {
   // The provider selection is a stored preference; the per-provider model is
   // still a plain localStorage key.
-  writeUserPreference('selectedProvider', 'cursor');
-  localStorage.setItem('cursor-model', 'cursor-active');
+  writeUserPreference('selectedProvider', 'antigravity');
+  localStorage.setItem('antigravity-model', 'antigravity-active');
 
   const { result } = await renderProviderState();
 
   await waitFor(() => {
-    assert.equal(result.current.provider, 'cursor');
+    assert.equal(result.current.provider, 'antigravity');
   });
-  assert.equal(result.current.currentProviderModel, 'cursor-active');
+  assert.equal(result.current.currentProviderModel, 'antigravity-active');
+});
+
+test('a composer stored on a turned-off agent starts on Claude Code', async () => {
+  // Cursor and OpenCode are turned off: a stored choice of either falls back.
+  writeUserPreference('selectedProvider', 'opencode');
+
+  const { result } = await renderProviderState();
+
+  await waitFor(() => {
+    assert.equal(result.current.provider, 'claude');
+  });
 });

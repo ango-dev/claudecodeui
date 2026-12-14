@@ -316,16 +316,51 @@ test('model routes expose immutable defaults and full custom model CRUD', async 
 test('the refresh route returns the catalog of a provider with nothing to list again', async () => {
   await withProviderServer(async (baseUrl) => {
     type CatalogPayload = { success: boolean; data: { provider: string; models: { OPTIONS: unknown[]; DEFAULT: string } } };
-    const read = await (await fetch(`${baseUrl}/api/providers/cursor/models`)).json() as CatalogPayload;
+    const read = await (await fetch(`${baseUrl}/api/providers/antigravity/models`)).json() as CatalogPayload;
 
-    const response = await fetch(`${baseUrl}/api/providers/cursor/models/refresh`, { method: 'POST' });
+    const response = await fetch(`${baseUrl}/api/providers/antigravity/models/refresh`, { method: 'POST' });
     const refreshed = await response.json() as CatalogPayload;
 
     assert.equal(response.status, 200);
     assert.equal(refreshed.success, true);
-    assert.equal(refreshed.data.provider, 'cursor');
+    assert.equal(refreshed.data.provider, 'antigravity');
     assert.deepEqual(refreshed.data.models, read.data.models);
     assert.equal('BEDROCK' in refreshed.data.models, false);
+  });
+});
+
+test('every :provider route refuses Cursor and OpenCode as turned off', async () => {
+  await withProviderServer(async (baseUrl) => {
+    for (const provider of ['cursor', 'opencode']) {
+      for (const [method, route] of [
+        ['GET', 'models'],
+        ['POST', 'models/refresh'],
+        ['GET', 'auth/status'],
+        ['GET', 'cli'],
+        ['GET', 'mcp/servers'],
+        ['GET', 'skills'],
+      ]) {
+        const response = await fetch(`${baseUrl}/api/providers/${provider}/${route}`, { method });
+        const payload = await response.json() as { success: boolean; error?: { code: string; message: string } };
+        assert.equal(response.status, 400, `${method} ${provider}/${route}`);
+        assert.equal(payload.error?.code, 'PROVIDER_DISABLED', `${method} ${provider}/${route}`);
+      }
+    }
+
+    // A new session cannot be started on one either.
+    const created = await fetch(`${baseUrl}/api/providers/sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ provider: 'cursor', projectPath: process.cwd() }),
+    });
+    assert.equal(created.status, 400);
+    assert.equal(((await created.json()) as { error?: { code: string } }).error?.code, 'PROVIDER_DISABLED');
+
+    // The capability matrix lists the three enabled agents only.
+    const capabilities = await (await fetch(`${baseUrl}/api/providers/capabilities`)).json() as {
+      data: { providers: Array<{ provider: string }> };
+    };
+    assert.deepEqual(capabilities.data.providers.map((entry) => entry.provider), ['claude', 'codex', 'antigravity']);
   });
 });
 
@@ -379,7 +414,7 @@ test('the custom-only route restricts a provider catalog to its custom models', 
     assert.equal(enabled.payload.data?.models.CUSTOM_MODELS_ONLY, true);
     // Persisted, and scoped to the one provider.
     assert.deepEqual(await readCatalog('codex'), enabled.payload.data?.models);
-    assert.equal((await readCatalog('cursor')).CUSTOM_MODELS_ONLY, false);
+    assert.equal((await readCatalog('claude')).CUSTOM_MODELS_ONLY, false);
 
     for (const invalid of [{}, { enabled: 'true' }, { enabled: 1 }, []]) {
       const rejected = await putCustomOnly('codex', invalid);
@@ -441,15 +476,15 @@ test('custom model routes accept, validate, and return reasoning-effort levels',
       ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'],
     );
 
-    // OpenCode's allowed levels do not depend on which upstream providers the
-    // machine running the tests has connected.
-    const openCodeModel = await postModel('opencode', {
+    // Antigravity's allowed levels come from the capability matrix, not from
+    // the models agy happens to list on the machine running the tests.
+    const antigravityModel = await postModel('antigravity', {
       model: 'Router model',
-      id: 'openrouter/router-model',
-      effort: { values: ['none', 'high'] },
+      id: 'router-model',
+      effort: { values: ['low', 'high'] },
     });
-    assert.equal(openCodeModel.status, 201, JSON.stringify(openCodeModel.payload));
-    assert.deepEqual(openCodeModel.payload.data?.model.effort, { values: [{ value: 'none' }, { value: 'high' }] });
+    assert.equal(antigravityModel.status, 201, JSON.stringify(antigravityModel.payload));
+    assert.deepEqual(antigravityModel.payload.data?.model.effort, { values: [{ value: 'low' }, { value: 'high' }] });
 
     // A PATCH from a client that predates effort metadata keeps the levels.
     const renameResponse = await fetch(
@@ -470,7 +505,8 @@ test('custom model routes accept, validate, and return reasoning-effort levels',
       { provider: 'claude', effort: { values: ['low'], default: 'high' }, code: 'INVALID_MODEL_EFFORT' },
       { provider: 'claude', effort: { values: ['turbo'] }, code: 'INVALID_MODEL_EFFORT' },
       { provider: 'claude', effort: 'high', code: 'INVALID_MODEL_EFFORT' },
-      { provider: 'cursor', effort: { values: ['low'] }, code: 'MODEL_EFFORT_NOT_SUPPORTED' },
+      { provider: 'antigravity', effort: { values: ['ultracode'] }, code: 'INVALID_MODEL_EFFORT' },
+      { provider: 'cursor', effort: { values: ['low'] }, code: 'PROVIDER_DISABLED' },
     ];
     for (const [index, invalid] of invalidPayloads.entries()) {
       const rejected = await postModel(invalid.provider, {

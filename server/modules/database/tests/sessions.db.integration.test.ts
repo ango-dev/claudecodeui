@@ -7,6 +7,8 @@ import test from 'node:test';
 import { closeConnection } from '@/modules/database/connection.js';
 import { initializeDatabase } from '@/modules/database/init-db.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
+import { sessionPinsDb } from '@/modules/database/repositories/session-pins.db.js';
+import { userDb } from '@/modules/database/index.js';
 import { sessionsDb } from '@/modules/database/repositories/sessions.db.js';
 
 async function withIsolatedDatabase(runTest: () => void | Promise<void>): Promise<void> {
@@ -50,6 +52,41 @@ test('session archive queries hide archived rows from active project views', asy
       ['session-active', 'session-archived'],
     );
     assert.equal(sessionsDb.countSessionsByProjectPath('/workspace/demo-project'), 1);
+  });
+});
+
+test('rows of turned-off agents (Cursor, OpenCode) stay in the table but out of every list and count', async () => {
+  await withIsolatedDatabase(() => {
+    const project = '/workspace/three-agents';
+    for (const provider of ['claude', 'codex', 'antigravity', 'cursor', 'opencode']) {
+      sessionsDb.createSession(`${provider}-live`, provider, project, `${provider} live`, undefined, undefined, `/tmp/${provider}-live.jsonl`);
+      sessionsDb.createSession(`${provider}-archived`, provider, project, `${provider} archived`);
+      sessionsDb.updateSessionIsArchived(`${provider}-archived`, true);
+    }
+    const enabledLive = ['antigravity-live', 'claude-live', 'codex-live'];
+    const ids = (rows: Array<{ session_id: string }>) => rows.map((row) => row.session_id).sort();
+
+    assert.deepEqual(ids(sessionsDb.getAllSessions()), enabledLive);
+    assert.deepEqual(ids(sessionsDb.getSessionsByProjectPath(project)), enabledLive);
+    assert.deepEqual(ids(sessionsDb.getSessionsByProjectPathPage(project, 10, 0)), enabledLive);
+    assert.equal(sessionsDb.countSessionsByProjectPath(project), 3);
+    assert.deepEqual(ids(sessionsDb.getArchivedSessions()), ['antigravity-archived', 'claude-archived', 'codex-archived']);
+    assert.equal(sessionsDb.getSessionsByProjectPathIncludingArchived(project).length, 6);
+    assert.deepEqual(ids(sessionsDb.getSessionsWithTranscriptPath()), enabledLive);
+
+    const recent = sessionsDb.getRecentSessionsPage(10, 0);
+    assert.deepEqual(ids(recent.sessions), enabledLive);
+    assert.equal(recent.total, 3);
+
+    // A pin made before the agent was turned off no longer lists its session.
+    const userId = Number(userDb.createUser('pin-owner', 'unused-test-hash').id);
+    sessionPinsDb.setPinned(userId, 'claude-live', true);
+    sessionPinsDb.setPinned(userId, 'cursor-live', true);
+    assert.deepEqual(sessionPinsDb.list(userId).map((pin) => pin.session_id), ['claude-live']);
+
+    // Hidden, not deleted: the rows are still there for a direct lookup.
+    assert.equal(sessionsDb.getSessionById('cursor-live')?.provider, 'cursor');
+    assert.equal(sessionsDb.getSessionById('opencode-archived')?.provider, 'opencode');
   });
 });
 

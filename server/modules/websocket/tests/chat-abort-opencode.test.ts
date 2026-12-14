@@ -22,6 +22,14 @@ import { connectedClients } from '@/modules/websocket/services/websocket-state.s
  */
 
 const SESSION_ID = 'opencode-chat';
+
+/**
+ * OpenCode is turned off in this app (ENABLED_PROVIDERS): the chat gateway
+ * refuses its sessions before any runtime is reached, so this end-to-end path
+ * no longer exists. Skipped rather than deleted, so CloudCLI updates to it keep
+ * merging; the OpenCode runtime keeps its own tests.
+ */
+const OPENCODE_TURNED_OFF = 'OpenCode is turned off in this app';
 const FIXTURE_PATH = fileURLToPath(new URL('../../providers/tests/fixtures/fake-opencode-serve.ts', import.meta.url));
 const TSX_LOADER = import.meta.resolve('tsx/esm');
 
@@ -148,7 +156,7 @@ async function waitForSettledRun() {
   await delay(300);
 }
 
-test('stopping an OpenCode turn sends one aborted complete and withdraws its prompt', async () => {
+test('stopping an OpenCode turn sends one aborted complete and withdraws its prompt', { skip: OPENCODE_TURNED_OFF }, async () => {
   await withOpenCodeGateway(async (socket) => {
     process.env.FAKE_OPENCODE_SCENARIO = permissionScenario('per_abort');
     sendFrame(socket, { type: 'chat.send', sessionId: SESSION_ID, content: 'Hi', options: { model: 'fake/model' } });
@@ -167,7 +175,7 @@ test('stopping an OpenCode turn sends one aborted complete and withdraws its pro
   });
 });
 
-test('a second stop neither ends the turn early nor the next turn later', async () => {
+test('a second stop neither ends the turn early nor the next turn later', { skip: OPENCODE_TURNED_OFF }, async () => {
   await withOpenCodeGateway(async (socket) => {
     // OpenCode takes a while to confirm the stop, so the second Stop (or a
     // second Esc) lands while the first is still in progress.

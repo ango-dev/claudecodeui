@@ -57,15 +57,6 @@ const okJson = (data: unknown) => Promise.resolve({
   json: async () => data,
 });
 
-// These tests switch between agents' tabs, so the others are shown (this
-// fork hides them by default; see agentVisibility).
-vi.mock('@/shared/agentVisibility', () => ({
-  isAgentVisible: () => true,
-  useShowOtherAgents: () => true,
-  getShowOtherAgents: () => true,
-  loadAgentVisibility: async () => undefined,
-}));
-
 vi.mock('@/shared/api', () => ({
   api: {
     user: {

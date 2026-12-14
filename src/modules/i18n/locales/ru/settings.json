@@ -359,7 +359,7 @@
     "apiDocsLink": "Документация API",
     "documentation": {
       "title": "Документация внешнего API",
-      "description": "Узнайте, как использовать внешний API для запуска сеансов Claude/Cursor из ваших приложений.",
+      "description": "Узнайте, как использовать внешний API для запуска сеансов Claude, Codex и Antigravity из ваших приложений.",
       "viewLink": "Просмотр документации API →"
     },
     "loading": "Загрузка...",

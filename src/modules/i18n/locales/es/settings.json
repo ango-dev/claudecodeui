@@ -403,7 +403,7 @@
     "apiDocsLink": "Documentación de la API",
     "documentation": {
       "title": "Documentación de la API externa",
-      "description": "Aprende a usar la API externa para lanzar sesiones de Claude/Cursor desde tus aplicaciones.",
+      "description": "Aprende a usar la API externa para lanzar sesiones de Claude, Codex y Antigravity desde tus aplicaciones.",
       "viewLink": "Ver documentación de la API →"
     },
     "loading": "Cargando...",
@@ -903,9 +903,9 @@
     "menuLabel": "Añadir servidor MCP",
     "globalButtonLabel": "Añadir servidor MCP global",
     "providerButtonLabel": "Añadir servidor MCP de {{provider}}",
-    "globalAddDescription": "Añadir servidor MCP global escribe un servidor stdio o HTTP común en Claude, Cursor, Codex, OpenCode y Antigravity.",
+    "globalAddDescription": "Añadir servidor MCP global escribe un servidor stdio o HTTP común en Claude, Codex y Antigravity.",
     "providerAddDescription": "{{button}} solo cambia {{provider}}.",
-    "globalModalDescription": "Añade este servidor MCP a todos los proveedores: Claude, Cursor, Codex, OpenCode y Antigravity. Solo se admiten los transportes stdio y HTTP, porque la misma configuración debe funcionar en todos los proveedores.",
+    "globalModalDescription": "Añade este servidor MCP a todos los proveedores: Claude, Codex y Antigravity. Solo se admiten los transportes stdio y HTTP, porque la misma configuración debe funcionar en todos los proveedores.",
     "refreshingScopes": "Actualizando los ámbitos del proyecto...",
     "loadingServers": "Cargando servidores MCP...",
     "configCwd": "Directorio",

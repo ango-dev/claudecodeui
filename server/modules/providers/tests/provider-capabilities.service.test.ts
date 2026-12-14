@@ -54,3 +54,12 @@ test('side questions are supported by claude, codex and opencode, not by cursor 
     assert.equal(capabilities.supportsSideQuestions, supported, `${provider}: supportsSideQuestions`);
   }
 });
+
+test('the capability matrix lists only the enabled agents', () => {
+  // Cursor and OpenCode keep their rows for merging with CloudCLI, but are
+  // turned off: the composer and the capabilities endpoint never see them.
+  assert.deepEqual(
+    providerCapabilitiesService.listAllProviderCapabilities().map((capabilities) => capabilities.provider),
+    ['claude', 'codex', 'antigravity'],
+  );
+});

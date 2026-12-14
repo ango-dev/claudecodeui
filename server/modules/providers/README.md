@@ -43,12 +43,46 @@ Current provider ids in this repo are:
 
 - `claude`
 - `codex`
-- `cursor`
-- `opencode`
+- `cursor` (turned off, see below)
+- `opencode` (turned off, see below)
 - `antigravity`
 
 Those ids are mirrored in backend unions and frontend provider constants. If
 adding a new provider, update every place that hardcodes this list.
+
+## Enabled Providers (Cursor and OpenCode are turned off)
+
+This app runs three agents: Claude Code, Codex and Antigravity. They are listed
+once on each side, and everything that lists, resolves or runs a provider goes
+through that list:
+
+- backend: `ENABLED_PROVIDERS` in `server/shared/utils.ts`, with
+  `isEnabledProvider()`, `assertEnabledProvider()` and
+  `enabledProviderSqlCondition()`;
+- frontend: `LLM_PROVIDERS` in `src/shared/constants.ts`.
+
+Cursor and OpenCode stay in the code so CloudCLI updates keep merging: their
+folders under `list/`, their tests, logos, locale strings and the `LLMProvider`
+union are unchanged. They are inert:
+
+- `providerRegistry.listProviders()` leaves them out, and
+  `providerRegistry.resolveProvider()` throws `PROVIDER_DISABLED` (400) for
+  them, so every provider service (models, auth, MCP, skills, CLI updater,
+  sessions, runtime) refuses them with a clear message;
+- the `:provider` routes and `POST /sessions` refuse them the same way, and the
+  capability matrix lists only the enabled three;
+- the session synchronizer and the filesystem watcher never scan or watch their
+  folders; rows indexed for them earlier stay in the `sessions` table but are
+  left out of every list, count, pin, archive and search query (and never
+  pruned), and their files on disk are left alone;
+- the chat gateway refuses `chat.send`, `chat.edit-send`, `chat.steer` and side
+  questions in their sessions with a `PROVIDER_DISABLED` protocol error; token
+  usage refuses them too;
+- the Agent API, `/models`, the Shell tab (a plain shell instead of their CLI)
+  and the global "add MCP server to all agents" skip them;
+- a stored composer choice of either falls back to Claude Code.
+
+To turn one back on, add it to both lists and restore its UI entries.
 
 ## Current File Layout
 
@@ -66,7 +100,8 @@ server/modules/providers/list/<provider>/
   <provider>-session-synchronizer.provider.ts
 ```
 
-The existing provider folders are `claude`, `codex`, `cursor`, `opencode`, and `antigravity`.
+The existing provider folders are `claude`, `codex`, `cursor`, `opencode`, and `antigravity`
+(`cursor` and `opencode` are kept but turned off; see above).
 
 Each provider wrapper owns its SDK/CLI runtime alongside its auth, model, and
 session facets. Runtime adapters receive registry-backed model and session
@@ -97,8 +132,10 @@ import the service from `server/modules/providers/index.ts`.
 1. Add the provider id everywhere it is part of the contract.
 
 - Update `server/shared/types.ts` `LLMProvider`.
-- Update `src/types/app.ts` `LLMProvider` if the frontend should know about it.
-- Update `server/modules/providers/provider.routes.ts`.
+- Add it to `ENABLED_PROVIDERS` in `server/shared/utils.ts` and to
+  `LLM_PROVIDERS` in `src/shared/constants.ts`; nothing lists, resolves or runs
+  a provider missing from them.
+- Update `src/shared/types.ts` `LLMProvider` if the frontend should know about it.
 - Update `server/modules/agent/agent.routes.ts` if the provider is launchable from the agent runtime.
 - Update `server/index.ts` if the provider needs runtime boot or shutdown wiring.
 - Update the `PROVIDER_ORDER` list in `public/api-docs.html` if the provider should appear in the public API docs.
@@ -220,8 +257,9 @@ Current session sync roots are:
 
 8. Register the provider.
 
-- Add the new provider class to `server/modules/providers/provider.registry.ts`.
-- Update `server/modules/providers/provider.routes.ts` provider parsing.
+- Add the new provider class to `server/modules/providers/provider.registry.ts`
+  (the registry and the routes' provider parsing only accept ids in
+  `ENABLED_PROVIDERS`).
 - If the provider introduces a new service or lifecycle hook, export it from the module entrypoint that consumes providers.
 
 9. Wire runtime and UI surfaces outside the providers module when needed.

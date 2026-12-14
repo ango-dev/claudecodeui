@@ -1,17 +1,6 @@
-import { act, render } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
 
-const setVisibility = vi.fn(async (_show: boolean) => new Response('{}', { status: 200 }));
-vi.mock('@/shared/api', () => ({
-  api: {
-    providers: {
-      visibility: async () => new Response(JSON.stringify({ success: true, data: { showOtherAgents: false } })),
-      setVisibility: (show: boolean) => setVisibility(show),
-    },
-  },
-}));
-
-import { saveShowOtherAgents } from '@/shared/agentVisibility';
 import {
   LLM_PROVIDERS,
   MCP_PROVIDER_NAMES,
@@ -23,9 +12,9 @@ import { readSelectedProvider, writeSelectedProvider } from '@/shared/selectedPr
 import AntigravityLogo from '@/shared/ui/AntigravityLogo';
 import { LLMProviderLogo } from '@/shared/ui/LLMProviderLogo';
 
-// Antigravity (Google's `agy` CLI) is the fifth provider. These pin the shared
-// pieces every module reads: the provider list, its logo and the Claude-only
-// mode that has to keep hiding it.
+// Antigravity (Google's `agy` CLI) is one of the three agents the app runs,
+// with Claude Code and Codex. These pin the shared pieces every module reads:
+// the provider list, its logo and the stored provider choice.
 
 describe('Antigravity logo', () => {
   it('draws a theme-coloured tile and glyph, so it follows light and dark mode', () => {
@@ -59,8 +48,8 @@ describe('Antigravity logo', () => {
 });
 
 describe('Antigravity in the shared provider lists', () => {
-  it('is listed after the other providers', () => {
-    expect(LLM_PROVIDERS).toEqual(['claude', 'cursor', 'codex', 'opencode', 'antigravity']);
+  it('is listed after Claude Code and Codex, and Cursor and OpenCode are not listed', () => {
+    expect(LLM_PROVIDERS).toEqual(['claude', 'codex', 'antigravity']);
   });
 
   it('has its own MCP name, scopes and transports, and its own permission preference', () => {
@@ -72,24 +61,11 @@ describe('Antigravity in the shared provider lists', () => {
   });
 });
 
-describe('Antigravity in Claude-only mode', () => {
+describe('Antigravity as the selected provider', () => {
   afterEach(() => localStorage.clear());
 
-  it('is never the provider a new chat starts with while the other agents are hidden', () => {
-    writeSelectedProvider('antigravity');
-    expect(readSelectedProvider()).toBe('claude');
-  });
-
-  it('is kept as the selected provider once the other agents are shown', async () => {
-    await act(async () => {
-      await saveShowOtherAgents(true);
-    });
+  it('is kept as the provider a new chat starts with', () => {
     writeSelectedProvider('antigravity');
     expect(readSelectedProvider()).toBe('antigravity');
-
-    await act(async () => {
-      await saveShowOtherAgents(false);
-    });
-    expect(readSelectedProvider()).toBe('claude');
   });
 });

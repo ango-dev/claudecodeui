@@ -1,20 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
 import '@/modules/i18n';
 import type { AgentProvider, ProviderAuthStatus } from '@/shared/types';
 
-// Antigravity sits behind the same "Show other agents" switch as Cursor, Codex
-// and OpenCode: the fork's Claude-only mode must keep hiding it, and once shown
-// it offers the panels it really has (account, MCP and skills; no permissions page).
-
-const visibility = vi.hoisted(() => ({ showOtherAgents: false }));
-
-vi.mock('@/shared/agentVisibility', () => ({
-  useShowOtherAgents: () => visibility.showOtherAgents,
-  isAgentVisible: (provider: string) => provider === 'claude' || visibility.showOtherAgents,
-  saveShowOtherAgents: async () => {},
-}));
+// Claude Code, Codex and Antigravity are always listed; Cursor and OpenCode are
+// turned off, and there is no "Show other agents" switch any more. Antigravity
+// offers the panels it really has (account, MCP and skills; no permissions page).
 
 // The CLI version row asks the server; that request just never answers here.
 vi.mock('@/shared/api', async (importOriginal) => ({
@@ -60,29 +52,21 @@ const renderTab = (antigravityStatus: ProviderAuthStatus = signedOut, onProvider
 };
 
 describe('Antigravity in Settings -> Agents', () => {
-  beforeEach(() => {
-    visibility.showOtherAgents = false;
-  });
-
-  it('stays hidden in Claude-only mode', () => {
+  it('lists exactly Claude Code, Codex and Antigravity, with no switch to show more', () => {
     renderTab();
 
-    expect(screen.queryByText('Antigravity')).toBeNull();
-    expect(screen.queryByRole('img', { name: 'Antigravity' })).toBeNull();
-  });
-
-  it('is listed after the other agents once they are shown', () => {
-    visibility.showOtherAgents = true;
-    renderTab();
-
-    // The five agent pills come first; the account panel's own logo follows them.
-    const pillLogos = screen.getAllByRole('img').slice(0, 5).map((logo) => logo.getAttribute('aria-label'));
-    expect(pillLogos).toEqual(['Claude', 'Cursor', 'Codex', 'OpenCode', 'Antigravity']);
+    // The three agent pills come first; the account panel's own logo follows them.
+    const pillLogos = screen.getAllByRole('img').slice(0, 4).map((logo) => logo.getAttribute('aria-label'));
+    expect(pillLogos).toEqual(['Claude', 'Codex', 'Antigravity', 'Claude']);
     expect(screen.getByText('Antigravity')).toBeTruthy();
+    expect(screen.getByText('Codex')).toBeTruthy();
+    expect(screen.queryByText('Cursor')).toBeNull();
+    expect(screen.queryByText('OpenCode')).toBeNull();
+    expect(screen.queryByText(/Show other agents/i)).toBeNull();
+    expect(screen.queryByRole('switch')).toBeNull();
   });
 
   it('shows the signed-out account panel and runs its login when selected', () => {
-    visibility.showOtherAgents = true;
     const { onProviderLogin } = renderTab();
 
     fireEvent.click(screen.getByText('Antigravity'));
@@ -94,7 +78,6 @@ describe('Antigravity in Settings -> Agents', () => {
   });
 
   it('shows who is signed in', () => {
-    visibility.showOtherAgents = true;
     renderTab(signedIn);
 
     fireEvent.click(screen.getByText('Antigravity'));
@@ -104,7 +87,6 @@ describe('Antigravity in Settings -> Agents', () => {
   });
 
   it('offers account, MCP and skills, but no permissions panel', () => {
-    visibility.showOtherAgents = true;
     renderTab();
 
     fireEvent.click(screen.getByText('Antigravity'));

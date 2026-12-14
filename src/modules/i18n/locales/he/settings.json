@@ -403,7 +403,7 @@
     "apiDocsLink": "תיעוד API",
     "documentation": {
       "title": "תיעוד ה-API החיצוני",
-      "description": "איך להשתמש ב-API החיצוני כדי להפעיל סשנים של Claude/Cursor מאפליקציות אחרות.",
+      "description": "איך להשתמש ב-API החיצוני כדי להפעיל סשנים של Claude, Codex ו-Antigravity מאפליקציות אחרות.",
       "viewLink": "צפייה בתיעוד ה-API ←"
     },
     "loading": "טוען…",
@@ -882,9 +882,9 @@
     "menuLabel": "הוספת שרת MCP",
     "globalButtonLabel": "הוספת שרת MCP גלובלי",
     "providerButtonLabel": "הוספת שרת MCP ל-{{provider}}",
-    "globalAddDescription": "הוספת שרת MCP גלובלי כותבת שרת stdio או HTTP משותף אחד ל-Claude, Cursor, Codex, OpenCode ו-Antigravity.",
+    "globalAddDescription": "הוספת שרת MCP גלובלי כותבת שרת stdio או HTTP משותף אחד ל-Claude, Codex ו-Antigravity.",
     "providerAddDescription": "{{button}} משנה רק את {{provider}}.",
-    "globalModalDescription": "מוסיף את שרת ה-MCP הזה לכל הספקים: Claude, Cursor, Codex, OpenCode ו-Antigravity. נתמכות רק תעבורות stdio ו-HTTP, כי אותה תצורה צריכה לעבוד בכל הספקים.",
+    "globalModalDescription": "מוסיף את שרת ה-MCP הזה לכל הספקים: Claude, Codex ו-Antigravity. נתמכות רק תעבורות stdio ו-HTTP, כי אותה תצורה צריכה לעבוד בכל הספקים.",
     "refreshingScopes": "מרענן את היקפי הפרויקט…",
     "loadingServers": "טוען שרתי MCP…",
     "configCwd": "Cwd",

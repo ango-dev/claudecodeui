@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next';
 
 import type { LLMProvider, ProviderAuthStatusMap } from '@/shared/types';
 import AgentConnectionCard from '@/modules/onboarding/AgentConnectionCard';
-import { useShowOtherAgents } from '@/shared/agentVisibility';
+import { LLM_PROVIDERS } from '@/shared/constants';
 
 type AgentConnectionsStepProps = {
   providerStatuses: ProviderAuthStatusMap;
@@ -53,9 +53,8 @@ export default function AgentConnectionsStep({
   onOpenProviderLogin,
 }: AgentConnectionsStepProps) {
   const { t } = useTranslation('auth');
-  // Only Claude Code unless the other agents are turned on (agentVisibility).
-  const showOtherAgents = useShowOtherAgents();
-  const visibleCards = providerCards.filter((card) => showOtherAgents || card.provider === 'claude');
+  // The enabled agents only (LLM_PROVIDERS): Cursor and OpenCode are turned off.
+  const visibleCards = providerCards.filter((card) => LLM_PROVIDERS.includes(card.provider));
   return (
     <div className="space-y-4">
       <div className="text-center">

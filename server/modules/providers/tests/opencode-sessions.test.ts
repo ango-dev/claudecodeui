@@ -6,10 +6,18 @@ import test from 'node:test';
 
 import Database from 'better-sqlite3';
 
-import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import { closeConnection, getConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { OpenCodeSessionSynchronizer } from '@/modules/providers/list/opencode/opencode-session-synchronizer.provider.js';
 import { OpenCodeSessionsProvider } from '@/modules/providers/list/opencode/opencode-sessions.provider.js';
 import { appendImagesInputTag } from '@/shared/image-attachments.js';
+
+/**
+ * Every indexed session row. OpenCode is turned off, so the repository's list
+ * queries leave its rows out; the synchronizer under test still writes them.
+ */
+const countIndexedSessions = (): number => (
+  getConnection().prepare('SELECT COUNT(*) AS count FROM sessions').get() as { count: number }
+).count;
 
 const patchHomeDir = (nextHomeDir: string) => {
   const original = os.homedir;
@@ -325,7 +333,7 @@ test('OpenCode session synchronizer returns the app session id once provider map
       const synchronizer = new OpenCodeSessionSynchronizer();
       return synchronizer.synchronizeFile(path.join(tempRoot, '.local', 'share', 'opencode', 'opencode.db')).then((sessionId) => {
         assert.equal(sessionId, 'app-session-1');
-        assert.equal(sessionsDb.getAllSessions().length, 1);
+        assert.equal(countIndexedSessions(), 1);
         assert.equal(sessionsDb.getSessionById('app-session-1')?.provider_session_id, 'open-session-1');
         assert.equal(sessionsDb.getSessionById('open-child-session-1'), null);
       });
@@ -350,7 +358,7 @@ test('OpenCode session synchronizer adopts the pending app session before watche
       const synchronizer = new OpenCodeSessionSynchronizer();
       return synchronizer.synchronizeFile(path.join(tempRoot, '.local', 'share', 'opencode', 'opencode.db')).then((sessionId) => {
         assert.equal(sessionId, 'app-session-race');
-        assert.equal(sessionsDb.getAllSessions().length, 1);
+        assert.equal(countIndexedSessions(), 1);
         assert.equal(sessionsDb.getSessionById('app-session-race')?.provider_session_id, 'open-session-1');
       });
     });

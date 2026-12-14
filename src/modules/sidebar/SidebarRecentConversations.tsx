@@ -12,7 +12,6 @@ import SidebarBulkActions from '@/modules/sidebar/SidebarBulkActions';
 import { useSidebarBulkSelection } from '@/modules/sidebar/hooks/useSidebarBulkSelection';
 import { useTouchScreen } from '@/modules/sidebar/hooks/useTouchScreen';
 import { RECENT_SESSIONS_SELECTION_SCOPE } from '@/modules/sidebar/utils/sidebarSelectionScopes';
-import { useShowOtherAgents } from '@/shared/agentVisibility';
 import { dragSelectRowProps } from '@/modules/sidebar/hooks/useSidebarDragSelect';
 import { useSessionPins } from '@/modules/sidebar/hooks/useSessionPins';
 import SidebarGroupLabel from '@/modules/sidebar/SidebarGroupLabel';
@@ -86,8 +85,6 @@ export default function SidebarRecentConversations({
   onRetry,
   t,
 }: SidebarRecentConversationsProps) {
-  // Agent logos only tell agents apart when there is more than one (agentVisibility).
-  const showOtherAgents = useShowOtherAgents();
   // The row last right-clicked and where: its options menu opens at that point.
   const [contextMenu, setContextMenu] = useState<{ sessionId: string; point: { x: number; y: number } } | null>(null);
   const isTouchScreen = useTouchScreen();
@@ -313,12 +310,10 @@ export default function SidebarRecentConversations({
                   : 'text-foreground hover:bg-accent/60',
           )}
         >
-          {showOtherAgents && (
-            <LLMProviderLogo
-              provider={conversation.provider}
-              className={cn('h-3.5 w-3.5 flex-shrink-0', sessionRename !== null && 'invisible')}
-            />
-          )}
+          <LLMProviderLogo
+            provider={conversation.provider}
+            className={cn('h-3.5 w-3.5 flex-shrink-0', sessionRename !== null && 'invisible')}
+          />
 
           {/* Hidden, not removed, while the rename editor covers the row: the row keeps its height. */}
           <span className={cn('min-w-0 flex-1', sessionRename !== null && 'invisible')}>

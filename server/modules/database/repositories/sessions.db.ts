@@ -1,6 +1,6 @@
 import { getConnection } from '@/modules/database/connection.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
-import { normalizeProjectPath } from '@/shared/index.js';
+import { enabledProviderSqlCondition, normalizeProjectPath } from '@/shared/index.js';
 import type { ClearedContextSegment, SessionForkAncestor } from '@/shared/index.js';
 
 type SessionRow = {
@@ -45,6 +45,12 @@ function preservePinsOnReplacement(sourceId: string, targetId: string, replace: 
   const restore = db.prepare('INSERT OR IGNORE INTO session_pins (pin_id, user_id, session_id) VALUES (?, ?, ?)');
   for (const pin of pins) restore.run(pin.pin_id, pin.user_id, targetId);
 }
+
+/**
+ * Keeps rows of turned-off agents (Cursor, OpenCode) out of every session list
+ * and count below. Their rows stay in the table and their transcripts on disk.
+ */
+const ENABLED_PROVIDER_CONDITION = enabledProviderSqlCondition('provider');
 
 const SESSION_ROW_COLUMNS =
   'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, custom_name_auto, model, effort, permission_mode, forked_from_session_id, isArchived, created_at, updated_at';
@@ -743,7 +749,8 @@ export const sessionsDb = {
       .prepare(
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
-         WHERE isArchived = 0`
+         WHERE isArchived = 0
+           AND ${ENABLED_PROVIDER_CONDITION}`
       )
       .all() as SessionRow[];
 
@@ -763,6 +770,7 @@ export const sessionsDb = {
     const visibilityClause = `
       sessions.isArchived = 0
       AND (projects.isArchived IS NULL OR projects.isArchived = 0)
+      AND ${enabledProviderSqlCondition('sessions.provider')}
     `;
     const rows = db
       .prepare(
@@ -801,6 +809,7 @@ export const sessionsDb = {
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
          WHERE isArchived = 1
+           AND ${ENABLED_PROVIDER_CONDITION}
          ORDER BY datetime(COALESCE(updated_at, created_at)) DESC, session_id DESC`
       )
       .all() as SessionRow[];
@@ -816,7 +825,8 @@ export const sessionsDb = {
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
          WHERE project_path = ?
-           AND isArchived = 0`
+           AND isArchived = 0
+           AND ${ENABLED_PROVIDER_CONDITION}`
       )
       .all(normalizedProjectPath) as SessionRow[];
 
@@ -826,6 +836,7 @@ export const sessionsDb = {
   /**
    * Permanent project deletion must see every session row for the path,
    * including archived ones, so their transcript files can be cleaned up.
+   * A turned-off agent's rows are left out, so its files are never touched.
    */
   getSessionsByProjectPathIncludingArchived(projectPath: string): SessionRow[] {
     const db = getConnection();
@@ -834,7 +845,8 @@ export const sessionsDb = {
       .prepare(
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
-         WHERE project_path = ?`
+         WHERE project_path = ?
+           AND ${ENABLED_PROVIDER_CONDITION}`
       )
       .all(normalizedProjectPath) as SessionRow[];
 
@@ -850,6 +862,7 @@ export const sessionsDb = {
          FROM sessions
          WHERE project_path = ?
            AND isArchived = 0
+           AND ${ENABLED_PROVIDER_CONDITION}
          ORDER BY datetime(COALESCE(updated_at, created_at)) DESC, session_id DESC
          LIMIT ? OFFSET ?`
       )
@@ -866,7 +879,8 @@ export const sessionsDb = {
         `SELECT COUNT(*) AS count
          FROM sessions
          WHERE project_path = ?
-           AND isArchived = 0`
+           AND isArchived = 0
+           AND ${ENABLED_PROVIDER_CONDITION}`
       )
       .get(normalizedProjectPath) as { count: number } | undefined;
 
@@ -924,6 +938,7 @@ export const sessionsDb = {
    * Only rows with a `jsonl_path` are returned, which deliberately excludes
    * app-created sessions still waiting for their first provider write and
    * OpenCode rows (whose transcripts all live inside one shared sqlite file).
+   * Rows of turned-off agents are left out too, so they are never pruned.
    * Used by the session synchronizer to find rows whose transcript has been
    * deleted underneath the index.
    */
@@ -933,7 +948,8 @@ export const sessionsDb = {
       .prepare(
         `SELECT session_id, jsonl_path
          FROM sessions
-         WHERE jsonl_path IS NOT NULL AND jsonl_path <> ''`
+         WHERE jsonl_path IS NOT NULL AND jsonl_path <> ''
+           AND ${ENABLED_PROVIDER_CONDITION}`
       )
       .all() as Array<{ session_id: string; jsonl_path: string }>;
   },

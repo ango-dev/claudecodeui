@@ -411,7 +411,7 @@
     "apiDocsLink": "APIドキュメント",
     "documentation": {
       "title": "外部APIドキュメント",
-      "description": "外部APIを使用してアプリケーションからClaude/Cursorセッションを起動する方法を学びます。",
+      "description": "外部APIを使用してアプリケーションからClaude、Codex、Antigravity のセッションを起動する方法を学びます。",
       "viewLink": "APIドキュメントを見る →"
     },
     "loading": "読み込み中...",
@@ -912,9 +912,9 @@
     "menuLabel": "MCP サーバーを追加",
     "globalButtonLabel": "グローバル MCP サーバーを追加",
     "providerButtonLabel": "{{provider}} の MCP サーバーを追加",
-    "globalAddDescription": "グローバル MCP サーバーを追加すると、共通の stdio または HTTP サーバーが Claude、Cursor、Codex、OpenCode に書き込まれます。",
+    "globalAddDescription": "グローバル MCP サーバーを追加すると、共通の stdio または HTTP サーバーが Claude、Codex、Antigravity に書き込まれます。",
     "providerAddDescription": "{{button}} は {{provider}} だけを変更します。",
-    "globalModalDescription": "この MCP サーバーを、Claude、Cursor、Codex、OpenCode のすべてのプロバイダーに追加します。同じ設定がすべてのプロバイダーで動作する必要があるため、stdio と HTTP のトランスポートのみに対応しています。",
+    "globalModalDescription": "この MCP サーバーを、Claude、Codex、Antigravity のすべてのプロバイダーに追加します。同じ設定がすべてのプロバイダーで動作する必要があるため、stdio と HTTP のトランスポートのみに対応しています。",
     "refreshingScopes": "プロジェクトのスコープを更新しています...",
     "loadingServers": "MCP サーバーを読み込んでいます...",
     "configCwd": "Cwd",

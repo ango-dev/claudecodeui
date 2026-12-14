@@ -222,34 +222,47 @@ test('Agent route reuses a matching checkout without cloning or deleting it', as
   assert.deepEqual(removedPaths, []);
 });
 
-test('Agent route starts opencode on the catalog default when the request names no model', async () => {
-  const opencodeCalls: { model?: string }[] = [];
+test('Agent route refuses Cursor and OpenCode as turned off, before any runtime or catalog', async () => {
+  const runnerCalls: string[] = [];
+  const catalogReads: string[] = [];
+  const record = (provider: string) => (async () => {
+    runnerCalls.push(provider);
+  }) as unknown as AgentDependencies['queryClaude'];
 
   await withAgentServer(createDependencies({
     fileSystem: {
       access: async () => undefined,
     } as unknown as AgentDependencies['fileSystem'],
     models: {
-      getProviderModels: async (provider: string) => ({ OPTIONS: [], DEFAULT: `${provider}-catalog-default` }),
+      getProviderModels: async (provider: string) => {
+        catalogReads.push(provider);
+        return { OPTIONS: [], DEFAULT: `${provider}-catalog-default` };
+      },
     } as unknown as AgentDependencies['models'],
-    queryOpenCode: (async (_prompt: string, options: { model?: string }) => {
-      opencodeCalls.push(options);
-    }) as unknown as AgentDependencies['queryOpenCode'],
+    queryCursor: record('cursor'),
+    queryOpenCode: record('opencode'),
   }), async (baseUrl) => {
-    const response = await fetch(`${baseUrl}/api/agent`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        projectPath: '/home/test/project',
-        message: 'Run',
-        provider: 'opencode',
-        stream: false,
-      }),
-    });
-    assert.equal(response.status, 200);
+    for (const provider of ['cursor', 'opencode']) {
+      const response = await fetch(`${baseUrl}/api/agent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          projectPath: '/home/test/project',
+          message: 'Run',
+          provider,
+          stream: false,
+        }),
+      });
+      assert.equal(response.status, 400, provider);
+      assert.equal(
+        ((await response.json()) as { error: string }).error,
+        'provider must be "claude", "codex", or "antigravity"',
+      );
+    }
   });
 
-  assert.deepEqual(opencodeCalls.map((call) => call.model), ['opencode-catalog-default']);
+  assert.deepEqual(runnerCalls, []);
+  assert.deepEqual(catalogReads, []);
 });
 
 test('Agent route starts codex on the catalog default when the request names no model', async () => {
@@ -289,7 +302,7 @@ test('Agent route starts codex on the catalog default when the request names no 
  * model each provider runtime was started with, plus the catalogs read.
  */
 async function runWithoutModel(
-  provider: 'claude' | 'cursor',
+  provider: 'claude' | 'codex',
   catalogs: Record<string, { OPTIONS: { value: string; isCustom?: boolean }[]; DEFAULT: string; CUSTOM_MODELS_ONLY?: boolean }>,
   requestedModel?: string,
 ): Promise<{ models: (string | undefined)[]; catalogReads: string[] }> {
@@ -310,7 +323,7 @@ async function runWithoutModel(
       },
     } as unknown as AgentDependencies['models'],
     queryClaude: recordModel,
-    queryCursor: recordModel,
+    queryCodex: recordModel,
   }), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
       method: 'POST',
@@ -372,62 +385,53 @@ test('Agent route keeps a Claude run unattended for any value other than false',
   }
 });
 
-test('Agent route starts Claude and Cursor on the first custom model while only custom models are listed', async () => {
+test('Agent route starts Claude and Codex on the first custom model while only custom models are listed', async () => {
   // What the Providers service returns with "Use only my models" on.
   const customOnly = (value: string) => ({
     OPTIONS: [{ value, isCustom: true }, { value: `${value}-mini`, isCustom: true }],
     DEFAULT: value,
     CUSTOM_MODELS_ONLY: true,
   });
-  const catalogs = { claude: customOnly('gateway/claude'), cursor: customOnly('gateway/cursor') };
+  const catalogs = { claude: customOnly('gateway/claude'), codex: customOnly('gateway/codex') };
 
   assert.deepEqual(await runWithoutModel('claude', catalogs), {
     models: ['gateway/claude'],
     catalogReads: ['claude'],
   });
-  assert.deepEqual(await runWithoutModel('cursor', catalogs), {
-    models: ['gateway/cursor'],
-    catalogReads: ['cursor'],
+  assert.deepEqual(await runWithoutModel('codex', catalogs), {
+    models: ['gateway/codex'],
+    catalogReads: ['codex'],
   });
   // A model named in the request still wins.
   assert.deepEqual((await runWithoutModel('claude', catalogs, 'opus')).models, ['opus']);
-  assert.deepEqual((await runWithoutModel('cursor', catalogs, 'gpt-5')).models, ['gpt-5']);
+  assert.deepEqual((await runWithoutModel('codex', catalogs, 'gpt-5')).models, ['gpt-5']);
 });
 
-test('Agent route starts Claude on its built-in default and leaves Cursor to its CLI while built-in models are listed', async () => {
+test('Agent route starts Claude and Codex on their built-in defaults while built-in models are listed', async () => {
   const catalogs = {
     claude: {
       OPTIONS: [{ value: 'default', isCustom: false }, { value: 'gateway/claude', isCustom: true }],
       DEFAULT: 'default',
       CUSTOM_MODELS_ONLY: false,
     },
-    cursor: {
-      OPTIONS: [{ value: 'auto', isCustom: false }, { value: 'gateway/cursor', isCustom: true }],
-      DEFAULT: 'auto',
+    codex: {
+      OPTIONS: [{ value: 'gpt-6.3-astra', isCustom: false }, { value: 'gateway/codex', isCustom: true }],
+      DEFAULT: 'gpt-6.3-astra',
       CUSTOM_MODELS_ONLY: false,
     },
   };
 
   // Claude's built-in DEFAULT is what its runtime falls back to anyway.
   assert.deepEqual((await runWithoutModel('claude', catalogs)).models, ['default']);
-  // Cursor leaves the choice to its CLI, as before.
-  assert.deepEqual((await runWithoutModel('cursor', catalogs)).models, [undefined]);
-
-  // The flag on with no custom models lists the built-ins, so Cursor still
-  // leaves the choice to its CLI.
-  const flagWithoutCustomModels = {
-    ...catalogs,
-    cursor: { OPTIONS: [{ value: 'auto', isCustom: false }], DEFAULT: 'auto', CUSTOM_MODELS_ONLY: true },
-  };
-  assert.deepEqual((await runWithoutModel('cursor', flagWithoutCustomModels)).models, [undefined]);
+  assert.deepEqual((await runWithoutModel('codex', catalogs)).models, ['gpt-6.3-astra']);
 });
 
-test('Agent route reads no model catalog for a continued session of an unregistered provider', async () => {
-  // A legacy row (e.g. 'gemini', removed in #964) has no catalog: the
-  // Providers service throws "Unsupported provider" for it. Continuing such a
-  // session runs no provider runtime, as before, instead of failing on the
-  // catalog read.
+test('Agent route refuses to continue a session of a turned-off or unregistered provider, reading no catalog', async () => {
+  // A legacy row (e.g. 'gemini', removed in #964) has no catalog, and Cursor
+  // and OpenCode are turned off: continuing such a session is refused up
+  // front, before a catalog read or a runtime.
   const catalogReads: string[] = [];
+  let sessionProvider = 'gemini';
 
   await withAgentServer(createDependencies({
     fileSystem: {
@@ -442,7 +446,7 @@ test('Agent route reads no model catalog for a continued session of an unregiste
     sessions: {
       getSessionById: () => ({
         session_id: 'legacy-session',
-        provider: 'gemini',
+        provider: sessionProvider,
         provider_session_id: null,
         project_path: '/home/test/project',
       }),
@@ -450,17 +454,21 @@ test('Agent route reads no model catalog for a continued session of an unregiste
       createAppSession: () => { throw new Error('a continued session must not create a row'); },
     },
   }), async (baseUrl) => {
-    const response = await fetch(`${baseUrl}/api/agent`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        projectPath: '/home/test/project',
-        message: 'Run',
-        sessionId: 'legacy-session',
-        stream: false,
-      }),
-    });
-    assert.equal(response.status, 200);
+    for (const provider of ['gemini', 'cursor', 'opencode']) {
+      sessionProvider = provider;
+      const response = await fetch(`${baseUrl}/api/agent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          projectPath: '/home/test/project',
+          message: 'Run',
+          sessionId: 'legacy-session',
+          stream: false,
+        }),
+      });
+      assert.equal(response.status, 400, provider);
+      assert.match(((await response.json()) as { error: string }).error, /which this app no longer runs/);
+    }
   });
 
   assert.deepEqual(catalogReads, []);
@@ -495,7 +503,7 @@ test('Agent route maps permissionMode per provider and rejects modes a provider 
     for (const permissionMode of ['acceptEdits', 'default', 'plan', 'auto']) {
       assert.equal((await post({ provider: 'codex', permissionMode })).status, 200, `codex/${permissionMode}`);
     }
-    for (const [provider, permissionMode] of [['codex', 'yolo'], ['cursor', 'default'], ['claude', 'yolo'], ['claude', 42]]) {
+    for (const [provider, permissionMode] of [['codex', 'yolo'], ['antigravity', 'auto'], ['claude', 'yolo'], ['claude', 42]]) {
       const response = await post({ provider, permissionMode });
       assert.equal(response.status, 400, `${provider}/${String(permissionMode)}`);
       assert.match(((await response.json()) as { error: string }).error, /permissionMode must be one of/);
@@ -507,7 +515,8 @@ test('Agent route maps permissionMode per provider and rejects modes a provider 
 test('Agent capabilities list the permission modes per provider behind the same API key check', async () => {
   await withAgentServer(createDependencies(), async (baseUrl) => {
     const body = await (await fetch(`${baseUrl}/api/agent/capabilities`)).json() as { permissionModes: Record<string, string[]> };
-    assert.deepEqual(body.permissionModes.cursor, ['bypassPermissions']);
+    // The enabled agents only: Cursor and OpenCode are turned off.
+    assert.deepEqual(Object.keys(body.permissionModes), ['claude', 'codex', 'antigravity']);
     assert.deepEqual(body.permissionModes.codex, ['bypassPermissions', 'default', 'acceptEdits', 'plan', 'auto']);
     assert.ok(body.permissionModes.claude.includes('acceptEdits'));
   });

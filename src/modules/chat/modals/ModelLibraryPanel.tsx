@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 import { Badge, Button, Input, LLMProviderLogo } from '@/shared/ui';
-import { useShowOtherAgents } from '@/shared/agentVisibility';
+import { LLM_PROVIDERS } from '@/shared/constants';
 import type {
   CustomProviderModelInput,
   LLMProvider,
@@ -53,9 +53,8 @@ export default function ModelLibraryPanel({
   onDone,
 }: ModelLibraryPanelProps) {
   const { t } = useTranslation();
-  // Agents other than Claude Code are hidden unless turned on (agentVisibility).
-  const showOtherAgents = useShowOtherAgents();
-  const providers = PROVIDERS.filter((provider) => showOtherAgents || provider.id === 'claude');
+  // The enabled agents only (LLM_PROVIDERS): Cursor and OpenCode are turned off.
+  const providers = PROVIDERS.filter((provider) => LLM_PROVIDERS.includes(provider.id));
   const [selectedProvider, setSelectedProvider] = useState(initialProvider);
   const [editing, setEditing] = useState<ProviderModelOption | null>(null);
   const [model, setModel] = useState('');

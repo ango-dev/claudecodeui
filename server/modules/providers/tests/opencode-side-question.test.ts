@@ -7,12 +7,20 @@ import { fileURLToPath } from 'node:url';
 
 import Database from 'better-sqlite3';
 
-import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import { closeConnection, getConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { opencodeRuntime } from '@/modules/providers/list/opencode/opencode-runtime.provider.js';
 import { OpenCodeSessionSynchronizer } from '@/modules/providers/list/opencode/opencode-session-synchronizer.provider.js';
 import { opencodeSideQuestionForks } from '@/modules/providers/list/opencode/opencode-side-question-forks.js';
 import type { ProviderRuntimeContext, SideQuestionOutcome, SideQuestionRequest, SideQuestionSink } from '@/shared/types.js';
 import { SIDE_CONVERSATION_DEVELOPER_INSTRUCTIONS } from '@/shared/utils.js';
+
+/**
+ * Every indexed session row. OpenCode is turned off, so the repository's list
+ * queries leave its rows out; the synchronizer under test still writes them.
+ */
+const countIndexedSessions = (): number => (
+  getConnection().prepare('SELECT COUNT(*) AS count FROM sessions').get() as { count: number }
+).count;
 
 /**
  * An opencode side question runs on a fork of the parent session, in a private
@@ -658,7 +666,7 @@ test('synchronize skips side-question forks and still binds the parent to its pe
 
       assertForksUnindexed();
       assert.equal(sessionsDb.getSessionById('app-pending')?.provider_session_id, PARENT_SESSION);
-      assert.equal(sessionsDb.getAllSessions().length, 1);
+      assert.equal(countIndexedSessions(), 1);
     });
   } finally {
     registry.delete(REGISTERED_FORK);
@@ -676,7 +684,7 @@ test('synchronizeFile skips an agent-marked fork that is the newest row and inde
     assert.equal(sessionId, 'app-pending', 'the parent\'s update is still reported');
     assert.equal(sessionsDb.getSessionById('app-pending')?.provider_session_id, PARENT_SESSION);
     assert.equal(sessionsDb.getSessionByProviderSessionId(AGENT_FORK), null);
-    assert.equal(sessionsDb.getAllSessions().length, 1);
+    assert.equal(countIndexedSessions(), 1);
   });
 });
 
@@ -693,7 +701,7 @@ test('synchronizeFile skips a registered fork that is the newest row and indexes
       assert.equal(sessionId, 'app-pending', 'the parent\'s update is still reported');
       assert.equal(sessionsDb.getSessionById('app-pending')?.provider_session_id, PARENT_SESSION);
       assert.equal(sessionsDb.getSessionByProviderSessionId(REGISTERED_FORK), null);
-      assert.equal(sessionsDb.getAllSessions().length, 1);
+      assert.equal(countIndexedSessions(), 1);
     });
   } finally {
     registry.delete(REGISTERED_FORK);
@@ -722,6 +730,6 @@ test('synchronize skips a fork whose agent is a per-question sidequestion-<uuid>
     assert.equal(sessionsDb.getSessionById(SUFFIX_FORK), null, `${SUFFIX_FORK} is not indexed as a session`);
     assert.ok(sessionsDb.getSessionByProviderSessionId(USER_AGENT_SESSION), 'a sidequestioner agent\'s session stays indexed');
     assert.ok(sessionsDb.getSessionByProviderSessionId(USER_DASHED_AGENT_SESSION), 'a sidequestion-review agent\'s session stays indexed');
-    assert.equal(sessionsDb.getAllSessions().length, 3);
+    assert.equal(countIndexedSessions(), 3);
   });
 });

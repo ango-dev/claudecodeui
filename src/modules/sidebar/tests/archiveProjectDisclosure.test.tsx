@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { ComponentProps } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TFunction } from 'i18next';
-import { beforeEach, test, vi } from 'vitest';
+import { test, vi } from 'vitest';
 
 import SidebarContent from '@/modules/sidebar/SidebarContent';
 import { ARCHIVED_SESSIONS_SELECTION_SCOPE } from '@/modules/sidebar/utils/sidebarSelectionScopes';
@@ -11,14 +11,6 @@ import type { ArchivedSessionListItem } from '@/shared/types';
 
 vi.mock('@/modules/sidebar/SidebarHeader', () => ({ default: () => null }));
 vi.mock('@/modules/sidebar/SidebarFooter', () => ({ default: () => null }));
-
-// This fork hides the other agents' logos unless they are turned on; the
-// disclosure test names rows by their logo, so it runs with them shown.
-const otherAgents = vi.hoisted(() => ({ shown: true }));
-vi.mock('@/shared/agentVisibility', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  useShowOtherAgents: () => otherAgents.shown,
-}));
 
 type SidebarProps = ComponentProps<typeof SidebarContent>;
 
@@ -29,10 +21,6 @@ const t = ((key: string, options?: string | { project: string }) => {
 }) as unknown as TFunction;
 
 const noop = () => {};
-
-beforeEach(() => {
-  otherAgents.shown = true;
-});
 
 /** Archive-tab props with no-op handlers; each test overrides what it checks. */
 const archiveProps = (overrides: Partial<SidebarProps> = {}): SidebarProps => ({
@@ -148,8 +136,7 @@ test('archive disclosures hide only their own sessions and keep workspace restor
   assert.ok(screen.getByRole('button', { name: /^Claude Workspace session/ }));
 });
 
-test('in Claude-only mode a Shift-click range skips the sessions of a folded archive project', () => {
-  otherAgents.shown = false;
+test('a Shift-click range skips the sessions of a folded archive project', () => {
   const archived = (sessionId: string, project: string): ArchivedSessionListItem => ({
     sessionId,
     provider: 'claude',
@@ -178,8 +165,9 @@ test('in Claude-only mode a Shift-click range skips the sessions of a folded arc
   render(<SidebarContent {...props} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Collapse beta', expanded: true }));
-  fireEvent.click(screen.getByRole('checkbox', { name: /^Session first/ }), { ctrlKey: true });
-  fireEvent.click(screen.getByRole('checkbox', { name: /^Session last/ }), { shiftKey: true });
+  // Every row leads with its agent's logo, which names it.
+  fireEvent.click(screen.getByRole('checkbox', { name: /^Claude Session first/ }), { ctrlKey: true });
+  fireEvent.click(screen.getByRole('checkbox', { name: /^Claude Session last/ }), { shiftKey: true });
 
   assert.deepEqual(
     onSetSessionSelection.mock.calls.map(([selection]) => [...selection.sessionIds]),

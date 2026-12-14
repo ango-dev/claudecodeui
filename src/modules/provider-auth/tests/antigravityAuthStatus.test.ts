@@ -27,8 +27,9 @@ describe('useProviderAuthStatus with Antigravity', () => {
       await result.current.refreshProviderAuthStatuses();
     });
 
+    // Cursor and OpenCode are turned off, so their sign-in is never asked for.
     expect(authStatus.mock.calls.map(([provider]) => provider)).toEqual(
-      ['claude', 'cursor', 'codex', 'opencode', 'antigravity'],
+      ['claude', 'codex', 'antigravity'],
     );
     expect(result.current.providerAuthStatus.antigravity).toMatchObject({
       authenticated: true,

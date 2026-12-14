@@ -30,7 +30,7 @@ import type {
   SideQuestionEvent,
   SideQuestionRuntime,
 } from '@/shared/types.js';
-import { parseIncomingJsonObject, SIDE_QUESTION_ID_PATTERN } from '@/shared/utils.js';
+import { AppError, assertEnabledProvider, parseIncomingJsonObject, SIDE_QUESTION_ID_PATTERN } from '@/shared/utils.js';
 
 /**
  * Trust boundary for client-supplied image attachments: chat.send options come
@@ -219,7 +219,16 @@ function resolveSendTarget(
     return null;
   }
 
-  const provider = session.provider as LLMProvider;
+  // Cursor and OpenCode are turned off: their earlier sessions are hidden, and
+  // one opened by its id is refused here, by name (see ENABLED_PROVIDERS).
+  let provider: LLMProvider;
+  try {
+    provider = assertEnabledProvider(session.provider);
+  } catch (error) {
+    const refusal = error instanceof AppError ? error : new AppError(String(error));
+    sendProtocolError(ws, refusal.code, refusal.message, sessionId);
+    return null;
+  }
   if (!dependencies.runtime.hasRuntime(provider)) {
     sendProtocolError(ws, 'UNSUPPORTED_PROVIDER', `Provider "${provider}" is not available.`, sessionId);
     return null;

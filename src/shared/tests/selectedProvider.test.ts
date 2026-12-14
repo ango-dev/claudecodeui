@@ -1,18 +1,9 @@
 import assert from 'node:assert/strict';
 
-import { beforeEach, test, vi } from 'vitest';
+import { beforeEach, test } from 'vitest';
 
 import { readSelectedProvider, writeSelectedProvider } from '@/shared/selectedProvider';
 import { subscribeToUserPreferences, writeUserPreference, resetUserPreferences } from '@/shared/userSettings';
-
-// These tests cover choosing among all the agents, so the others are shown
-// (this fork hides them by default; see agentVisibility).
-vi.mock('@/shared/agentVisibility', () => ({
-  isAgentVisible: () => true,
-  useShowOtherAgents: () => true,
-  getShowOtherAgents: () => true,
-  loadAgentVisibility: async () => undefined,
-}));
 
 /**
  * The provider selection was read in six places by four different hand-rolled
@@ -37,6 +28,22 @@ test('a stored provider is read back', () => {
   assert.equal(readSelectedProvider(), 'codex');
 });
 
+test('each enabled agent is read back', () => {
+  for (const provider of ['claude', 'codex', 'antigravity'] as const) {
+    writeSelectedProvider(provider);
+    assert.equal(readSelectedProvider(), provider);
+  }
+});
+
+test('a turned-off agent stored by an earlier version falls back to claude', () => {
+  // Cursor and OpenCode are turned off; a choice of either saved before must
+  // not start a new chat on them.
+  for (const provider of ['cursor', 'opencode']) {
+    writeUserPreference('selectedProvider', provider);
+    assert.equal(readSelectedProvider(), 'claude');
+  }
+});
+
 test('a value that is not a known provider falls back instead of being trusted', () => {
   // Only one of the previous readers validated; the rest returned this verbatim.
   writeUserPreference('selectedProvider', 'not-a-provider');
@@ -53,7 +60,7 @@ test('a write publishes a same-tab change, which the storage event does not', ()
     changes += 1;
   });
 
-  writeSelectedProvider('cursor');
+  writeSelectedProvider('antigravity');
 
   unsubscribe();
   assert.equal(changes, 1);

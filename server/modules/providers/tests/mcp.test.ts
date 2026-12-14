@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test, { mock } from 'node:test';
+import test from 'node:test';
 
 import TOML from '@iarna/toml';
 
-import { agentVisibilityService } from '@/modules/providers/services/agent-visibility.service.js';
+import { CursorMcpProvider } from '@/modules/providers/list/cursor/cursor-mcp.provider.js';
+import { OpenCodeMcpProvider } from '@/modules/providers/list/opencode/opencode-mcp.provider.js';
 import { providerMcpService } from '@/modules/providers/services/mcp.service.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -175,6 +176,8 @@ test('providerMcpService handles codex MCP TOML config and capability validation
  * reads, and validation for unsupported scope/transport combinations.
  */
 test('providerMcpService handles opencode MCP config and capability validation', { concurrency: false }, async () => {
+  // OpenCode is turned off, so the service refuses it; its adapter is tested directly.
+  const opencodeMcp = new OpenCodeMcpProvider();
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-mcp-opencode-'));
   const workspacePath = path.join(tempRoot, 'workspace');
   await fs.mkdir(workspacePath, { recursive: true });
@@ -190,7 +193,7 @@ test('providerMcpService handles opencode MCP config and capability validation',
 
   const restoreHomeDir = patchHomeDir(tempRoot);
   try {
-    await providerMcpService.upsertProviderMcpServer('opencode', {
+    await opencodeMcp.upsertServer({
       name: 'opencode-user-stdio',
       scope: 'user',
       transport: 'stdio',
@@ -199,7 +202,7 @@ test('providerMcpService handles opencode MCP config and capability validation',
       env: { API_KEY: 'x' },
     });
 
-    await providerMcpService.upsertProviderMcpServer('opencode', {
+    await opencodeMcp.upsertServer({
       name: 'opencode-project-http',
       scope: 'project',
       transport: 'http',
@@ -221,12 +224,12 @@ test('providerMcpService handles opencode MCP config and capability validation',
     assert.equal(projectHttp.type, 'remote');
     assert.equal(projectHttp.url, 'https://opencode.example.com/mcp');
 
-    const grouped = await providerMcpService.listProviderMcpServers('opencode', { workspacePath });
+    const grouped = await opencodeMcp.listServers({ workspacePath });
     assert.ok(grouped.user.some((server) => server.name === 'opencode-user-stdio' && server.transport === 'stdio'));
     assert.ok(grouped.project.some((server) => server.name === 'opencode-project-http' && server.transport === 'http'));
 
     await assert.rejects(
-      providerMcpService.upsertProviderMcpServer('opencode', {
+      opencodeMcp.upsertServer({
         name: 'opencode-local',
         scope: 'local',
         transport: 'stdio',
@@ -239,7 +242,7 @@ test('providerMcpService handles opencode MCP config and capability validation',
     );
 
     await assert.rejects(
-      providerMcpService.upsertProviderMcpServer('opencode', {
+      opencodeMcp.upsertServer({
         name: 'opencode-sse',
         scope: 'project',
         transport: 'sse',
@@ -261,13 +264,15 @@ test('providerMcpService handles opencode MCP config and capability validation',
  * This test covers Cursor MCP JSON format and user/project scope persistence.
  */
 test('providerMcpService handles cursor MCP JSON config formats', { concurrency: false }, async () => {
+  // Cursor is turned off, so the service refuses it; its adapter is tested directly.
+  const cursorMcp = new CursorMcpProvider();
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-mcp-gc-'));
   const workspacePath = path.join(tempRoot, 'workspace');
   await fs.mkdir(workspacePath, { recursive: true });
 
   const restoreHomeDir = patchHomeDir(tempRoot);
   try {
-    await providerMcpService.upsertProviderMcpServer('cursor', {
+    await cursorMcp.upsertServer({
       name: 'cursor-stdio',
       scope: 'project',
       transport: 'stdio',
@@ -277,7 +282,7 @@ test('providerMcpService handles cursor MCP JSON config formats', { concurrency:
       workspacePath,
     });
 
-    await providerMcpService.upsertProviderMcpServer('cursor', {
+    await cursorMcp.upsertServer({
       name: 'cursor-http',
       scope: 'user',
       transport: 'http',
@@ -297,16 +302,15 @@ test('providerMcpService handles cursor MCP JSON config formats', { concurrency:
 
 /**
  * This test covers the global MCP adder requirement: only http/stdio are allowed and
- * one payload is written to all providers.
+ * one payload is written to every enabled agent (Claude, Codex, Antigravity), and
+ * nothing to the turned-off Cursor and OpenCode.
  */
-test('providerMcpService global adder writes to all providers and rejects unsupported transports', { concurrency: false }, async () => {
+test('providerMcpService global adder writes to the enabled agents and rejects unsupported transports', { concurrency: false }, async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-mcp-global-'));
   const workspacePath = path.join(tempRoot, 'workspace');
   await fs.mkdir(workspacePath, { recursive: true });
 
   const restoreHomeDir = patchHomeDir(tempRoot);
-  // With the other agents shown; hidden is covered by the next test.
-  const visibility = mock.method(agentVisibilityService, 'isVisible', () => true);
   try {
     const globalResult = await providerMcpService.addMcpServerToAllProviders({
       name: 'global-http',
@@ -316,7 +320,7 @@ test('providerMcpService global adder writes to all providers and rejects unsupp
       workspacePath,
     });
 
-    assert.equal(globalResult.length, 5);
+    assert.deepEqual(globalResult.map((entry) => entry.provider), ['claude', 'codex', 'antigravity']);
     assert.ok(globalResult.every((entry) => entry.created === true));
 
     const claudeProject = await readJson(path.join(workspacePath, '.mcp.json'));
@@ -325,11 +329,9 @@ test('providerMcpService global adder writes to all providers and rejects unsupp
     const codexProject = TOML.parse(await fs.readFile(path.join(workspacePath, '.codex', 'config.toml'), 'utf8')) as Record<string, unknown>;
     assert.ok((codexProject.mcp_servers as Record<string, unknown>)['global-http']);
 
-    const opencodeProject = await readJson(path.join(workspacePath, 'opencode.json'));
-    assert.ok((opencodeProject.mcp as Record<string, unknown>)['global-http']);
-
-    const cursorProject = await readJson(path.join(workspacePath, '.cursor', 'mcp.json'));
-    assert.ok((cursorProject.mcpServers as Record<string, unknown>)['global-http']);
+    // Nothing written for the turned-off agents.
+    await assert.rejects(fs.access(path.join(workspacePath, 'opencode.json')));
+    await assert.rejects(fs.access(path.join(workspacePath, '.cursor', 'mcp.json')));
 
     const antigravityProject = await readJson(path.join(workspacePath, '.agents', 'mcp_config.json'));
     assert.deepEqual((antigravityProject.mcpServers as Record<string, unknown>)['global-http'], {
@@ -351,39 +353,7 @@ test('providerMcpService global adder writes to all providers and rejects unsupp
         error.statusCode === 400,
     );
   } finally {
-    visibility.mock.restore();
     restoreHomeDir();
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
-
-test('providerMcpService global adder writes only to Claude Code while the other agents are hidden', { concurrency: false }, async () => {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-mcp-global-hidden-'));
-  const workspacePath = path.join(tempRoot, 'workspace');
-  await fs.mkdir(workspacePath, { recursive: true });
-
-  const restoreHomeDir = patchHomeDir(tempRoot);
-  const visibility = mock.method(agentVisibilityService, 'isVisible', (provider: string) => provider === 'claude');
-  try {
-    const result = await providerMcpService.addMcpServerToAllProviders({
-      name: 'claude-only',
-      scope: 'project',
-      transport: 'http',
-      url: 'https://claude-only.example.com/mcp',
-      workspacePath,
-    });
-
-    assert.deepEqual(result.map((entry) => entry.provider), ['claude']);
-    const claudeProject = await readJson(path.join(workspacePath, '.mcp.json'));
-    assert.ok((claudeProject.mcpServers as Record<string, unknown>)['claude-only']);
-    // Nothing written for the hidden agents.
-    await assert.rejects(fs.access(path.join(workspacePath, '.codex', 'config.toml')));
-    await assert.rejects(fs.access(path.join(workspacePath, 'opencode.json')));
-    await assert.rejects(fs.access(path.join(workspacePath, '.cursor', 'mcp.json')));
-  } finally {
-    visibility.mock.restore();
-    restoreHomeDir();
-    await fs.rm(tempRoot, { recursive: true, force: true });
-  }
-});
-

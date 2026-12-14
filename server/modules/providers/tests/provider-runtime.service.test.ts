@@ -5,6 +5,7 @@ import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { createProviderRuntimeService } from '@/modules/providers/services/provider-runtime.service.js';
 import type { IProvider, IProviderRuntime } from '@/shared/interfaces.js';
 import type { LLMProvider } from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
 
 function createRuntime(overrides: Partial<IProviderRuntime> = {}): IProviderRuntime {
   return {
@@ -68,18 +69,46 @@ function createService(providers: IProvider[]) {
   });
 }
 
-test('providerRegistry owns one runtime for every registered provider', () => {
+test('providerRegistry owns one runtime for every enabled provider', () => {
   const providers = providerRegistry.listProviders();
 
+  // Cursor and OpenCode are turned off (ENABLED_PROVIDERS): never listed.
   assert.deepEqual(providers.map((provider) => provider.id), [
     'claude',
     'codex',
-    'cursor',
-    'opencode',
     'antigravity',
   ]);
   assert.equal(providers.every((provider) => typeof provider.runtime.run === 'function'), true);
   assert.equal(providers.every((provider) => typeof provider.runtime.abort === 'function'), true);
+});
+
+test('providerRegistry refuses a turned-off provider by name and an unknown one as unsupported', () => {
+  for (const provider of ['cursor', 'opencode']) {
+    assert.throws(
+      () => providerRegistry.resolveProvider(provider),
+      (error: unknown) => error instanceof AppError
+        && error.code === 'PROVIDER_DISABLED'
+        && error.statusCode === 400
+        && /turned off/.test(error.message),
+    );
+  }
+  assert.throws(
+    () => providerRegistry.resolveProvider('gemini'),
+    (error: unknown) => error instanceof AppError && error.code === 'UNSUPPORTED_PROVIDER',
+  );
+  assert.equal(providerRegistry.resolveProvider('antigravity').id, 'antigravity');
+});
+
+test('a run for a turned-off provider is refused before any runtime starts', async () => {
+  // The real registry, as the chat gateway and the Agent API reach it.
+  const service = createProviderRuntimeService();
+  const writer = { send() {}, end() {} } as unknown as Parameters<typeof service.run>[3];
+  await assert.rejects(
+    async () => service.run('cursor', 'hello', {}, writer),
+    (error: unknown) => error instanceof AppError && error.code === 'PROVIDER_DISABLED',
+  );
+  assert.equal(service.hasRuntime('opencode'), false);
+  assert.equal(service.hasRuntime('claude'), true);
 });
 
 test('dispatches runs and aborts through the runtime owned by providerRegistry', async () => {

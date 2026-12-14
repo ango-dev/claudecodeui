@@ -18,7 +18,6 @@ import MessageModelLabel from '@/modules/chat/transcript/MessageModelLabel';
 import MessageSpeakControl from '@/modules/chat/transcript/MessageSpeakControl';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import { MemoryCitations } from '@/modules/chat/transcript/MemoryCitations';
-import { useShowOtherAgents } from '@/shared/agentVisibility';
 import { useDismissSideQuestion } from '@/modules/chat/hooks/useSideQuestions';
 
 type MessageComponentProps = {
@@ -73,9 +72,6 @@ function SideQuestionDismissButton({ label, onDismiss }: { label: string; onDism
  */
 const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, showRawParameters, showThinking, selectedProject, provider, onEditMessage, onForkFromMessage, onOpenQuoteSource }: MessageComponentProps) => {
   const { t } = useTranslation('chat');
-  // The agent's logo and name head a reply only when there is more than one
-  // agent to tell apart (agentVisibility); with Claude Code alone they repeat.
-  const showOtherAgents = useShowOtherAgents();
   // A side question never groups with its neighbours: it is drawn as its own
   // tinted aside regardless of what came before or after it.
   const isGrouped = Boolean(prevMessage) && !message.sideQuestion && !prevMessage?.sideQuestion && prevMessage?.type === message.type &&
@@ -366,7 +362,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
       ) : (
         /* Claude/Error/Tool messages on the left */
         <div className="w-full">
-          {!isGrouped && (message.type === 'error' || message.type === 'tool' || showOtherAgents) && (
+          {!isGrouped && (
             <div className="mb-2 flex items-center space-x-3">
               {message.type === 'error' ? (
                 <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-red-600 text-sm text-white">

@@ -25,6 +25,7 @@ import type {
   ApiSuccessShape,
   AppErrorOptions,
   CliVersionProbe,
+  LLMProvider,
   NormalizedMessage,
   ProviderCurrentActiveModel,
   ProviderModelsDefinition,
@@ -217,6 +218,83 @@ export function errorMessage(error: unknown): string {
     return error.message;
   }
   return String(error ?? 'The side question failed for an unknown reason.');
+}
+
+// ---------------------------
+//----------------- ENABLED PROVIDER UTILITIES ------------
+/**
+ * The coding agents this app runs, in the order provider lists show them:
+ * Claude Code, Codex and Antigravity.
+ *
+ * `LLMProvider` still names Cursor and OpenCode, and their adapters under
+ * `modules/providers/list/` still compile and keep their own tests, so
+ * CloudCLI updates keep merging there. Nothing in the running app reaches
+ * them: the provider registry, the provider routes, the session indexer and
+ * watcher, the session lists, chat sends, the Agent API, `/models` and the
+ * Shell tab all go through this list. Rows indexed for them earlier stay in
+ * the database, unlisted, and their files on disk are left alone.
+ *
+ * Used by the providers, database, websocket, agent and commands modules.
+ * The frontend's copy is `LLM_PROVIDERS` in `src/shared/constants.ts`; turning
+ * an agent back on means adding it to both.
+ */
+export const ENABLED_PROVIDERS: readonly LLMProvider[] = ['claude', 'codex', 'antigravity'];
+
+/** Names used in the refusal for an agent that is turned off. */
+const DISABLED_PROVIDER_NAMES: Partial<Record<LLMProvider, string>> = {
+  cursor: 'Cursor',
+  opencode: 'OpenCode',
+};
+
+/**
+ * Whether `value` names one of the ENABLED_PROVIDERS. False for Cursor and
+ * OpenCode, for any other string and for non-strings.
+ *
+ * Used wherever a provider id from a request, a session row or a watcher has
+ * to be checked before anything acts on it (see ENABLED_PROVIDERS).
+ */
+export function isEnabledProvider(value: unknown): value is LLMProvider {
+  return typeof value === 'string' && (ENABLED_PROVIDERS as readonly string[]).includes(value);
+}
+
+/**
+ * SQL condition matching rows whose `column` names an enabled provider, e.g.
+ * `sessions.provider IN ('claude', 'codex', 'antigravity')`.
+ *
+ * Used by the database module's session and session-pin repositories to keep
+ * a turned-off agent's rows out of every list and count while leaving them in
+ * the table. `column` must be a fixed column name, never user input; the
+ * provider ids are constants, so inlining them is safe.
+ */
+export function enabledProviderSqlCondition(column: string): string {
+  return `${column} IN (${ENABLED_PROVIDERS.map((provider) => `'${provider}'`).join(', ')})`;
+}
+
+/**
+ * Returns `provider` when it is enabled, and otherwise throws the AppError a
+ * route or socket sends back as is: `PROVIDER_DISABLED` (400) for an agent
+ * this app has turned off (Cursor, OpenCode), `UNSUPPORTED_PROVIDER` (400)
+ * for an id it never knew.
+ *
+ * Used by the provider registry (so every service that resolves a provider
+ * refuses a turned-off one), the provider routes' `:provider` parsing, the
+ * token-usage service and the chat gateway's `chat.send`.
+ */
+export function assertEnabledProvider(provider: string): LLMProvider {
+  if (isEnabledProvider(provider)) {
+    return provider;
+  }
+  const disabledName = DISABLED_PROVIDER_NAMES[provider as LLMProvider];
+  if (disabledName) {
+    throw new AppError(
+      `${disabledName} is turned off in this app. Use Claude Code, Codex or Antigravity instead.`,
+      { code: 'PROVIDER_DISABLED', statusCode: 400 },
+    );
+  }
+  throw new AppError(`Unsupported provider "${provider}".`, {
+    code: 'UNSUPPORTED_PROVIDER',
+    statusCode: 400,
+  });
 }
 
 // ---------------------------

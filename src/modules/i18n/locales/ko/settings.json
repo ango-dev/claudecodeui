@@ -411,7 +411,7 @@
     "apiDocsLink": "API 문서",
     "documentation": {
       "title": "외부 API 문서",
-      "description": "외부 API를 사용하여 애플리케이션에서 Claude/Cursor 세션을 트리거하는 방법을 알아보세요.",
+      "description": "외부 API를 사용하여 애플리케이션에서 Claude, Codex, Antigravity 세션을 트리거하는 방법을 알아보세요.",
       "viewLink": "API 문서 보기 →"
     },
     "loading": "로딩 중...",
@@ -909,9 +909,9 @@
     "menuLabel": "MCP 서버 추가",
     "globalButtonLabel": "공통 MCP 서버 추가",
     "providerButtonLabel": "{{provider}} MCP 서버 추가",
-    "globalAddDescription": "공통 MCP 서버를 추가하면 같은 stdio 또는 HTTP 서버가 Claude, Cursor, Codex, OpenCode에 등록됩니다.",
+    "globalAddDescription": "공통 MCP 서버를 추가하면 같은 stdio 또는 HTTP 서버가 Claude, Codex, Antigravity에 등록됩니다.",
     "providerAddDescription": "{{button}}은 {{provider}}에만 적용됩니다.",
-    "globalModalDescription": "이 MCP 서버를 Claude, Cursor, Codex, OpenCode에 추가합니다. 같은 설정을 모든 제공자에서 사용하므로 전송 방식은 stdio와 HTTP만 지원합니다.",
+    "globalModalDescription": "이 MCP 서버를 Claude, Codex, Antigravity에 추가합니다. 같은 설정을 모든 제공자에서 사용하므로 전송 방식은 stdio와 HTTP만 지원합니다.",
     "refreshingScopes": "프로젝트 범위 새로고침 중…",
     "loadingServers": "MCP 서버 불러오는 중…",
     "configCwd": "작업 디렉터리",

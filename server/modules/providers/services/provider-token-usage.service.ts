@@ -8,7 +8,7 @@ import Database from 'better-sqlite3';
 import { sessionsDb } from '@/modules/database/index.js';
 import { antigravityUsageStore } from '@/modules/providers/list/antigravity/antigravity-usage.store.js';
 import type { AnyRecord } from '@/shared/types.js';
-import { AppError, getOpenCodeDatabasePath } from '@/shared/utils.js';
+import { AppError, assertEnabledProvider, getOpenCodeDatabasePath } from '@/shared/utils.js';
 
 type SessionRow = NonNullable<ReturnType<typeof sessionsDb.getSessionById>>;
 
@@ -531,6 +531,8 @@ export function createProviderTokenUsageService(
           statusCode: 404,
         });
       }
+      // A Cursor or OpenCode session is hidden; asked for by its id, it is refused.
+      assertEnabledProvider(session.provider);
 
       // The fallback covers rows whose provider id was never recorded, and for
       // a session discovered from disk the app id *is* its provider id. That

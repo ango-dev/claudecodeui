@@ -4,7 +4,7 @@ import path from 'path';
 import express from 'express';
 
 import type { ProviderRunFunction } from '@/shared/types.js';
-import { AppError, getGitErrorDetails } from '@/shared/utils.js';
+import { AppError, getGitErrorDetails, isEnabledProvider } from '@/shared/utils.js';
 
 // cross-spawn: drop-in spawn with Windows .cmd/PATHEXT resolution.
 import { parseGitLogWithStats, parseGitStatusOutput } from './git-parsing.service.js';
@@ -1052,9 +1052,12 @@ router.post('/generate-commit-message', async (req, res) => {
     return res.status(400).json({ error: 'Project id and files are required' });
   }
 
-  // Validate provider
-  if (!['claude', 'cursor'].includes(provider)) {
-    return res.status(400).json({ error: 'provider must be "claude" or "cursor"' });
+  // Validate provider: the git panel sends the agent the user last chose, and
+  // Claude writes the message for each of them, the only agent this route
+  // runs. Cursor is turned off (see ENABLED_PROVIDERS); its branch below stays
+  // for merging with CloudCLI, unreachable.
+  if (!isEnabledProvider(provider)) {
+    return res.status(400).json({ error: 'provider must be "claude", "codex" or "antigravity"' });
   }
 
   try {
@@ -1101,7 +1104,7 @@ router.post('/generate-commit-message', async (req, res) => {
     }
 
     // Generate commit message using AI
-    const message = await generateCommitMessageWithAI(files, diffContext, provider, projectPath);
+    const message = await generateCommitMessageWithAI(files, diffContext, 'claude', projectPath);
 
     res.json({ message });
   } catch (error) {

@@ -478,21 +478,19 @@ test('a 4th concurrent side question in one session is refused while 3 run; anot
   });
 });
 
-test('codex and opencode sessions\' side questions reach the runtime with their own provider', { timeout: 5000 }, async () => {
+test('a codex session\'s side question reaches the runtime with its own provider; an opencode one is refused', { timeout: 5000 }, async () => {
   await withGateway(async ({ asker, asks }) => {
     sendSideQuestion(asker, { sessionId: CODEX_SESSION_ID, sideQuestionId: 'sq-codex', question: 'codex, are you there?' });
     sendSideQuestion(asker, { sessionId: OPENCODE_SESSION_ID, sideQuestionId: 'sq-opencode', question: 'opencode, are you there?' });
     await settle();
 
-    // Gated on the capability, not on the provider being Claude.
+    // Gated on the capability, not on the provider being Claude. OpenCode is
+    // turned off, so its session never reaches a runtime.
     assert.deepEqual(
-      asks.map((ask) => [ask.provider, ask.request.appSessionId, ask.request.question]).sort(),
-      [
-        ['codex', CODEX_SESSION_ID, 'codex, are you there?'],
-        ['opencode', OPENCODE_SESSION_ID, 'opencode, are you there?'],
-      ],
+      asks.map((ask) => [ask.provider, ask.request.appSessionId, ask.request.question]),
+      [['codex', CODEX_SESSION_ID, 'codex, are you there?']],
     );
     assert.equal(sideQuestionsService.getById('sq-codex')?.sessionId, CODEX_SESSION_ID);
-    assert.equal(sideQuestionsService.getById('sq-opencode')?.sessionId, OPENCODE_SESSION_ID);
+    assert.equal(sideQuestionsService.getById('sq-opencode') ?? null, null);
   });
 });

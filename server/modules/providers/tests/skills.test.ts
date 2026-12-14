@@ -4,7 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { CursorSkillsProvider } from '@/modules/providers/list/cursor/cursor-skills.provider.js';
+import { OpenCodeSkillsProvider } from '@/modules/providers/list/opencode/opencode-skills.provider.js';
 import { providerSkillsService } from '@/modules/providers/services/skills.service.js';
+
+// Cursor and OpenCode are turned off, so providerSkillsService refuses them;
+// their skill adapters are kept and tested directly.
+const cursorSkillsAdapter = new CursorSkillsProvider();
+const openCodeSkills = new OpenCodeSkillsProvider();
 
 const patchHomeDir = (nextHomeDir: string) => {
   const original = os.homedir;
@@ -450,7 +457,7 @@ test('providerSkillsService lists opencode project and user compatibility skills
       'OpenCode Agents user skill',
     );
 
-    const skills = await providerSkillsService.listProviderSkills('opencode', { workspacePath });
+    const skills = await openCodeSkills.listSkills({ workspacePath });
     const byName = new Map(skills.map((skill) => [skill.name, skill]));
 
     assert.equal(byName.get('opencode-cwd')?.scope, 'project');
@@ -502,7 +509,7 @@ test('providerSkillsService lists cursor skills from its configured directories'
       'Cursor user skill',
     );
 
-    const cursorSkills = await providerSkillsService.listProviderSkills('cursor', { workspacePath });
+    const cursorSkills = await cursorSkillsAdapter.listSkills({ workspacePath });
     const cursorByName = new Map(cursorSkills.map((skill) => [skill.name, skill]));
     assert.equal(cursorByName.get('agents-project')?.scope, 'project');
     assert.equal(cursorByName.get('cursor-project')?.scope, 'project');
@@ -621,7 +628,7 @@ test('providerSkillsService adds global skills for claude, codex, and cursor', {
     );
     await assert.rejects(fs.stat(pendingBatchSkillPath), { code: 'ENOENT' });
 
-    const createdCursorSkills = await providerSkillsService.addProviderSkills('cursor', {
+    const createdCursorSkills = await cursorSkillsAdapter.addSkills({
       entries: [
         {
           directoryName: 'cursor-global-dir',
@@ -643,7 +650,7 @@ test('providerSkillsService adds global skills for claude, codex, and cursor', {
     const listedCodexSkills = await providerSkillsService.listProviderSkills('codex');
     assert.equal(listedCodexSkills.some((skill) => skill.name === 'replacement'), true);
 
-    const listedCursorSkills = await providerSkillsService.listProviderSkills('cursor');
+    const listedCursorSkills = await cursorSkillsAdapter.listSkills();
     assert.equal(listedCursorSkills.some((skill) => skill.name === 'cursor-global'), true);
 
     const removedCodexSkill = await providerSkillsService.removeProviderSkill('codex', {
@@ -688,7 +695,7 @@ test('providerSkillsService adds global skills for claude, codex, and cursor', {
  */
 test('providerSkillsService rejects managed skill creation for opencode', { concurrency: false }, async () => {
   await assert.rejects(
-    providerSkillsService.addProviderSkills('opencode', {
+    openCodeSkills.addSkills({
       entries: [
         {
           directoryName: 'opencode-global-dir',
@@ -700,7 +707,7 @@ test('providerSkillsService rejects managed skill creation for opencode', { conc
   );
 
   await assert.rejects(
-    providerSkillsService.removeProviderSkill('opencode', {
+    openCodeSkills.removeSkill({
       directoryName: 'opencode-global-dir',
     }),
     /does not support managed global skills/i,

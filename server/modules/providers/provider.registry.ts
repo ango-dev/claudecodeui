@@ -5,7 +5,7 @@ import { CursorProvider } from '@/modules/providers/list/cursor/cursor.provider.
 import { OpenCodeProvider } from '@/modules/providers/list/opencode/opencode.provider.js';
 import type { IProvider } from '@/shared/interfaces.js';
 import type { LLMProvider } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import { assertEnabledProvider, isEnabledProvider } from '@/shared/utils.js';
 
 const providers: Record<LLMProvider, IProvider> = {
   claude: new ClaudeProvider(),
@@ -17,22 +17,18 @@ const providers: Record<LLMProvider, IProvider> = {
 
 /**
  * Central registry for resolving concrete provider implementations by id.
+ *
+ * Cursor and OpenCode stay constructed above so their adapters keep merging
+ * with CloudCLI, but are turned off (see ENABLED_PROVIDERS): they are never
+ * listed, and resolving one throws `PROVIDER_DISABLED`, which every service
+ * that acts on a provider passes on to its caller.
  */
 export const providerRegistry = {
   listProviders(): IProvider[] {
-    return Object.values(providers);
+    return Object.values(providers).filter((provider) => isEnabledProvider(provider.id));
   },
 
   resolveProvider(provider: string): IProvider {
-    const key = provider as LLMProvider;
-    const resolvedProvider = providers[key];
-    if (!resolvedProvider) {
-      throw new AppError(`Unsupported provider "${provider}".`, {
-        code: 'UNSUPPORTED_PROVIDER',
-        statusCode: 400,
-      });
-    }
-
-    return resolvedProvider;
+    return providers[assertEnabledProvider(provider)];
   },
 };

@@ -1,4 +1,5 @@
 import type { LLMProvider } from '@/shared/types.js';
+import { ENABLED_PROVIDERS } from '@/shared/utils.js';
 
 /**
  * Static, backend-owned description of what one provider integration supports.
@@ -209,7 +210,8 @@ export const providerCapabilitiesService = {
     return PROVIDER_CAPABILITIES[provider];
   },
 
+  /** The enabled agents only: Cursor's and OpenCode's rows stay above for merging, unlisted. */
   listAllProviderCapabilities(): ProviderCapabilities[] {
-    return Object.values(PROVIDER_CAPABILITIES);
+    return ENABLED_PROVIDERS.map((provider) => PROVIDER_CAPABILITIES[provider]);
   },
 };

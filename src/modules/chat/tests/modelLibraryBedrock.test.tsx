@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { test, vi } from 'vitest';
+import { test } from 'vitest';
 
 import '@/modules/i18n';
 import ModelLibraryPanel from '@/modules/chat/modals/ModelLibraryPanel';
@@ -12,15 +12,6 @@ import type { LLMProvider, ProviderModelActions, ProviderModelsDefinition } from
  * models and the catalog names the Region and the time of that listing. The
  * model library shows both and offers to list again.
  */
-
-// One test switches between agents' tabs, so the others are shown (this
-// fork hides them by default; see agentVisibility).
-vi.mock('@/shared/agentVisibility', () => ({
-  isAgentVisible: () => true,
-  useShowOtherAgents: () => true,
-  getShowOtherAgents: () => true,
-  loadAgentVisibility: async () => undefined,
-}));
 
 const BEDROCK_CATALOG: ProviderModelsDefinition = {
   OPTIONS: [{ value: 'openai.gpt-6-astra', label: 'GPT-6 Astra', isCustom: false }],

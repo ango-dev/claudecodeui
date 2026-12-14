@@ -6,15 +6,6 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 import { resetUserPreferences, writeUserPreference } from '@/shared/userSettings';
 import type { ProviderModelsDefinition } from '@/shared/types';
 
-// These tests choose Codex, so the agents other than Claude Code are shown
-// (this fork hides them by default; see agentVisibility).
-vi.mock('@/shared/agentVisibility', () => ({
-  isAgentVisible: () => true,
-  useShowOtherAgents: () => true,
-  getShowOtherAgents: () => true,
-  loadAgentVisibility: async () => undefined,
-}));
-
 /**
  * The Codex CLI that CloudCLI bundles has no metadata for gpt-5.4, so the
  * server catalog no longer lists GPT-5.4, and any model the CLI does not know
