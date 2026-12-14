@@ -51,6 +51,15 @@ export interface IProviderRuntime {
    */
   listBackgroundWork?(): Array<{ sessionId: string; tasks: BackgroundTaskSummary[] }>;
   /**
+   * Sessions whose process the runtime holds open past its turn for
+   * background work, and since when (epoch ms). Wider than
+   * `listBackgroundWork`: it includes holds on work that reports no task
+   * (a scheduled wake-up, a cron job, a Monitor without task events), which
+   * a send that needs a new process would end just the same. Only a runtime
+   * that holds processes past a turn implements it.
+   */
+  listHeldProcesses?(): Array<{ sessionId: string; heldSince: number }>;
+  /**
    * Stops one outstanding background task. Resolves false when the session has
    * no live process or that process is not tracking the task — it already
    * settled, or the id was never one of its own. Rejects when the stop does

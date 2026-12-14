@@ -284,6 +284,37 @@ test('running sessions list a session whose background work outlived its turn', 
   });
 });
 
+// A process held on the static rule (ScheduleWakeup, CronCreate, a Monitor
+// that reports no task) has no tracked task, but is still background work:
+// the client only asks before a send that would end it when the session is
+// listed as background.
+test('running sessions list a process held for background work with no tracked task', { concurrency: false }, async () => {
+  await withIsolatedDatabase(async () => {
+    sessionsDb.createAppSession('waking-session', 'claude', '/tmp/running-project');
+    await withClaudeCliRegistry([], async () => await withProviders(
+      {
+        claude: {
+          run: async () => undefined,
+          abort: () => false,
+          listBackgroundWork: () => [],
+          listHeldProcesses: () => [{ sessionId: 'waking-session', heldSince: 3_000 }],
+        },
+      },
+      async () => {
+        assert.deepEqual(await sessionsService.listRunningSessions(), [{
+          sessionId: 'waking-session',
+          provider: 'claude',
+          startedAt: 3_000,
+          lastSeq: 0,
+          background: true,
+          canInterrupt: false,
+          tasks: [],
+        }]);
+      },
+    ));
+  });
+});
+
 test('running sessions carry their tasks on a chat run that is still going', { concurrency: false }, async () => {
   await withIsolatedDatabase(async () => {
     sessionsDb.createAppSession('busy-session', 'claude', '/tmp/running-project');

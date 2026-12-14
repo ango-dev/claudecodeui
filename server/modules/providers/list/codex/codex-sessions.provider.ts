@@ -1323,6 +1323,10 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
   const subagentsByCallId = new Map<string, CodexSubagentRecord>();
   const subagentsByPath = new Map<string, CodexSubagentRecord>();
   const turns = createCodexTurnTracker();
+  /** Each turn's plan card (`<turnId>-plan`), which every `update_plan` of the turn updates. */
+  const turnPlanRows = new Map<string, AnyRecord>();
+  /** `update_plan` call ids whose output belongs to their turn's plan card. */
+  const planCallToRow = new Map<string, string>();
   /** Turns whose prompt already carries the anchor, so only the first does. */
   const anchoredTurnIds = new Set<string>();
 
@@ -1649,13 +1653,33 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
       }
 
       if (name === 'update_plan') {
-        messages.push({
-          type: 'tool_use',
-          timestamp,
-          toolName: 'TodoWrite',
-          toolInput: JSON.stringify(readCodexPlanInput(rawInput)),
-          toolCallId: callId,
-        });
+        const planInput = JSON.stringify(readCodexPlanInput(rawInput));
+        // Live, the app-server reports the plan per turn (`turn/plan/updated`
+        // names no call), and the chat shows one card per turn, updated in
+        // place, under `<turnId>-plan`. Read back the same way: the turn's
+        // first update holds the card, later ones update it, and their
+        // results go to it, so the end-of-turn re-read retires the live card.
+        const turnId = turns.getCurrentTurnId();
+        const planRowId = turnId ? `${turnId}-plan` : callId;
+        const turnPlanRow = turnId ? turnPlanRows.get(planRowId) : undefined;
+        if (turnPlanRow) {
+          turnPlanRow.toolInput = planInput;
+        } else {
+          const planRow = {
+            type: 'tool_use',
+            timestamp,
+            toolName: 'TodoWrite',
+            toolInput: planInput,
+            toolCallId: planRowId,
+          };
+          messages.push(planRow);
+          if (turnId) {
+            turnPlanRows.set(planRowId, planRow);
+          }
+        }
+        if (planRowId !== callId) {
+          planCallToRow.set(callId, planRowId);
+        }
         continue;
       }
 
@@ -1730,6 +1754,23 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
         }
 
         for (const plan of plans) {
+          // Inside a turn, the plan joins the turn's one plan card, as the
+          // live `turn/plan/updated` shows it (see `update_plan` below).
+          const turnId = turns.getCurrentTurnId();
+          if (turnId) {
+            const planRowId = `${turnId}-plan`;
+            const planInput = JSON.stringify({ todos: plan.todos });
+            const turnPlanRow = turnPlanRows.get(planRowId);
+            if (turnPlanRow) {
+              turnPlanRow.toolInput = planInput;
+            } else {
+              const planRow = { type: 'tool_use', timestamp, toolName: 'TodoWrite', toolInput: planInput, toolCallId: planRowId };
+              messages.push(planRow);
+              turnPlanRows.set(planRowId, planRow);
+              pushToolResult(planRowId, timestamp, '', false);
+            }
+            continue;
+          }
           // The script's own result covers whatever else it did, so the plan
           // row is closed here — without one it would read as still running.
           const planCallId = nextRowId();
@@ -1840,6 +1881,13 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
       }
 
       if (ignoredToolCallIds.has(callId)) {
+        continue;
+      }
+
+      // The turn's plan card takes the first of its updates' results.
+      const planRowId = planCallToRow.get(callId);
+      if (planRowId) {
+        pushToolResult(planRowId, timestamp, rawOutput, false);
         continue;
       }
 
@@ -2263,8 +2311,10 @@ export class CodexSessionsProvider implements IProviderSessions {
               : change?.kind === 'delete'
                 ? { oldText: diff, newText: '' }
                 : unifiedDiffToTexts(diff);
+            // `#index`, as the history reader numbers the same call's files,
+            // so the transcript re-read at the turn's end retires these rows.
             return createNormalizedMessage({
-              id: `${itemId}_${index}`,
+              id: `${itemId}#${index}`,
               sessionId,
               timestamp: ts,
               provider: PROVIDER,
@@ -2276,7 +2326,7 @@ export class CodexSessionsProvider implements IProviderSessions {
                 new_string: texts.newText,
                 ...(change?.kind === 'delete' ? { deleted: true } : {}),
               },
-              toolId: `${itemId}_${index}`,
+              toolId: `${itemId}#${index}`,
               status: raw.status,
             });
           });

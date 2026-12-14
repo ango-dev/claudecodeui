@@ -97,6 +97,8 @@ type ContinueTurn = (turn: {
 type TurnHandoff = {
   continueTurn: ContinueTurn;
   canContinueWith: CanContinueWith;
+  /** When the process was last held open for background work (epoch ms); null while it is not held. */
+  heldSince: () => number | null;
 };
 
 type ActiveSession = {
@@ -107,6 +109,7 @@ type ActiveSession = {
   releaseInput: (() => void) | null;
   continueTurn: ContinueTurn | null;
   canContinueWith: CanContinueWith | null;
+  heldSince: (() => number | null) | null;
   // Set the moment `releaseInput` actually runs (idle ceiling, or the turn
   // ending with no background work left). A native side question writes
   // into that same stdin, and the SDK drops a write after it has been
@@ -367,11 +370,55 @@ function resolveToolApproval(requestId: string, decision: ToolApprovalDecision) 
   }
 }
 
-// Match stored permission entries against a tool + input combo.
-// This only supports exact tool names and the Bash(command:*) shorthand
-// used by the UI; it intentionally does not implement full glob semantics,
-// introduced to stay consistent with the UI's "Allow rule" format.
-function matchesToolPermission(entry: string, toolName: string, input: unknown) {
+/**
+ * Shell syntax that runs, chains, substitutes or redirects to something other
+ * than the command a `Bash(<prefix>:*)` rule names: `;`, `&`/`&&`, `|`/`||`,
+ * backticks, `$(`/`<(`/`>(`, redirections and line breaks. An allow rule never
+ * covers a command containing any of it; the user is asked instead.
+ */
+const SHELL_CONTROL_SYNTAX = /[;&|`<>\n\r]|\$\(/;
+
+/** Splits a command at the shell syntax that starts another command, so a deny rule sees each one. */
+const SHELL_COMMAND_BOUNDARY = /[;&|`\n\r(){}!]/;
+
+/** Collapses runs of spaces/tabs the way the Claude CLI's matcher does, so `git\tstatus` reads `git status`. */
+function normalizeShellWhitespace(command: string): string {
+  return command.replace(/[ \t]+/g, ' ').trim();
+}
+
+/** True when `command` is `prefix` itself or `prefix` followed by arguments (the CLI's word-boundary rule). */
+function commandHasPrefix(command: string, prefix: string): boolean {
+  const normalizedCommand = normalizeShellWhitespace(command);
+  const normalizedPrefix = normalizeShellWhitespace(prefix);
+  if (!normalizedPrefix) {
+    return false;
+  }
+  return normalizedCommand === normalizedPrefix || normalizedCommand.startsWith(`${normalizedPrefix} `);
+}
+
+function readBashCommand(input: unknown): string {
+  if (typeof input === 'string') {
+    return input.trim();
+  }
+  if (input && typeof input === 'object' && typeof (input as AnyRecord).command === 'string') {
+    return (input as AnyRecord).command.trim();
+  }
+  return '';
+}
+
+/**
+ * Match stored permission entries against a tool + input combo.
+ * Supports exact tool names and the `Bash(<prefix>:*)` shorthand the UI
+ * writes, with the Claude CLI's semantics: the prefix must end at a word
+ * boundary (`Bash(git status:*)` covers `git status -s`, not `git status-x`).
+ *
+ * `purpose` decides how a compound command is read, erring toward asking:
+ * - 'allow': a command with shell control syntax (chaining, substitution,
+ *   redirection, newlines) never matches, so it falls through to a prompt.
+ * - 'deny': the command matches when any command in the chain does, so
+ *   `git status; rm -rf x` is still caught by `Bash(rm:*)`.
+ */
+function matchesToolPermission(entry: string, toolName: string, input: unknown, purpose: 'allow' | 'deny') {
   if (!entry || !toolName) {
     return false;
   }
@@ -382,20 +429,22 @@ function matchesToolPermission(entry: string, toolName: string, input: unknown) 
 
   const bashMatch = entry.match(/^Bash\((.+):\*\)$/);
   if (toolName === 'Bash' && bashMatch) {
-    const allowedPrefix = bashMatch[1];
-    let command = '';
-
-    if (typeof input === 'string') {
-      command = input.trim();
-    } else if (input && typeof input === 'object' && typeof (input as AnyRecord).command === 'string') {
-      command = (input as AnyRecord).command.trim();
-    }
-
+    const rulePrefix = bashMatch[1];
+    const command = readBashCommand(input);
     if (!command) {
       return false;
     }
 
-    return command.startsWith(allowedPrefix);
+    if (purpose === 'deny') {
+      return command
+        .split(SHELL_COMMAND_BOUNDARY)
+        .some((subcommand) => commandHasPrefix(subcommand, rulePrefix));
+    }
+
+    if (SHELL_CONTROL_SYNTAX.test(command)) {
+      return false;
+    }
+    return commandHasPrefix(command, rulePrefix);
   }
 
   return false;
@@ -590,6 +639,7 @@ function addSession(
     // turn handoff, the steer entry point and the closer below.
     continueTurn: turnHandoff?.continueTurn || carried?.continueTurn || null,
     canContinueWith: turnHandoff?.canContinueWith || carried?.canContinueWith || null,
+    heldSince: turnHandoff?.heldSince || carried?.heldSince || null,
     steerInput: steerInput || carried?.steerInput || null,
   };
   // Re-registered mid-run once the provider session id lands; keep the closer.
@@ -1337,6 +1387,18 @@ async function queryClaudeSDK(
   // True while the process is being held open for background work, so a later
   // `result` can be recognised as that work reporting back.
   let heldForBackgroundWork = false;
+  // When the current hold began; read through `heldSince` below.
+  let heldForBackgroundWorkSince = 0;
+  // True from the start of a turn the CLI begins on its own while the process
+  // is idling in its hold (it relays a finished background task: `init`, the
+  // model's reply, then a `result`) until that turn's `result`.
+  let cliTurnInFlight = false;
+  // `result`s still due from such CLI-initiated turns that a turn handed over
+  // by continueTurn was queued behind. The CLI reads that message only after
+  // the relay turn ends (it is pushed without `priority: 'next'`, so it is
+  // not injected at a tool boundary the way a steer is), so the relay's
+  // `result` is not its answer and must not settle it.
+  let cliTurnResultsOwed = 0;
   // Set the first time this process is held, so its end can be announced to
   // whatever waited for that work (see onClaudeSDKBackgroundWorkEnded).
   let wasHeldForBackgroundWork = false;
@@ -1647,7 +1709,7 @@ async function queryClaudeSDK(
         }
 
         const isDisallowed = (sdkOptions.disallowedTools || []).some((entry: string) =>
-          matchesToolPermission(entry, toolName, input)
+          matchesToolPermission(entry, toolName, input, 'deny')
         );
         if (isDisallowed) {
           return { behavior: 'deny', message: 'Tool disallowed by settings' };
@@ -1659,7 +1721,7 @@ async function queryClaudeSDK(
         }
 
         const isAllowed = (sdkOptions.allowedTools || []).some((entry: string) =>
-          matchesToolPermission(entry, toolName, input)
+          matchesToolPermission(entry, toolName, input, 'allow')
         );
         if (isAllowed) {
           return { behavior: 'allow', updatedInput: input };
@@ -1883,12 +1945,28 @@ async function queryClaudeSDK(
         mainThreadModel = null;
       }
 
+      // The CLI is still relaying a finished task; this message waits behind
+      // that turn, whose `result` comes first.
+      if (cliTurnInFlight) {
+        cliTurnResultsOwed += 1;
+        cliTurnInFlight = false;
+      }
+
       const done = new Promise<void>((resolve) => { turnWaiters.push(resolve); });
       heldPrompt.push(nextPrompt);
       return { done };
     };
 
-    const turnHandoff: TurnHandoff = { continueTurn, canContinueWith };
+    // Held open for background work, still able to report back: the static
+    // rule holds for tools that report no task (ScheduleWakeup, CronCreate,
+    // Monitor), so the task tracker alone would call this process idle.
+    const heldSince = () => (
+      heldForBackgroundWork && heldPrompt.isOpen() && !supersededInstances.has(liveQuery)
+        ? heldForBackgroundWorkSince
+        : null
+    );
+
+    const turnHandoff: TurnHandoff = { continueTurn, canContinueWith, heldSince };
 
     // Track the query instance for abort capability
     if (sessionKey()) {
@@ -1945,6 +2023,9 @@ async function queryClaudeSDK(
       backgroundWorkPending = false;
       sawTaskEventThisTurn = false;
       if (holdForTurn) {
+        if (!heldForBackgroundWork) {
+          heldForBackgroundWorkSince = Date.now();
+        }
         heldForBackgroundWork = true;
         wasHeldForBackgroundWork = true;
         scheduleRelease();
@@ -1998,6 +2079,22 @@ async function queryClaudeSDK(
         }
       } else {
         // session_id already captured
+      }
+
+      // The CLI started a turn of its own while the process idles in its hold
+      // (a finished background task reporting back). See cliTurnInFlight.
+      if (
+        heldForBackgroundWork
+        && turnCompleteSent
+        && !cliTurnInFlight
+        && (
+          (message.type === 'system' && message.subtype === 'init')
+          // Background subagents stream with a parent tool id; only the
+          // main thread's reply means the CLI is in a turn.
+          || (message.type === 'assistant' && !message.parent_tool_use_id)
+        )
+      ) {
+        cliTurnInFlight = true;
       }
 
       // The follow-up turn for unread steered messages has started; its own
@@ -2142,7 +2239,24 @@ async function queryClaudeSDK(
 
       if (message.type === 'result') {
         const abortPending = sessionKey() ? abortedSessionIds.has(sessionKey()) : false;
-        if (pendingSteerIds.size > 0 && !abortPending) {
+        cliTurnInFlight = false;
+        const relayTurnResult = cliTurnResultsOwed > 0;
+        if (relayTurnResult) {
+          cliTurnResultsOwed -= 1;
+        }
+        if (relayTurnResult && !abortPending) {
+          // The end of a CLI-initiated relay turn that a handed-over message
+          // was queued behind: that message's turn (and its caller, and the
+          // open stdin it needs) carries on to its own `result`.
+          if (!backgroundWork.hasOutstanding(sessionKey()!)) {
+            notifyBackgroundWorkCompleted({
+              userId: ws?.userId || null,
+              provider: 'claude',
+              sessionId: sessionId || capturedSessionId || null,
+              sessionName: sessionSummary
+            });
+          }
+        } else if (pendingSteerIds.size > 0 && !abortPending) {
           // The turn ended before Claude reached a tool-call boundary, so the
           // steered messages it never read are still queued in the CLI, which
           // runs them as a follow-up turn on this same process. The run is not
@@ -2348,6 +2462,22 @@ function listClaudeSDKBackgroundWork(): Array<{ sessionId: string; tasks: Backgr
 }
 
 /**
+ * Sessions whose process is held open for background work, tracked tasks or
+ * not (see `heldSince` in queryClaudeSDK), and since when.
+ * @returns {Array<{ sessionId: string, heldSince: number }>}
+ */
+function listClaudeSDKHeldProcesses(): Array<{ sessionId: string; heldSince: number }> {
+  const held: Array<{ sessionId: string; heldSince: number }> = [];
+  for (const [sessionId, entry] of activeSessions) {
+    const since = entry.heldSince?.() ?? null;
+    if (since !== null) {
+      held.push({ sessionId, heldSince: since });
+    }
+  }
+  return held;
+}
+
+/**
  * Stops one outstanding background task through the SDK, which then emits a
  * `task_notification` with status `stopped` — the same event that drops the
  * task from the tracker and settles its card.
@@ -2418,10 +2548,12 @@ async function wouldClaudeSDKSendStopBackgroundWork(
   options: AnyRecord = {},
   context?: ProviderRuntimeContext,
 ): Promise<SendBackgroundWorkImpact> {
-  if (!backgroundWork.hasOutstanding(sessionId)) {
+  const held = getSession(sessionId);
+  // A hold with no tracked task (a scheduled wake-up) is work a new process
+  // would end just the same.
+  if (!backgroundWork.hasOutstanding(sessionId) && (held?.heldSince?.() ?? null) === null) {
     return { stops: false };
   }
-  const held = getSession(sessionId);
   if (!held?.canContinueWith) {
     return { stops: true, reason: 'unavailable' };
   }
@@ -2665,6 +2797,7 @@ export const claudeRuntime = {
     listPending: getPendingApprovalsForSession,
   },
   listBackgroundWork: listClaudeSDKBackgroundWork,
+  listHeldProcesses: listClaudeSDKHeldProcesses,
   stopBackgroundTask: stopClaudeSDKTask,
   wouldStopBackgroundWork: wouldClaudeSDKSendStopBackgroundWork,
   onBackgroundWorkEnded: onClaudeSDKBackgroundWorkEnded,

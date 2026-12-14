@@ -769,3 +769,74 @@ test('the end of a held process is announced, and the end of one never held is n
     unsubscribe();
   }
 });
+
+// A task that completes while the process is held makes the CLI start a turn
+// of its own to relay the result (task_notification → init → assistant …
+// → result). A message sent meanwhile is queued behind that turn, so the
+// relay's `result` is not its answer: the sent turn stays running, and the
+// process stays open, until its own `result`.
+test('a message sent while the CLI relays a finished task settles on its own result', async () => {
+  await withTwoRuns(async ({ first, second, firstSent, secondSent, startFirst, startSecond }) => {
+    const firstRun = startFirst();
+    await holdForAgent(first, firstSent);
+
+    // The agent finishes and the CLI starts relaying its result.
+    first.script.emit(taskNotification('a1', 'toolu_agent', 'completed'));
+    first.script.emit(init());
+    first.script.emit({ type: 'assistant', session_id: NATIVE_ID, parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'The agent finished: …' }] } });
+    await settle();
+
+    let secondDone = false;
+    const secondRun = startSecond().then(() => { secondDone = true; });
+    await waitFor(() => first.script.prompts.length === 2);
+    assert.equal(second.script.prompts.length, 0, 'the held process takes the message');
+
+    // The relay turn ends; the message has not been answered yet.
+    first.script.emit(result());
+    await settle();
+    assert.equal(secondSent.some((message) => message.kind === 'complete'), false, 'the sent turn is still running');
+    assert.equal(secondDone, false, 'and its caller still waits');
+    assert.equal(first.script.released(), false, 'stdin stays open for the queued message');
+
+    // The CLI answers the message in the next turn, which ends it.
+    first.script.emit(init());
+    first.script.emit({ type: 'assistant', session_id: NATIVE_ID, parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'text', text: 'Here is my answer.' }] } });
+    first.script.emit(result());
+    await secondRun;
+    assert.equal(secondSent.filter((message) => message.kind === 'complete').length, 1, 'the sent turn completes once, at its own result');
+    await waitFor(() => first.script.released());
+    first.script.end();
+    await firstRun;
+  });
+});
+
+// Monitor, ScheduleWakeup and CronCreate report no task, so the process is held
+// on the static rule with an empty tracker. That hold is still background work:
+// a send the held process cannot take would drop the pending wake-up, so the
+// preview says so (and the BackgroundSendDialog asks), and the hold is listed.
+test('a hold with no tracked task (ScheduleWakeup) still counts as background work', async () => {
+  await withTwoRuns(async ({ cwd, first, firstSent, startFirst }) => {
+    const firstRun = startFirst({ effort: 'high' });
+    await settle();
+    first.script.emit(init());
+    first.script.emit(toolUse('toolu_wake', 'ScheduleWakeup', { delaySeconds: 600, prompt: 'check the build' }));
+    first.script.emit(ack('toolu_wake', 'Wake-up scheduled', {}));
+    first.script.emit(result());
+    await waitFor(() => firstSent.some((message) => message.kind === 'complete'));
+    assert.equal(first.script.released(), false, 'held for the wake-up');
+    assert.deepEqual(listClaudeSDKBackgroundWork(), [], 'no task is tracked');
+
+    assert.deepEqual(await preview({ sessionId: SESSION_ID, cwd, effort: 'low' }), { stops: true, reason: 'effort' });
+    assert.deepEqual(await preview({ sessionId: SESSION_ID, cwd, effort: 'high' }), { stops: false });
+    const held = claudeRuntime.listHeldProcesses();
+    assert.deepEqual(held.map((entry) => entry.sessionId), [SESSION_ID], 'the hold is listed');
+    assert.equal(typeof held[0].heldSince, 'number');
+
+    claudeRuntime.releaseHeldProcess(SESSION_ID);
+    await waitFor(() => first.script.released());
+    assert.deepEqual(claudeRuntime.listHeldProcesses(), [], 'a released process is no longer listed');
+    assert.deepEqual(await preview({ sessionId: SESSION_ID, cwd, effort: 'low' }), { stops: false });
+    first.script.end();
+    await firstRun;
+  });
+});

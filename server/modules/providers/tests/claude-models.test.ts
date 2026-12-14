@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
+import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import {
   buildClaudeModelsDefinition,
   CLAUDE_PREDEFINED_MODELS,
@@ -79,12 +83,11 @@ test('ignores the <synthetic> placeholder Claude Code stamps on synthesized rows
   assert.equal(
     extractClaudeEventModel(
       { sessionId: SESSION_ID, message: { model: '<synthetic>' } },
-      SESSION_ID,
     ),
     null,
   );
   assert.equal(
-    extractClaudeEventModel({ sessionId: SESSION_ID, model: '<synthetic>' }, SESSION_ID),
+    extractClaudeEventModel({ sessionId: SESSION_ID, model: '<synthetic>' }),
     null,
   );
 });
@@ -93,12 +96,11 @@ test('still surfaces real model ids from message and event fields', () => {
   assert.equal(
     extractClaudeEventModel(
       { sessionId: SESSION_ID, message: { model: 'claude-sonnet-5' } },
-      SESSION_ID,
     ),
     'claude-sonnet-5',
   );
   assert.equal(
-    extractClaudeEventModel({ sessionId: SESSION_ID, model: 'opus' }, SESSION_ID),
+    extractClaudeEventModel({ sessionId: SESSION_ID, model: 'opus' }),
     'opus',
   );
 });
@@ -115,7 +117,6 @@ test('skips a placeholder content part so a later real model tag still wins', ()
           ],
         },
       },
-      SESSION_ID,
     ),
     'claude-sonnet-5',
   );
@@ -127,14 +128,12 @@ test('a placeholder stdout hit does not shadow a real <model> tag in the same te
   assert.equal(
     extractClaudeEventModel(
       { sessionId: SESSION_ID, message: { content: text } },
-      SESSION_ID,
     ),
     'claude-sonnet-5',
   );
   assert.equal(
     extractClaudeEventModel(
       { sessionId: SESSION_ID, message: { content: [{ text }] } },
-      SESSION_ID,
     ),
     'claude-sonnet-5',
   );
@@ -150,7 +149,6 @@ test('falls back to the message model when every content hit is a placeholder', 
           model: 'claude-sonnet-5',
         },
       },
-      SESSION_ID,
     ),
     'claude-sonnet-5',
   );
@@ -274,4 +272,38 @@ test('a Claude Code that names models in displayName and lists full ids still gi
   assert.ok(more.includes('Opus 4.8'));
   assert.equal(new Set(more).size, more.length, 'no model twice');
   assert.ok(!more.includes('Opus 5.5'), 'what the main list offers is not repeated');
+});
+
+// A session's transcript is its own file, written under the provider's id,
+// which differs from the app session id for a forked session or a chat that
+// started fresh after its context was cleared. The model in use is read from
+// that file whatever id its events carry.
+test('the current model is read from a session whose app id differs from its provider id', { concurrency: false }, async () => {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'claude-current-model-'));
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(tempDirectory, 'auth.db');
+  await initializeDatabase();
+  try {
+    const transcriptPath = path.join(tempDirectory, 'native-fork-1.jsonl');
+    await writeFile(transcriptPath, `${[
+      { type: 'user', sessionId: 'native-fork-1', message: { role: 'user', content: 'hi' } },
+      { type: 'assistant', sessionId: 'native-fork-1', message: { role: 'assistant', model: 'claude-sonnet-5', content: [{ type: 'text', text: 'hello' }] } },
+    ].map((line) => JSON.stringify(line)).join('\n')}\n`, 'utf8');
+    sessionsDb.createAppSession('app-fork-1', 'claude', tempDirectory);
+    sessionsDb.assignProviderSessionId('app-fork-1', 'native-fork-1');
+    // The indexer records the transcript on the row its provider id maps to.
+    sessionsDb.createSession('native-fork-1', 'claude', tempDirectory, undefined, undefined, undefined, transcriptPath);
+
+    const current = await new ClaudeProviderModels().getCurrentActiveModel('app-fork-1');
+    assert.equal(current.model, 'claude-sonnet-5');
+  } finally {
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
 });

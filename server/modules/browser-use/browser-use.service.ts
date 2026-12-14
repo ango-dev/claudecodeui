@@ -28,6 +28,11 @@ const __dirname = getModuleDirectory(import.meta.url);
 const APP_ROOT = findApplicationRoot(__dirname);
 const MAX_SESSIONS_PER_OWNER = Number.parseInt(process.env.CLOUDCLI_BROWSER_USE_MAX_SESSIONS_PER_OWNER || '3', 10);
 const SESSION_TTL_MS = Number.parseInt(process.env.CLOUDCLI_BROWSER_USE_SESSION_TTL_MS || String(30 * 60 * 1000), 10);
+// A session that ended (stopped, expired, or never got a browser) is kept
+// this long, and at most this many of them, so the panel can still show how
+// it ended; sessions live in memory and would otherwise pile up.
+const ENDED_SESSION_RETENTION_MS = 10 * 60 * 1000;
+const MAX_ENDED_SESSIONS = 5;
 const BROWSER_USE_SETTINGS_KEY = 'browser_use_settings';
 const BROWSER_USE_MCP_TOKEN_KEY = 'browser_use_mcp_token';
 
@@ -1214,6 +1219,44 @@ async function closeHandle(sessionId: string): Promise<void> {
   releaseVirtualScreenIfUnused();
 }
 
+/**
+ * Marks a session whose browser is gone as stopped. Its screenshot (a base64
+ * JPEG) goes with the browser; the page it was on, its title and the message
+ * saying why it ended stay for the panel.
+ *
+ * Exported for tests only.
+ */
+export function retireBrowserSession(
+  session: BrowserUseSession,
+  ending: { lastAction: string; message: string; now?: number },
+): void {
+  session.status = 'stopped';
+  session.updatedAt = new Date(ending.now ?? Date.now()).toISOString();
+  session.lastAction = ending.lastAction;
+  session.message = ending.message;
+  session.screenshotDataUrl = null;
+  session.cursor = null;
+}
+
+/**
+ * Forgets ended sessions (anything not `ready`) that ended longer than
+ * ENDED_SESSION_RETENTION_MS ago, then the oldest beyond MAX_ENDED_SESSIONS.
+ * A ready session is never touched here; expiry stops it first.
+ *
+ * Exported for tests only.
+ */
+export function pruneRetiredBrowserSessions(entries: Map<string, BrowserUseSession>, now = Date.now()): void {
+  const ended = [...entries.values()]
+    .filter((session) => session.status !== 'ready')
+    .map((session) => ({ session, endedAt: Date.parse(session.updatedAt) }))
+    .sort((first, second) => (second.endedAt || 0) - (first.endedAt || 0));
+  ended.forEach(({ session, endedAt }, index) => {
+    if (index >= MAX_ENDED_SESSIONS || !Number.isFinite(endedAt) || now - endedAt > ENDED_SESSION_RETENTION_MS) {
+      entries.delete(session.id);
+    }
+  });
+}
+
 async function expireStaleSessions(now = Date.now()): Promise<void> {
   await Promise.all([...sessions.values()].map(async (session) => {
     if (session.status !== 'ready') {
@@ -1226,11 +1269,9 @@ async function expireStaleSessions(now = Date.now()): Promise<void> {
     }
 
     await closeHandle(session.id);
-    session.status = 'stopped';
-    session.updatedAt = new Date(now).toISOString();
-    session.lastAction = 'expire';
-    session.message = 'Browser session expired after inactivity.';
+    retireBrowserSession(session, { lastAction: 'expire', message: 'Browser session expired after inactivity.', now });
   }));
+  pruneRetiredBrowserSessions(sessions, now);
 }
 
 /** Caller must hold the session lock for `session.id`. */
@@ -1953,10 +1994,7 @@ export const browserUseService = {
 
     await closeHandle(sessionId);
 
-    session.status = 'stopped';
-    session.updatedAt = new Date().toISOString();
-    session.lastAction = 'stop';
-    session.message = 'Browser session stopped. Create a new session to continue browsing.';
+    retireBrowserSession(session, { lastAction: 'stop', message: 'Browser session stopped. Create a new session to continue browsing.' });
     return { stopped: true, session: publicSession(session) };
   },
 
@@ -1982,10 +2020,7 @@ export const browserUseService = {
       await closeHandle(sessionId);
       const session = sessions.get(sessionId);
       if (session) {
-        session.status = 'stopped';
-        session.updatedAt = new Date().toISOString();
-        session.lastAction = 'shutdown';
-        session.message = 'Browser session stopped during server shutdown.';
+        retireBrowserSession(session, { lastAction: 'shutdown', message: 'Browser session stopped during server shutdown.' });
       }
     }));
   },

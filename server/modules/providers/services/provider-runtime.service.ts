@@ -114,8 +114,11 @@ export function createProviderRuntimeService(
     },
 
     hasBackgroundWork(sessionId: string): boolean {
+      // A process held for work that reports no task (a scheduled wake-up)
+      // has an empty task list but is background work all the same.
       return dependencies.listProviders().some((provider) =>
-        (provider.runtime.listBackgroundWork?.() ?? []).some((entry) => entry.sessionId === sessionId));
+        (provider.runtime.listBackgroundWork?.() ?? []).some((entry) => entry.sessionId === sessionId)
+        || (provider.runtime.listHeldProcesses?.() ?? []).some((entry) => entry.sessionId === sessionId));
     },
 
     /**

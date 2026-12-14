@@ -528,13 +528,16 @@ type ClaudeInitEvent = {
   };
 };
 
-/** Exported for tests. */
-export const extractClaudeEventModel = (event: ClaudeInitEvent, sessionId: string): string | null => {
-  const eventSessionId = event.sessionId ?? event.session_id;
-  if (eventSessionId && eventSessionId !== sessionId) {
-    return null;
-  }
-
+/**
+ * The model one transcript event names, if any. Every event of a session's
+ * transcript file is the session's own, so its `sessionId` is not checked:
+ * it carries the provider's id, which differs from the app session id (a
+ * fork, a session continued after a context clear), and a check against the
+ * app id discarded every event and fell back to the default model.
+ *
+ * Exported for tests.
+ */
+export const extractClaudeEventModel = (event: ClaudeInitEvent): string | null => {
   const contentModel = extractClaudeModelFromMessageContent(event.message?.content);
   if (contentModel) {
     return contentModel;
@@ -597,7 +600,6 @@ const extractClaudeModelFromMessageContent = (content: unknown): string | null =
 };
 
 const readClaudeSessionModelFromJsonl = async (
-  sessionId: string,
   jsonlPath: string,
 ): Promise<ProviderCurrentActiveModel | null> => {
   const content = await readFile(jsonlPath, 'utf8');
@@ -609,7 +611,7 @@ const readClaudeSessionModelFromJsonl = async (
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     try {
       const event = JSON.parse(lines[index]) as ClaudeInitEvent;
-      const model = extractClaudeEventModel(event, sessionId);
+      const model = extractClaudeEventModel(event);
       if (model) {
         return { model };
       }
@@ -765,7 +767,7 @@ export class ClaudeProviderModels implements IProviderModels {
     try {
       const jsonlPath = sessionsDb.getSessionById(sessionId)?.jsonl_path;
       const activeModel = jsonlPath
-        ? await readClaudeSessionModelFromJsonl(sessionId, jsonlPath)
+        ? await readClaudeSessionModelFromJsonl(jsonlPath)
         : null;
       if (activeModel?.model) {
         return activeModel;

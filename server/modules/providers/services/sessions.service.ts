@@ -18,6 +18,7 @@ import type {
   WorkflowAgentActivity,
 } from '@/shared/index.js';
 import { AppError, buildCloudCliSessionName, createNormalizedMessage, sliceTailPage } from '@/shared/index.js';
+import type { IProvider } from '@/shared/interfaces.js';
 
 /**
  * One session the running-sessions poll reports as busy.
@@ -277,6 +278,37 @@ async function readCurrentContextHistory(
   };
 }
 
+/**
+ * Stops everything a session still has running in CloudCLI: the process the
+ * runtime holds open past its turn, with the background tasks in it (closing
+ * its stdin after stopping them, as a context clear does), and a turn still
+ * in flight, aborted and ended for every watching client like `chat.abort`.
+ * The hold goes first: the abort forgets the process, and with it the tasks
+ * the release would stop.
+ */
+async function stopSessionWork(sessionId: string, provider: LLMProvider): Promise<void> {
+  let runtime: IProvider['runtime'];
+  try {
+    ({ runtime } = providerRegistry.resolveProvider(provider));
+  } catch {
+    // A provider that is off or gone has nothing running here.
+    return;
+  }
+
+  runtime.releaseHeldProcess?.(sessionId);
+
+  const run = chatRunRegistry.getRun(sessionId);
+  if (run && run.status === 'running') {
+    let aborted = false;
+    try {
+      aborted = Boolean(await runtime.abort(sessionId));
+    } catch (error) {
+      console.warn(`[Sessions] Could not abort the running turn of session ${sessionId}:`, error);
+    }
+    chatRunRegistry.completeRunIfCurrent(run, { exitCode: aborted ? 0 : 1, aborted: true });
+  }
+}
+
 export const sessionsService = {
   /**
    * Lists provider ids that can load session history and normalize live messages.
@@ -295,6 +327,8 @@ export const sessionsService = {
   async listRunningSessions(): Promise<RunningSessionEntry[]> {
     const entries: RunningSessionEntry[] = chatRunRegistry.listRunningRuns();
     const runningById = new Map(entries.map((entry) => [entry.sessionId, entry]));
+    // Sessions listed below for their background work alone, listed once.
+    const listedIds = new Set<string>();
 
     for (const provider of providerRegistry.listProviders()) {
       for (const { sessionId, tasks } of provider.runtime.listBackgroundWork?.() ?? []) {
@@ -314,6 +348,26 @@ export const sessionsService = {
           canInterrupt: false,
           tasks,
         });
+        listedIds.add(sessionId);
+      }
+
+      // A process held for work that reports no task (a scheduled wake-up, a
+      // cron job) is background work too; listing it is what makes the
+      // client ask before a send that would end it.
+      for (const { sessionId, heldSince } of provider.runtime.listHeldProcesses?.() ?? []) {
+        if (runningById.has(sessionId) || listedIds.has(sessionId)) {
+          continue;
+        }
+        entries.push({
+          sessionId,
+          provider: provider.id,
+          startedAt: heldSince,
+          lastSeq: chatRunRegistry.getRun(sessionId)?.lastSeq ?? 0,
+          background: true,
+          canInterrupt: false,
+          tasks: [],
+        });
+        listedIds.add(sessionId);
       }
     }
 
@@ -323,7 +377,7 @@ export const sessionsService = {
     // listed above keeps its richer entry.
     for (const live of await listBusyClaudeCliSessions()) {
       const session = sessionsDb.getSessionByProviderSessionId(live.providerSessionId);
-      if (!session || runningById.has(session.session_id)) {
+      if (!session || runningById.has(session.session_id) || listedIds.has(session.session_id)) {
         continue;
       }
 
@@ -900,6 +954,12 @@ export const sessionsService = {
         statusCode: 404,
       });
     }
+
+    // Nothing may keep working in a session the user removed, archived or
+    // not: a process held for background work would keep spending tokens,
+    // appending to the transcript and re-indexing it, and an archived one is
+    // out of sight, where its work can neither be watched nor stopped.
+    await stopSessionWork(sessionId, session.provider as LLMProvider);
 
     if (!options.force) {
       sessionsDb.updateSessionIsArchived(sessionId, true);

@@ -233,10 +233,30 @@ test('signed out, history is empty instead of an error', async () => {
   assert.deepEqual(result, { messages: [], total: 0, hasMore: false, offset: 0, limit: null });
 });
 
-test('the synchronizer indexes listed sessions and binds a pending app session', async () => {
+// A pending app row is only the chat whose turn is starting agy right now.
+// One with no run in progress (a chat whose first turn failed) must not
+// adopt a conversation started elsewhere, such as in a terminal, in the
+// same folder: that conversation gets its own row.
+test('the synchronizer leaves a pending app session with no run alone', async () => {
+  env.useScenario({ prompts: [[{ type: 'title', title: 'Terminal chat' }, { type: 'text', chunks: ['ok'] }]] });
+  const projectDir = path.join(env.root, 'sync-idle-project');
+  await mkdir(projectDir);
+  assert.ok(sessionsDb.createAppSession('app-failed', 'antigravity', projectDir, 'This one failed'));
+  const providerSessionId = await withAntigravityAcp({ cwd: projectDir }, async (connection) => {
+    const result = await connection.request<any>('session/new', { cwd: projectDir, mcpServers: [] });
+    await connection.request('session/prompt', { sessionId: result.sessionId, prompt: [{ type: 'text', text: 'x' }] }, { timeoutMs: 0 });
+    return result.sessionId as string;
+  });
+
+  await new AntigravitySessionSynchronizer().synchronize();
+  assert.equal(sessionsDb.getSessionById('app-failed')?.provider_session_id ?? null, null, 'the failed chat stays unbound');
+  const row = sessionsDb.getSessionByProviderSessionId(providerSessionId);
+  assert.ok(row);
+  assert.notEqual(row.session_id, 'app-failed', 'the terminal conversation has a row of its own');
+});
+
+test('the synchronizer indexes listed sessions into the app row the runtime bound', async () => {
   env.useScenario({ prompts: [[{ type: 'title', title: 'Listed Title' }, { type: 'text', chunks: ['ok'] }]] });
-  // A project of its own: the pending app row binds to the first listed
-  // session of its project, as for OpenCode.
   const projectDir = path.join(env.root, 'sync-project');
   await mkdir(projectDir);
   const appSession = sessionsDb.createAppSession('app-pending', 'antigravity', projectDir, 'First message');
@@ -245,6 +265,8 @@ test('the synchronizer indexes listed sessions and binds a pending app session',
     // An unprompted session (like CloudCLI's model lookup) is never listed.
     await connection.request<any>('session/new', { cwd: projectDir, mcpServers: [] });
     const result = await connection.request<any>('session/new', { cwd: projectDir, mcpServers: [] });
+    // The runtime records agy's id on the chat's row as `session/new` answers, before prompting.
+    sessionsDb.assignProviderSessionId('app-pending', result.sessionId as string);
     await connection.request('session/prompt', { sessionId: result.sessionId, prompt: [{ type: 'text', text: 'x' }] }, { timeoutMs: 0 });
     return result.sessionId as string;
   });

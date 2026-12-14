@@ -11,6 +11,14 @@ import {
 } from '@/modules/assets/services/image-assets.service.js';
 
 const router = express.Router();
+
+/**
+ * The only types the images route renders inline. It serves any stored
+ * upload by name on the app's own origin, so anything else (an uploaded
+ * `.html` attachment, an SVG, which can carry scripts when opened as a
+ * document) goes out as a download.
+ */
+const INLINE_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 const IMAGE_UPLOAD_LIMITS = { fileSize: 5 * 1024 * 1024, files: 5 };
 const FILE_UPLOAD_LIMITS = { fileSize: 10 * 1024 * 1024, files: 10 };
 
@@ -92,12 +100,11 @@ router.get('/images/:filename', async (req, res) => {
 
   res.setHeader('Content-Type', asset.contentType);
   // Stored-XSS hardening: never let the browser sniff a different type, and
-  // force SVGs (which can carry scripts when rendered as a document) to
-  // download instead of rendering inline. The chat UI is unaffected — it
-  // fetches assets as blobs and shows them through <img>, where SVG scripts
-  // never execute.
+  // render only raster images inline; SVGs and every other stored upload
+  // download instead. The chat UI is unaffected — it fetches assets as blobs
+  // and shows them through <img>, where SVG scripts never execute.
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  if (asset.contentType === 'image/svg+xml') {
+  if (!INLINE_IMAGE_MIME_TYPES.has(asset.contentType)) {
     res.setHeader('Content-Disposition', 'attachment');
   }
   asset.stream.pipe(res);

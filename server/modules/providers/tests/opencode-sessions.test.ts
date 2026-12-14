@@ -354,13 +354,37 @@ test('OpenCode session synchronizer adopts the pending app session before watche
     await createOpenCodeDatabase(tempRoot, workspacePath);
     await withIsolatedDatabase(() => {
       sessionsDb.createAppSession('app-session-race', 'opencode', workspacePath);
-
-      const synchronizer = new OpenCodeSessionSynchronizer();
+      // Its first turn is running, waiting for OpenCode to report the session id.
+      const synchronizer = new OpenCodeSessionSynchronizer({ isTurnRunning: (id) => id === 'app-session-race' });
       return synchronizer.synchronizeFile(path.join(tempRoot, '.local', 'share', 'opencode', 'opencode.db')).then((sessionId) => {
         assert.equal(sessionId, 'app-session-race');
         assert.equal(countIndexedSessions(), 1);
         assert.equal(sessionsDb.getSessionById('app-session-race')?.provider_session_id, 'open-session-1');
       });
+    });
+  } finally {
+    restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('OpenCode session synchronizer leaves a pending app session with no run alone', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'opencode-session-sync-idle-'));
+  const workspacePath = path.join(tempRoot, 'workspace');
+  await mkdir(workspacePath, { recursive: true });
+  const restoreHomeDir = patchHomeDir(tempRoot);
+
+  try {
+    await createOpenCodeDatabase(tempRoot, workspacePath);
+    await withIsolatedDatabase(async () => {
+      // A chat whose first turn failed: no provider id, and no run going.
+      sessionsDb.createAppSession('app-session-failed', 'opencode', workspacePath);
+
+      const synchronizer = new OpenCodeSessionSynchronizer({ isTurnRunning: () => false });
+      const sessionId = await synchronizer.synchronizeFile(path.join(tempRoot, '.local', 'share', 'opencode', 'opencode.db'));
+      assert.notEqual(sessionId, 'app-session-failed', 'a session started elsewhere is not adopted');
+      assert.equal(sessionsDb.getSessionById('app-session-failed')?.provider_session_id ?? null, null);
+      assert.ok(sessionsDb.getSessionByProviderSessionId('open-session-1'));
     });
   } finally {
     restoreHomeDir();

@@ -4,6 +4,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 
 import { sessionsDb } from '@/modules/database/index.js';
+import { isOpenCodeSessionActive } from '@/modules/providers/list/opencode/opencode-runtime.provider.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
 import {
   getOpenCodeDatabasePath,
@@ -62,6 +63,12 @@ type OpenCodeChildSessionRow = {
 export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer {
   private readonly provider = 'opencode' as const;
   private childSessionsReconciled = false;
+  /** Whether an app session's turn is running in the OpenCode runtime; injectable for tests. */
+  private readonly isTurnRunning: (appSessionId: string) => boolean;
+
+  constructor({ isTurnRunning = isOpenCodeSessionActive }: { isTurnRunning?: (appSessionId: string) => boolean } = {}) {
+    this.isTurnRunning = isTurnRunning;
+  }
 
   /**
    * Scans OpenCode's shared opencode.db and upserts active sessions into DB.
@@ -222,7 +229,10 @@ export class OpenCodeSessionSynchronizer implements IProviderSessionSynchronizer
     const fallbackTitle = 'Untitled OpenCode Session';
     const pendingAppSession = sessionsDb.getSessionByProviderSessionId(sessionId)
       ?? sessionsDb.getSessionById(sessionId)
-      ?? sessionsDb.findLatestPendingAppSession(this.provider, projectPath);
+      // Only a chat whose turn is running is waiting for this id; an idle
+      // row with none (a failed first turn) must not adopt a session
+      // started elsewhere (a terminal) in the same folder.
+      ?? sessionsDb.findLatestPendingAppSession(this.provider, projectPath, this.isTurnRunning);
     if (pendingAppSession && !pendingAppSession.provider_session_id) {
       // Slow networks can let the sqlite watcher index opencode.db before the
       // runtime reports its provider id back through the websocket mapping.

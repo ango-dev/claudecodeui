@@ -144,15 +144,13 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
 
   private upsertSession(session: AntigravitySessionInfo): string | null {
     const { sessionId, cwd } = session;
-    // A chat started in CloudCLI has an app row whose provider id the runtime
-    // reports mid-turn; bind it first so the listing does not add a second row.
-    const pendingAppSession = sessionsDb.getSessionByProviderSessionId(sessionId)
-      ?? sessionsDb.getSessionById(sessionId)
-      ?? sessionsDb.findLatestPendingAppSession(PROVIDER, cwd);
-    if (pendingAppSession && !pendingAppSession.provider_session_id) {
-      sessionsDb.assignProviderSessionId(pendingAppSession.session_id, sessionId);
-    }
-
+    // A chat started in CloudCLI is not looked for among the app rows still
+    // waiting for a provider id: the runtime records agy's id on the chat's
+    // row as soon as `session/new` answers, before the first prompt, and agy
+    // lists only prompted sessions, so a listed session with no row was
+    // started elsewhere (a terminal). Claiming the newest pending row in its
+    // folder bound it to whatever chat had failed there, which then showed
+    // and resumed that conversation.
     const existing = sessionsDb.getSessionByProviderSessionId(sessionId) ?? sessionsDb.getSessionById(sessionId);
     const existingName = existing?.custom_name;
     const name = existingName && existingName !== FALLBACK_TITLE ? existingName : session.title ?? undefined;

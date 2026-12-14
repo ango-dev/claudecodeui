@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -673,4 +673,64 @@ test('transforms app-server items into the live event shapes the chat normalizes
   });
   assert.equal(extractCodexTokenBudget(null), null);
   assert.equal(extractCodexTokenBudget({ total: { inputTokens: 10, outputTokens: 5 }, modelContextWindow: null })?.total, 200000);
+});
+
+// The chat re-reads the transcript when a turn ends and retires each live tool
+// row whose saved copy carries the same tool id; a row whose ids differ is
+// drawn twice. The live file rows and plan card must be numbered the way the
+// history reader numbers the same calls in the rollout.
+test('live file-change and plan rows carry the tool ids history reads them back with', async () => {
+  const patch = [
+    '*** Begin Patch',
+    '*** Update File: /p/a.ts',
+    '@@',
+    '-old',
+    '+new',
+    '*** Add File: /p/b.ts',
+    '+created',
+    '*** End Patch',
+  ].join('\n');
+  useFakeAppServer({
+    steps: [
+      { type: 'notify', method: 'turn/plan/updated', params: item({ explanation: null, plan: [{ step: 'Edit', status: 'inProgress' }] }) },
+      { type: 'notify', method: 'item/completed', params: item({ item: { type: 'fileChange', id: 'call-patch-1', status: 'completed', changes: [{ path: '/p/a.ts', kind: { type: 'update', move_path: null }, diff: '@@ -1 +1 @@\n-old\n+new\n' }, { path: '/p/b.ts', kind: { type: 'add' }, diff: 'created\n' }] } }) },
+      { type: 'notify', method: 'turn/plan/updated', params: item({ explanation: null, plan: [{ step: 'Edit', status: 'completed' }] }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('edit the files', { sessionId: 'app-ids', cwd: tempRoot }, writer, createContext());
+  const liveToolIds = [...new Set(frames.filter((frame) => frame.kind === 'tool_use').map((frame) => String(frame.toolId)))].sort();
+
+  // The same turn as Codex writes it to the rollout.
+  const rolloutPath = path.join(tempRoot, 'rollout-ids.jsonl');
+  const planCall = (callId: string, status: string) => [
+    { type: 'response_item', payload: { type: 'function_call', name: 'update_plan', call_id: callId, arguments: JSON.stringify({ plan: [{ step: 'Edit', status }] }) } },
+    { type: 'response_item', payload: { type: 'function_call_output', call_id: callId, output: 'Plan updated' } },
+  ];
+  const rollout = [
+    { type: 'session_meta', payload: { id: 'thread-ids', cwd: tempRoot } },
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn-1' } },
+    { type: 'turn_context', payload: { turn_id: 'turn-1', cwd: tempRoot } },
+    { type: 'event_msg', payload: { type: 'user_message', message: 'edit the files' } },
+    ...planCall('call-plan-1', 'in_progress'),
+    { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', call_id: 'call-patch-1', input: patch } },
+    { type: 'event_msg', payload: { type: 'patch_apply_end', call_id: 'call-patch-1', success: true, changes: {
+      '/p/a.ts': { type: 'update', unified_diff: '@@ -1 +1 @@\n-old\n+new\n' },
+      '/p/b.ts': { type: 'add', content: 'created\n' },
+    } } },
+    { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'call-patch-1', output: '{}' } },
+    ...planCall('call-plan-2', 'completed'),
+    { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-1' } },
+  ];
+  await writeFile(rolloutPath, `${rollout.map((line) => JSON.stringify(line)).join('\n')}\n`, 'utf8');
+  const history = await sessionsProvider.fetchHistory('app-ids', { transcriptPath: rolloutPath });
+  const historyTools = history.messages.filter((message) => message.kind === 'tool_use');
+  const historyToolIds = historyTools.map((message) => String(message.toolId)).sort();
+
+  assert.deepEqual(liveToolIds, historyToolIds, 'every live tool row has a saved copy with its id, and no saved row is extra');
+  const plans = historyTools.filter((message) => message.toolName === 'TodoWrite');
+  assert.equal(plans.length, 1, 'one plan card per turn, as live');
+  assert.equal(JSON.parse(String(plans[0].toolInput)).todos[0].status, 'completed', 'showing the latest plan');
+  assert.ok(plans[0].toolResult, 'and closed by its result');
 });

@@ -221,3 +221,14 @@ test('subscribes to the end of held background work across every runtime that re
   assert.deepEqual(ended, ['s1']);
   assert.equal(listeners.size, 0);
 });
+
+test('a process held for background work with no tracked task counts as background work', () => {
+  const claudeRuntime = createRuntime({
+    listBackgroundWork: () => [],
+    listHeldProcesses: () => [{ sessionId: 'waking', heldSince: 1_000 }],
+  });
+  const service = createService([createProvider('claude', claudeRuntime), createProvider('cursor', createRuntime())]);
+
+  assert.equal(service.hasBackgroundWork('waking'), true);
+  assert.equal(service.hasBackgroundWork('other'), false);
+});

@@ -708,26 +708,31 @@ export const sessionsDb = {
 
   /**
    * Finds the newest app-created session for a project that is still waiting
-   * for its provider-native id to be recorded.
+   * for its provider-native id to be recorded and that `isClaimable` accepts.
    *
-   * Primary intention: OpenCode can expose a new session in its shared
-   * `opencode.db` before the websocket runtime reports that same provider id
-   * back to our app. At that moment the sidebar already has an optimistic
+   * Primary intention: OpenCode and Antigravity can expose a new session in
+   * their own stores before the websocket runtime reports that same provider
+   * id back to our app. At that moment the sidebar already has an optimistic
    * app-owned session row, but the watcher only knows the provider-native id.
-   *
    * Without this lookup, the synchronizer would insert a second row keyed by
    * the provider id, then `assignProviderSessionId()` would merge it a moment
-   * later. That eventually self-heals, but on slow networks the user can still
-   * briefly see two sidebar sessions for the same conversation.
+   * later, briefly showing two sidebar sessions for the same conversation.
    *
-   * This helper lets the synchronizer claim the pending app row first, so the
-   * provider id is attached before any watcher-created row exists. The result
-   * is simpler than frontend dedupe and keeps the race resolved at the source.
+   * A row without a provider id is not always that race: a chat whose first
+   * turn failed stays that way for good. Adopting a conversation started
+   * elsewhere (a terminal) into it would show that conversation under the
+   * failed chat, which would then resume it. Callers pass `isClaimable` to
+   * accept only a row whose turn is running right now (Providers: the chat
+   * run registry), the one case where its provider id is about to arrive.
    */
-  findLatestPendingAppSession(provider: string, projectPath: string): SessionRow | null {
+  findLatestPendingAppSession(
+    provider: string,
+    projectPath: string,
+    isClaimable: (sessionId: string) => boolean,
+  ): SessionRow | null {
     const db = getConnection();
     const normalizedProjectPath = normalizeProjectPathForProvider(provider, projectPath);
-    const row = db
+    const rows = db
       .prepare(
         `SELECT ${SESSION_ROW_COLUMNS}
          FROM sessions
@@ -735,12 +740,12 @@ export const sessionsDb = {
            AND project_path = ?
            AND provider_session_id IS NULL
            AND isArchived = 0
-         ORDER BY datetime(COALESCE(updated_at, created_at)) DESC, session_id DESC
-         LIMIT 1`
+         ORDER BY datetime(COALESCE(updated_at, created_at)) DESC, session_id DESC`
       )
-      .get(provider, normalizedProjectPath) as SessionRow | undefined;
+      .all(provider, normalizedProjectPath) as SessionRow[];
 
-    return normalizeSessionRow(row) ?? null;
+    const claimable = rows.find((row) => isClaimable(row.session_id));
+    return normalizeSessionRow(claimable) ?? null;
   },
 
   getAllSessions(): SessionRow[] {
