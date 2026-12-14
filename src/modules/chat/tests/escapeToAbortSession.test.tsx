@@ -4,7 +4,6 @@ import type { RefObject } from 'react';
 
 import '@/modules/i18n';
 import { useEscapeToAbortSession } from '@/modules/chat/hooks/useEscapeToAbortSession';
-import BackgroundSendDialog from '@/modules/chat/composer/BackgroundSendDialog';
 import PastedTextAttachment from '@/modules/chat/composer/PastedTextAttachment';
 import { ActionMenu } from '@/shared/ui';
 
@@ -137,19 +136,11 @@ describe('Escape to stop the running turn', () => {
     expect(onAbortSession).not.toHaveBeenCalled();
   });
 
-  // This fork's own layers: the background-send dialog, the pasted-text editor
-  // and the ActionMenu (session rows, export) mark themselves with
-  // `data-escape-layer` or answer Escape first in the window capture phase.
+  // This fork's own layers: the pasted-text editor and the ActionMenu
+  // (session rows, export) mark themselves with `data-escape-layer` or answer
+  // Escape first in the window capture phase.
   it('leaves Escape to the fork\'s dialogs and menus while a turn runs', () => {
-    const { composer, onAbortSession } = renderEscapeToAbort();
-
-    const onResolve = vi.fn();
-    const dialog = render(
-      <BackgroundSendDialog prompt={{ work: ['Agent Survey'], reason: 'effort' }} onResolve={onResolve} />,
-    );
-    fireEvent.keyDown(composer, { key: 'Escape' });
-    expect(onResolve).toHaveBeenCalledWith('cancel');
-    dialog.unmount();
+    const { onAbortSession } = renderEscapeToAbort();
 
     const pasted = render(<PastedTextAttachment text="a long paste" fileName="Pasted text.txt" onChange={() => undefined} onRemove={() => undefined} />);
     fireEvent.click(screen.getByRole('button', { name: 'Edit pasted text' }));

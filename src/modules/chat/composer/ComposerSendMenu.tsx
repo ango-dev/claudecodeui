@@ -22,13 +22,13 @@ export type ComposerSendMenuState = 'responding' | 'background';
 export type ComposerSendMenuChoice = 'queue' | 'queueSeparately' | 'steer' | 'sideQuestion' | 'stop' | 'send';
 
 type ComposerSendMenuProps = {
-  /** Whether a turn is still being written, or only background work runs. */
+  /** Whether a turn is still being written, or only background work runs that sending now would stop. */
   state: ComposerSendMenuState;
   /** Queue and Send anyway need text or an attachment; Stop never does. */
   hasInput: boolean;
   /** Side question cannot carry attachments, so it needs non-whitespace text on its own; defaults to `hasInput` so existing callers and tests, which never had attachment-only input, keep working. */
   hasText?: boolean;
-  /** Whether the viewed session can currently be interrupted. Only gates the Stop row (`state === 'responding'`); "Send anyway" over background work does not stop anything, so it keeps the existing background-state rule regardless. Defaults to true so existing callers and tests, which never had a non-interruptible turn, keep working. */
+  /** Whether the viewed session can currently be interrupted. Only gates the Stop row (`state === 'responding'`); "Send anyway" interrupts no turn (it stops background work, which needs no interruptible turn), so it keeps the background-state rule regardless. Defaults to true so existing callers and tests, which never had a non-interruptible turn, keep working. */
   canAbortSession?: boolean;
   /** False until the capability matrix has loaded, or for a provider it does not list; the side-question row is left out rather than offered and then refused. */
   supportsSideQuestions?: boolean;
@@ -59,15 +59,14 @@ function ShortcutHint({ children }: { children: string }) {
 }
 
 /**
- * Rendered by chat's ChatComposer as a caret beside the send button while a
- * turn is written and there is something to send: the button and Enter keep
- * queueing, and the caret offers the other ways to send — among them, while
- * queued messages are combined, queueing this one as a message of its own. The `background`
- * state (Send anyway over background work) is kept for callers that ask
- * before sending; the composer asks with its dialog instead, and only when
- * sending would stop the work. The destructive choice (Stop, or Send anyway)
- * is last and red, as in the background-send dialog, so a tap on the first row
- * can never stop or override anything.
+ * Rendered by chat's ChatComposer as a caret beside the send button while
+ * there is something to send and the button and Enter queue it: while a turn
+ * is written (`responding`), or while the session's background work runs and
+ * sending now would stop it (`background`). The caret offers the other ways
+ * to send — among them, while queued messages are combined, queueing this one
+ * as a message of its own. The destructive choice (Stop, or Send anyway, which
+ * sends now and stops the background work) is last and red, so a tap on the
+ * first row can never stop or override anything.
  */
 export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, supportsSideQuestions = false, supportsSteering = false, offersQueueSeparately = false, enterQueuesSeparately = false, canAbortSession = true, sendByCtrlEnter = false, className, onSelect }: ComposerSendMenuProps) {
   const { t } = useTranslation('chat');
@@ -91,18 +90,16 @@ export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, 
   const queueDescription = state === 'responding'
     ? t('sendMenu.queue.descriptionResponding', { defaultValue: 'Send when this turn ends' })
     : t('sendMenu.queue.descriptionBackground', { defaultValue: 'Send when the background work ends' });
-  // Enter only queues while a turn is written; during background work it
-  // opens the "send anyway?" confirm dialog instead, so Queue gets no hint
-  // there, matching that row's own description above.
-  const enterShortcut = state === 'responding'
-    ? (sendByCtrlEnter ? (isApplePlatform ? '⌘↵' : 'Ctrl+↵') : '↵')
-    : null;
+  const queueSeparatelyDescription = state === 'responding'
+    ? t('sendMenu.queueSeparately.description', { defaultValue: 'Send as its own message when this turn ends' })
+    : t('sendMenu.queueSeparately.descriptionBackground', { defaultValue: 'Send as its own message when the background work ends' });
+  // Enter queues in both states (the menu is only shown while it does).
+  const enterShortcut = sendByCtrlEnter ? (isApplePlatform ? '⌘↵' : 'Ctrl+↵') : '↵';
   // The hint goes on whichever queue row Enter does right now.
   const separateShortcutShown = offersQueueSeparately && enterQueuesSeparately;
   const queueShortcut = separateShortcutShown ? null : enterShortcut;
   const queueSeparatelyShortcut = separateShortcutShown ? enterShortcut : null;
-  // Esc stops a running turn; background work has no key for Send anyway,
-  // so the last row's hint follows the same gate as Queue's.
+  // Esc stops a running turn; Send anyway has no key, on purpose.
   const lastShortcut = state === 'responding' ? 'esc' : null;
 
   return (
@@ -148,7 +145,7 @@ export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, 
               isSelected={false}
               role="menuitem"
               label={t('sendMenu.queueSeparately.label', { defaultValue: 'Queue separately' })}
-              description={t('sendMenu.queueSeparately.description', { defaultValue: 'Send as its own message when this turn ends' })}
+              description={queueSeparatelyDescription}
               trailing={queueSeparatelyShortcut ? <ShortcutHint>{queueSeparatelyShortcut}</ShortcutHint> : undefined}
               onSelect={() => select('queueSeparately')}
             />
@@ -180,7 +177,7 @@ export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, 
           <ComposerMenuSeparator />
           <ComposerMenuItem
             // Background state keeps its own input-only rule: "Send anyway"
-            // does not stop anything. Only Stop (`responding`) depends on
+            // interrupts no turn. Only Stop (`responding`) depends on
             // whether the session can actually be interrupted — matching the
             // activity indicator's own Stop button, which hides for the same
             // `canInterrupt: false` case.

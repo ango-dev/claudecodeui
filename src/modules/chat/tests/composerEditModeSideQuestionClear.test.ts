@@ -37,7 +37,7 @@ const render = () => {
       currentProviderEffort: 'medium',
       // Idle: editing a sent message is only offered while idle, and idle is
       // also the state where a plain Enter sends immediately rather than
-      // opening the background-work dialog.
+      // waiting for the save & stop an edit over background work needs.
       isLoading: false,
       processingSessions: new Map() as SessionActivityMap,
       canAbortSession: false,

@@ -22,9 +22,8 @@ type PromptPresetEditorDialogProps = {
  * Rendered by chat's PromptPresetMenu to write a new preset prompt or change
  * one: its title, its text and whether every project offers it.
  *
- * Drawn like the app's other themed dialogs (BackgroundSendDialog,
- * AppDialogHost): the same layer, Escape answered here first, Cancel ahead of
- * Save. The title field takes the focus, since a preset saved from the
+ * Drawn like the app's other themed dialogs (AppDialogHost): the same
+ * layer, Escape answered here first, Cancel ahead of Save. The title field takes the focus, since a preset saved from the
  * message box arrives with its text and no name. Ctrl/Cmd+Enter saves.
  */
 export default function PromptPresetEditorDialog({

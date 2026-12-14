@@ -192,6 +192,12 @@
       "appendQueued": "Enter to add to the queued message",
       "queueSeparately": "Enter to queue it again as its own message"
     },
+    "backgroundWork": {
+      "placeholder": "Enter to queue until the background work ends",
+      "placeholderShort": "Queues until background work ends",
+      "effortQueues": "The new effort needs a new session process, so Enter queues until the background work ends",
+      "effortQueued": "Queued: the new effort needs a new session process; it will start when the background work ends"
+    },
     "clickToChangeMode": "Click to change permission mode (or press Tab in input)",
     "showAllCommands": "Show all commands",
     "clearInput": "Clear input",
@@ -289,7 +295,10 @@
     "editing": {
       "title": "Replacing an earlier message",
       "filesNotReverted": "files the agent already changed are not reverted",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "stopsBackgroundWork": "Saving restarts the session, which stops its background work.",
+      "stopsBackgroundWorkBlocked": "Not saved yet: saving this edit restarts the session, which stops its background work.",
+      "saveAndStop": "Save & stop background work"
     },
     "commands": {
       "help": "Show help documentation for Claude Code",
@@ -369,7 +378,8 @@
     },
     "queueSeparately": {
       "label": "Queue separately",
-      "description": "Send as its own message when this turn ends"
+      "description": "Send as its own message when this turn ends",
+      "descriptionBackground": "Send as its own message when the background work ends"
     },
     "steer": {
       "label": "Steer",
@@ -443,18 +453,7 @@
       "workflow": "Workflow {{name}}",
       "agent": "Agent {{description}}",
       "command": "Command {{description}}",
-      "count": "{{count}} tasks",
-      "prompt": {
-        "title": "This session still has background work running",
-        "description": "This message cannot go to the process running that work, so sending it now stops the work; anything it has not reported yet is lost. Queue it to send when the work finishes.",
-        "effortDescription": "This message uses a different reasoning effort, so it needs a new session process, which stops that work; anything it has not reported yet is lost. Queue it to send when the work finishes, or switch back to the earlier effort.",
-        "editDescription": "Editing a message restarts the session, which stops that work; anything it has not reported yet is lost.",
-        "cancel": "Cancel",
-        "queue": "Queue",
-        "sendAnyway": "Send anyway",
-        "editAnyway": "Edit anyway",
-        "sideQuestion": "Side question"
-      }
+      "count": "{{count}} tasks"
     },
     "controls": {
       "stopGeneration": "Stop Generation",

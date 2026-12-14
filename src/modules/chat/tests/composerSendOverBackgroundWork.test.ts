@@ -5,15 +5,19 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
-import type { BackgroundSendChoice, BackgroundSendPrompt, PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
+import { resetChatDrafts } from '@/shared/chatDrafts';
+import type { PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
 
 /**
  * A session whose turn has ended with background work still running keeps
  * its composer usable, and a new message goes to the process that work runs
- * under, so the work carries on. When it cannot (an edit resumes the
- * transcript partway in a new process; the server says the held process would
- * not take a message with, say, a different reasoning effort), sending stops
- * the work, so the composer asks first: send anyway, queue, or cancel.
+ * under, so the work carries on. When it cannot (the server says the held
+ * process would not take a message with, say, a different reasoning effort),
+ * sending would stop the work, so Enter queues the message instead, exactly as
+ * during a running turn, and the server sends it once the work ends. The send
+ * menu's Send anyway sends it now. An edit always restarts the session, so it
+ * is never sent on Enter: only the edit banner's explicit "Save & stop" (the
+ * menu's `send`) sends it. No dialog asks in any of these cases.
  */
 
 const PROJECT: Project = { projectId: 'project-1', displayName: 'Project One', fullPath: '/tmp/project-one' };
@@ -28,7 +32,6 @@ const backgroundOnly: SessionActivityMap = new Map([[
     background: true,
     tasks: [
       { taskId: 'w1', toolUseId: 'toolu_wf', taskType: 'local_workflow', description: 'Audit the frontend', workflowName: 'frontend-architecture-audit', startedAt: 1 },
-      { taskId: 'b1', toolUseId: 'toolu_inner', taskType: 'local_bash', description: 'Sleep for 60 seconds', startedAt: 2, nested: true },
       { taskId: 'a1', toolUseId: 'toolu_agent', taskType: 'local_agent', description: 'Survey the repo', startedAt: 3 },
     ],
   },
@@ -39,9 +42,11 @@ type SendCheck = { stopsBackgroundWork: boolean; reason: string | null } | 'fail
 let sendCheck: SendCheck = { stopsBackgroundWork: false, reason: null };
 const requests: Array<{ url: string; body: unknown }> = [];
 
-const renderComposer = (processingSessions: SessionActivityMap) => {
-  const sent: Array<{ type: string; options?: Record<string, unknown> }> = [];
-  const view = renderHook(() =>
+type Frame = { type: string; anchorId?: string; content?: string; options?: Record<string, unknown> };
+
+const renderComposer = (processingSessions: SessionActivityMap, { effort = 'medium' } = {}) => {
+  const sent: Frame[] = [];
+  const view = renderHook(({ currentEffort }: { currentEffort: string }) =>
     useChatComposerState({
       selectedProject: PROJECT,
       selectedSession: SESSION,
@@ -51,54 +56,59 @@ const renderComposer = (processingSessions: SessionActivityMap) => {
       cyclePermissionMode: () => undefined,
       resolvePermissionModeForProvider: () => 'default' as PermissionMode,
       currentProviderModel: 'test-model',
-      currentProviderEffort: 'medium',
+      currentProviderEffort: currentEffort,
       isLoading: false,
       processingSessions,
       canAbortSession: false,
+      supportsSideQuestions: true,
       tokenBudget: null,
-      sendMessage: (message) => { sent.push(message as { type: string }); },
+      sendMessage: (message) => { sent.push(message as Frame); },
       scrollToBottom: () => undefined,
       addMessage: () => undefined,
       setIsUserScrolledUp: () => undefined,
       setPendingPermissionRequests: () => undefined,
-    }),
-  );
+    }), { initialProps: { currentEffort: effort } });
   return {
     view,
     sends: () => sent.filter((message) => message.type === 'chat.send' || message.type === 'chat.edit-send'),
+    frames: () => sent,
   };
 };
 
-/** Types into the composer and submits; `answer` is the choice given if the prompt opens. */
-const submit = async (
-  processingSessions: SessionActivityMap,
-  { edit = false, answer = 'cancel' as BackgroundSendChoice } = {},
-) => {
-  const composer = renderComposer(processingSessions);
-  const { view } = composer;
-  if (edit) {
-    await act(async () => {
-      view.result.current.beginEditMessage({ type: 'user', content: 'earlier', transcriptAnchorId: 'u-anchor', timestamp: new Date() } as never);
-    });
-  }
-  await act(async () => { view.result.current.setInput('hello'); });
-  let submitting: Promise<void> = Promise.resolve();
-  let settled = false;
-  act(() => {
-    submitting = view.result.current.handleSubmit({ preventDefault: () => undefined } as never)
-      .then(() => { settled = true; });
-  });
-  // Either the send finishes, or it stops to ask.
-  await waitFor(() => assert.ok(settled || view.result.current.backgroundSendPrompt));
-  const prompt: BackgroundSendPrompt | null = view.result.current.backgroundSendPrompt;
-  if (prompt) {
-    act(() => { view.result.current.resolveBackgroundSendPrompt(answer); });
-  }
-  await act(async () => { await submitting; });
-  return { ...composer, prompt };
-};
+type View = ReturnType<typeof renderComposer>['view'];
 
 const checks = () => requests.filter((request) => request.url.includes('/send-check'));
+const queueWrites = () => requests.filter((request) => request.url.includes('/api/user/drafts/queue'));
+
+/** Waits for the composer's look-ahead send-check to settle. */
+const settlePreview = async (view: View) => {
+  await waitFor(() => assert.ok(checks().length > 0, 'the composer asks the server ahead of any send'));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  return view.result.current.backgroundSendStopReason;
+};
+
+const typeAndSubmit = async (view: View, text = 'hello') => {
+  await act(async () => { view.result.current.setInput(text); });
+  await act(async () => {
+    await view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
+  });
+};
+
+const plainEnter = () => ({
+  key: 'Enter',
+  altKey: false,
+  shiftKey: false,
+  ctrlKey: false,
+  metaKey: false,
+  preventDefault: () => undefined,
+  nativeEvent: { isComposing: false },
+} as unknown as Parameters<View['result']['current']['handleKeyDown']>[0]);
+
+const beginEdit = async (view: View) => {
+  await act(async () => {
+    view.result.current.beginEditMessage({ type: 'user', content: 'earlier', transcriptAnchorId: 'u-anchor', timestamp: new Date() } as never);
+  });
+};
 
 beforeEach(() => {
   sendCheck = { stopsBackgroundWork: false, reason: null };
@@ -112,85 +122,170 @@ beforeEach(() => {
       }
       return new Response(JSON.stringify({ success: true, data: sendCheck }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
+    if (url.includes('/api/user/drafts/queue')) {
+      return new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
     return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
   }));
+  resetChatDrafts();
   localStorage.clear();
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  resetChatDrafts();
   localStorage.clear();
 });
 
-test('a message the held process can take is sent without asking: the work carries on', async () => {
-  const { sends, prompt } = await submit(backgroundOnly);
+test('a message the held process can take is sent at once: the work carries on', async () => {
+  const { view, sends } = renderComposer(backgroundOnly);
+  assert.equal(await settlePreview(view), null, 'the composer does not offer to queue');
 
-  assert.equal(prompt, null);
-  assert.equal(sends().length, 1);
-  assert.equal(checks().length, 1, 'the server was asked');
-  const checked = checks()[0]?.body as { options: { effort?: string } } | undefined;
-  assert.equal(checked?.options.effort, 'medium', 'with the options the message would be sent with');
-});
-
-test('a message that would stop the work asks first, naming the session\'s own tasks and why', async () => {
-  sendCheck = { stopsBackgroundWork: true, reason: 'effort' };
-  const { sends, prompt, view } = await submit(backgroundOnly, { answer: 'cancel' });
-
-  assert.deepEqual(prompt, {
-    work: ['Workflow frontend-architecture-audit', 'Agent Survey the repo'],
-    reason: 'effort',
-  });
-  assert.equal(sends().length, 0, 'cancelled: nothing is sent');
-  assert.equal(view.result.current.input, 'hello', 'and the draft stays in the composer');
-  assert.equal(view.result.current.backgroundSendPrompt, null, 'the prompt closes');
-});
-
-test('send anyway sends it', async () => {
-  sendCheck = { stopsBackgroundWork: true, reason: 'effort' };
-  const { sends } = await submit(backgroundOnly, { answer: 'send' });
+  await typeAndSubmit(view);
 
   assert.equal(sends().length, 1);
   assert.equal(sends()[0]?.type, 'chat.send');
+  assert.equal(queueWrites().length, 0, 'nothing is queued');
+  const checked = checks().at(-1)?.body as { options: { effort?: string } } | undefined;
+  assert.equal(checked?.options.effort, 'medium', 'the send asked with the options the message carries');
 });
 
-test('queue puts it in the session\'s queue instead, and clears the composer', async () => {
+test('the look-ahead check tells the composer why Enter would queue, and follows the effort', async () => {
   sendCheck = { stopsBackgroundWork: true, reason: 'effort' };
-  const { sends, view } = await submit(backgroundOnly, { answer: 'queue' });
+  const { view } = renderComposer(backgroundOnly, { effort: 'high' });
+  assert.equal(await settlePreview(view), 'effort');
+
+  sendCheck = { stopsBackgroundWork: false, reason: null };
+  const before = checks().length;
+  await act(async () => { view.rerender({ currentEffort: 'medium' }); });
+  await waitFor(() => assert.equal(checks().length, before + 1, 'a new effort is checked again'));
+  await waitFor(() => assert.equal(view.result.current.backgroundSendStopReason, null));
+});
+
+test('Enter over work that sending would stop queues the message, with no dialog, and clears the composer', async () => {
+  sendCheck = { stopsBackgroundWork: true, reason: 'unavailable' };
+  const { view, sends } = renderComposer(backgroundOnly);
+  await settlePreview(view);
+
+  await act(async () => { view.result.current.setInput('hello'); });
+  await act(async () => { view.result.current.handleKeyDown(plainEnter()); });
+  await waitFor(() => assert.equal(queueWrites().length, 1));
+
+  assert.equal(sends().length, 0, 'the work is not stopped');
+  assert.equal((queueWrites()[0]?.body as { message: { content: string } } | undefined)?.message.content, 'hello');
+  assert.deepEqual(view.result.current.queuedDrafts.map((draft) => draft.content), ['hello'], 'the queued card shows it');
+  assert.equal(view.result.current.input, '');
+  assert.ok(!('backgroundSendPrompt' in view.result.current), 'the composer has no dialog to open');
+});
+
+test('a different effort queues by default too, with that effort kept on the queued message', async () => {
+  sendCheck = { stopsBackgroundWork: true, reason: 'effort' };
+  const { view, sends } = renderComposer(backgroundOnly, { effort: 'high' });
+  await settlePreview(view);
+
+  await typeAndSubmit(view);
 
   assert.equal(sends().length, 0);
-  const queued = requests.find((request) => request.url.includes('/api/user/drafts/queue'));
-  assert.equal((queued?.body as { message: { content: string } } | undefined)?.message.content, 'hello');
-  assert.deepEqual(view.result.current.queuedDrafts.map((draft) => draft.content), ['hello']);
+  const queued = queueWrites()[0]?.body as { message: { content: string; options: { effort?: string } } } | undefined;
+  assert.equal(queued?.message.content, 'hello');
+  assert.equal(queued?.message.options.effort, 'high', 'it starts at the new effort when the work ends');
+});
+
+test('a check that fails queues rather than stopping the work unasked', async () => {
+  sendCheck = 'fail';
+  const { view, sends } = renderComposer(backgroundOnly);
+  assert.equal(await settlePreview(view), 'unavailable');
+
+  await typeAndSubmit(view);
+
+  assert.equal(sends().length, 0);
+  assert.equal(queueWrites().length, 1);
+});
+
+test('Send anyway from the menu sends now, stopping the work, without asking the server again', async () => {
+  sendCheck = { stopsBackgroundWork: true, reason: 'effort' };
+  const { view, sends } = renderComposer(backgroundOnly);
+  await settlePreview(view);
+  const checksBefore = checks().length;
+
+  await act(async () => { view.result.current.setInput('hello'); });
+  await act(async () => { await view.result.current.handleSendMenuChoice('send'); });
+
+  assert.equal(sends().length, 1);
+  assert.equal(sends()[0]?.type, 'chat.send');
+  assert.equal(sends()[0]?.content, 'hello');
+  assert.equal(queueWrites().length, 0);
+  assert.equal(checks().length, checksBefore, 'the choice was made in the menu');
+});
+
+test('Queue and Queue separately from the menu queue behind the work', async () => {
+  sendCheck = { stopsBackgroundWork: true, reason: 'unavailable' };
+  const { view, sends } = renderComposer(backgroundOnly);
+  await settlePreview(view);
+
+  await act(async () => { view.result.current.setInput('first'); });
+  await act(async () => { await view.result.current.handleSendMenuChoice('queue'); });
+  await act(async () => { view.result.current.setInput('second'); });
+  await act(async () => { await view.result.current.handleSendMenuChoice('queueSeparately'); });
+
+  assert.equal(sends().length, 0);
+  const bodies = queueWrites().map((request) => (request.body as { message: { content: string; separate?: boolean } }).message);
+  assert.deepEqual(bodies.map((message) => [message.content, message.separate ?? false]), [['first', false], ['second', true]]);
+});
+
+test('Side question from the menu asks on the side: nothing is sent or queued', async () => {
+  sendCheck = { stopsBackgroundWork: true, reason: 'unavailable' };
+  const { view, sends, frames } = renderComposer(backgroundOnly);
+  await settlePreview(view);
+
+  await act(async () => { view.result.current.setInput('what does this flag do?'); });
+  await act(async () => { await view.result.current.handleSendMenuChoice('sideQuestion'); });
+
+  assert.equal(sends().length, 0);
+  assert.equal(queueWrites().length, 0);
+  assert.deepEqual(frames().map((frame) => frame.type), ['chat.side_question']);
   assert.equal(view.result.current.input, '');
 });
 
-test('a check that fails asks rather than stopping the work unasked', async () => {
-  sendCheck = 'fail';
-  const { sends, prompt } = await submit(backgroundOnly, { answer: 'cancel' });
+test('an edit over background work is never sent on Enter: the banner is asked for Save & stop', async () => {
+  const { view, sends } = renderComposer(backgroundOnly);
+  await beginEdit(view);
+  assert.equal(view.result.current.backgroundSendStopReason, 'edit', 'an edit always restarts the session');
+  assert.equal(view.result.current.editStopConfirmRequested, false);
 
-  assert.equal(prompt?.reason, 'unavailable');
-  assert.equal(sends().length, 0);
+  await act(async () => { view.result.current.setInput('changed'); });
+  await act(async () => { view.result.current.handleKeyDown(plainEnter()); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+  assert.equal(sends().length, 0, 'the work is not stopped');
+  assert.equal(queueWrites().length, 0, 'an edit cannot be queued');
+  assert.equal(view.result.current.input, 'changed', 'the edit stays in the composer');
+  assert.equal(view.result.current.editingAnchorId, 'u-anchor');
+  assert.equal(view.result.current.editStopConfirmRequested, true, 'the banner says why Enter did nothing');
 });
 
-test('editing a message while background work runs asks without a check, and offers no queue', async () => {
-  const { sends, prompt } = await submit(backgroundOnly, { edit: true, answer: 'cancel' });
+test('Save & stop (the menu\'s send) sends the edit', async () => {
+  const { view, sends } = renderComposer(backgroundOnly);
+  await beginEdit(view);
+  await act(async () => { view.result.current.setInput('changed'); });
 
-  assert.equal(prompt?.reason, 'edit');
-  assert.equal(checks().length, 0, 'an edit always restarts the session');
-  assert.equal(sends().length, 0);
-});
-
-test('editing anyway sends the edit', async () => {
-  const { sends } = await submit(backgroundOnly, { edit: true, answer: 'send' });
+  await act(async () => { await view.result.current.handleSendMenuChoice('send'); });
 
   assert.equal(sends().length, 1);
   assert.equal(sends()[0]?.type, 'chat.edit-send');
+  assert.equal(sends()[0]?.anchorId, 'u-anchor');
+  assert.equal(view.result.current.editStopConfirmRequested, false, 'the request lapses with the edit');
 });
 
-test('a session with nothing in the background sends without a check or a prompt', async () => {
-  const { sends, prompt } = await submit(new Map(), { edit: true });
+test('a session with nothing in the background sends without a check, an edit included', async () => {
+  const { view, sends } = renderComposer(new Map());
+  assert.equal(view.result.current.backgroundSendStopReason, null);
+  await beginEdit(view);
+  assert.equal(view.result.current.backgroundSendStopReason, null);
 
-  assert.equal(prompt, null);
+  await typeAndSubmit(view);
+
   assert.equal(checks().length, 0);
   assert.equal(sends().length, 1);
+  assert.equal(sends()[0]?.type, 'chat.edit-send');
 });

@@ -341,15 +341,7 @@
       "workflow": "ワークフロー {{name}}",
       "agent": "エージェント {{description}}",
       "command": "コマンド {{description}}",
-      "count": "{{count}} 個のタスク",
-      "prompt": {
-        "title": "このセッションではバックグラウンド作業がまだ実行中です",
-        "description": "新しいメッセージを送ると新しいターンが始まり、その作業は停止します。まだ報告されていない内容は失われます。作業の終了後に送るには、メッセージをキューに追加してください。",
-        "cancel": "キャンセル",
-        "queue": "キューに追加",
-        "sendAnyway": "そのまま送信",
-        "sideQuestion": "別枠の質問"
-      }
+      "count": "{{count}} 個のタスク"
     },
     "controls": {
       "stopGeneration": "Stop Generation",

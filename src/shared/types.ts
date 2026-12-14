@@ -945,15 +945,6 @@ export type PendingSteer = {
  */
 export type SteerOutcome = 'accepted' | 'refused' | 'delivered';
 
-/** The answer to the prompt shown when sending would stop a session's background work: send now (stopping that work), queue the message until it would not, ask a side question instead, or do nothing. */
-export type BackgroundSendChoice = 'send' | 'queue' | 'sideQuestion' | 'cancel';
-
-/** An open background-work send prompt: the session's own background tasks as display strings, and why sending would stop them. */
-export type BackgroundSendPrompt = {
-  work: string[];
-  reason: BackgroundStopReason;
-};
-
 /** A long paste the chat composer shows as a card instead of in the message box; it is sent as a `.txt` file attachment (inline only after a typed slash command or in a scheduled message). */
 export type PastedText = {
   /** Identifies the card while it is edited or removed. */

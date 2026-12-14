@@ -349,15 +349,7 @@
       "workflow": "İş akışı {{name}}",
       "agent": "Ajan {{description}}",
       "command": "Komut {{description}}",
-      "count": "{{count}} görev",
-      "prompt": {
-        "title": "Bu oturumda hâlâ arka planda çalışan iş var",
-        "description": "Yeni bir mesaj yeni bir tur başlatır ve o işi durdurur; henüz bildirmediği her şey kaybolur. Mesajı sıraya alırsanız iş bitince gönderilir.",
-        "cancel": "İptal",
-        "queue": "Sıraya al",
-        "sendAnyway": "Yine de gönder",
-        "sideQuestion": "Ara soru"
-      }
+      "count": "{{count}} görev"
     },
     "controls": {
       "stopGeneration": "Üretmeyi Durdur",

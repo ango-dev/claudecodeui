@@ -280,15 +280,7 @@
       "workflow": "워크플로 · {{name}}",
       "agent": "에이전트 · {{description}}",
       "command": "명령 · {{description}}",
-      "count": "작업 {{count}}개",
-      "prompt": {
-        "title": "이 세션에 실행 중인 백그라운드 작업이 있습니다",
-        "description": "새 메시지를 보내면 새 응답이 시작되면서 백그라운드 작업이 중지됩니다. 아직 보고되지 않은 결과는 사라집니다. 작업이 끝난 뒤 보내려면 전송을 예약하세요.",
-        "cancel": "취소",
-        "queue": "예약 전송",
-        "sendAnyway": "지금 전송",
-        "sideQuestion": "별도 질문"
-      }
+      "count": "작업 {{count}}개"
     }
   },
   "projectSelection": {

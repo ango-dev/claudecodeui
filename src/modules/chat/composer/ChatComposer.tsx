@@ -14,9 +14,10 @@ import { EraserIcon, PlusIcon, Loader2, ArrowUpIcon, PencilIcon } from 'lucide-r
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
+import { isPhoneSizedScreen } from '@/shared/hooks/useDeviceSettings';
 import { PopoverSurface } from '@/shared/ui';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
-import type { AttachmentRejection, BackgroundSendChoice, BackgroundSendPrompt, PastedText, PendingSteer, QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption, LLMProvider } from '@/shared/types';
+import type { AttachmentRejection, BackgroundStopReason, PastedText, PendingSteer, QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption, LLMProvider } from '@/shared/types';
 import { formatShortcut, isQueuedDraftSentAlone, pastedTextFileName } from '@/shared/utils';
 import {
   PromptInput,
@@ -37,7 +38,6 @@ import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequests
 import TokenUsageSummary from '@/modules/chat/composer/TokenUsageSummary';
 import QueuedMessageRow from '@/modules/chat/composer/QueuedMessageRow';
 import SteeredMessageCard from '@/modules/chat/composer/SteeredMessageCard';
-import BackgroundSendDialog from '@/modules/chat/composer/BackgroundSendDialog';
 import PastedTextAttachment from '@/modules/chat/composer/PastedTextAttachment';
 import { ScheduleMessagePopover } from '@/modules/chat/composer/ScheduleMessagePopover';
 import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageList';
@@ -87,9 +87,10 @@ type ChatComposerProps = {
   slashCommandsCount: number;
   onSubmit: (event: FormEvent<HTMLFormElement> | MouseEvent<HTMLButtonElement> | TouchEvent<HTMLButtonElement>) => void;
   isDragActive: boolean;
-  /** Open while a send that would stop the session's background work waits for the user's choice. */
-  backgroundSendPrompt: BackgroundSendPrompt | null;
-  onResolveBackgroundSendPrompt: (choice: BackgroundSendChoice) => void;
+  /** Why a message sent now would stop the session's background work (null when it would not, or there is none): Enter and the button then queue it, and the send menu offers Send anyway; `edit` asks for the edit banner's explicit "Save & stop" instead. Optional so callers without background work need not pass it. */
+  backgroundSendStopReason?: BackgroundStopReason | null;
+  /** An Enter (or send-button press) on an edit was held back because saving it would stop the background work; the edit banner says so louder. */
+  editStopConfirmRequested?: boolean;
   /** Messages queued behind the running turn, oldest (sent next) first. */
   queuedDrafts: QueuedDraft[];
   /** Set while the composer is replacing an already-sent message. */
@@ -107,9 +108,9 @@ type ChatComposerProps = {
   onDeleteAllQueuedDrafts: () => void;
   /** The composer holds a message pulled back from one queued separately, so Enter queues it separately again; changes the Enter hint while combining. */
   requeuesSeparately?: boolean;
-  /** Handle send menu choices (queue, queue separately, steer, side question). */
+  /** Handle send menu choices (queue, queue separately, steer, side question, send anyway); the edit banner's "Save & stop" is its `send`. */
   onSendMenuChoice?: (choice: 'queue' | 'queueSeparately' | 'steer' | 'sideQuestion' | 'send') => void;
-  /** False until the capability matrix has loaded, or for a provider it does not list; passed through to the send menu and the background-send dialog so neither offers a side question that would be refused. */
+  /** False until the capability matrix has loaded, or for a provider it does not list; passed through to the send menu so it does not offer a side question that would be refused. */
   supportsSideQuestions?: boolean;
   /** Whether the provider can take a message into a running turn; gates the send menu's Steer row the same way `supportsSideQuestions` gates its row. */
   supportsSteering?: boolean;
@@ -191,8 +192,8 @@ export default function ChatComposer({
   onShowTokenUsage,
   onSubmit,
   isDragActive,
-  backgroundSendPrompt,
-  onResolveBackgroundSendPrompt,
+  backgroundSendStopReason = null,
+  editStopConfirmRequested = false,
   queuedDrafts,
   isEditingSentMessage,
   onCancelEditMessage,
@@ -326,15 +327,39 @@ export default function ChatComposer({
   const stackTouchesActivityTab = hasActivityIndicator && scheduledMessages.length === 0 && !isEditingSentMessage && !hasQueuedStrip;
 
   // Enter while a reply is running always adds another message to the queue;
-  // combined, it joins the message already waiting there.
+  // combined, it joins the message already waiting there. It queues the same
+  // way over background work that sending now would stop (the process holding
+  // it cannot take the message): the server sends it once the work ends.
   // Anything to send besides the typed text: attached files or pasted texts.
   const hasAttachments = attachedFiles.length > 0 || pastedTexts.length > 0;
   const hasAnyInput = Boolean(input.trim() || hasAttachments);
-  const canQueueDraft = isLoading && hasAnyInput;
-  // While a reply is running, a caret beside the queue button opens the
-  // other ways to send: steer it into the turn, ask it on the side, or stop.
+  // An edit cannot be queued: it has its own "Save & stop" in the edit banner.
+  const queuesBehindBackgroundWork = !isLoading
+    && !isEditingSentMessage
+    && backgroundSendStopReason !== null
+    && backgroundSendStopReason !== 'edit';
+  const editStopsBackgroundWork = isEditingSentMessage && backgroundSendStopReason === 'edit';
+  const canQueueDraft = (isLoading || queuesBehindBackgroundWork) && hasAnyInput;
+  // While a reply is running, or Enter queues behind background work, a caret
+  // beside the queue button opens the other ways to send: steer it into the
+  // turn, ask it on the side, or (last, red) stop the turn or send anyway.
   // Enter and the button itself keep queueing.
   const showsSendMenu = canQueueDraft && !isRecording && !isTranscribing;
+  // Why Enter queues while the session looks idle is not obvious when the
+  // cause is the effort the user just picked, so a line by the effort chip
+  // says so, once there is something it applies to.
+  const effortNeedsNewProcess = queuesBehindBackgroundWork && backgroundSendStopReason === 'effort';
+  const effortQueueNote = !effortNeedsNewProcess
+    ? null
+    : queuedDrafts.length > 0
+      ? t('input.backgroundWork.effortQueued', {
+        defaultValue: 'Queued: the new effort needs a new session process; it will start when the background work ends',
+      })
+      : hasAnyInput
+        ? t('input.backgroundWork.effortQueues', {
+          defaultValue: 'The new effort needs a new session process, so Enter queues until the background work ends',
+        })
+        : null;
   // Only while combining does Enter's queueing differ from Queue separately:
   // with combining off every queued message is already its own turn.
   const enterQueuesSeparately = combineQueuedMessages && requeuesSeparately;
@@ -365,6 +390,14 @@ export default function ChatComposer({
     : isLoading && !isRecording && !isTranscribing
       ? t('input.stop')
       : t('input.send');
+
+  // With nothing typed yet, the placeholder is where Enter's queueing shows.
+  // A phone's one-line box (where the button, not Enter, sends) gets the short form.
+  const composerPlaceholder = !queuesBehindBackgroundWork
+    ? placeholder
+    : isPhoneSizedScreen()
+      ? t('input.backgroundWork.placeholderShort', { defaultValue: 'Queues until background work ends' })
+      : t('input.backgroundWork.placeholder', { defaultValue: 'Enter to queue until the background work ends' });
 
   const queuedMessages = (
     <QueuedMessageRow
@@ -406,29 +439,55 @@ export default function ChatComposer({
       />
 
       {isEditingSentMessage && (
-        <div className="chat-composer-width mx-auto mb-2 flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
-          <PencilIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-          <span className="min-w-0 flex-1">
-            {t('composer.editing.title')}
-            {' — '}
-            <span className="text-muted-foreground">{t('composer.editing.filesNotReverted')}</span>
-          </span>
-          <button
-            type="button"
-            onClick={onCancelEditMessage}
-            className="shrink-0 rounded-md px-2 py-1 font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          >
-            {t('composer.editing.cancel')}
-          </button>
+        <div
+          data-testid="composer-edit-banner"
+          className="chat-composer-width mx-auto mb-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+        >
+          <div className="flex items-center gap-2">
+            <PencilIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span className="min-w-0 flex-1">
+              {t('composer.editing.title')}
+              {' — '}
+              <span className="text-muted-foreground">{t('composer.editing.filesNotReverted')}</span>
+            </span>
+            <button
+              type="button"
+              onClick={onCancelEditMessage}
+              className="shrink-0 rounded-md px-2 py-1 font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              {t('composer.editing.cancel')}
+            </button>
+          </div>
+          {/* Saving an edit restarts the session, which stops its background
+              work. Enter and the send button never do that: only this red
+              button sends the edit, and the note says why they did nothing
+              when they were tried. */}
+          {editStopsBackgroundWork && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 pl-[1.375rem]">
+              <span
+                role="status"
+                className={`min-w-0 flex-1 basis-48 ${editStopConfirmRequested ? 'font-medium text-destructive' : 'text-muted-foreground'}`}
+              >
+                {editStopConfirmRequested
+                  ? t('composer.editing.stopsBackgroundWorkBlocked', {
+                    defaultValue: 'Not saved yet: saving this edit restarts the session, which stops its background work.',
+                  })
+                  : t('composer.editing.stopsBackgroundWork', {
+                    defaultValue: 'Saving restarts the session, which stops its background work.',
+                  })}
+              </span>
+              <button
+                type="button"
+                disabled={!hasAnyInput}
+                onClick={() => onSendMenuChoice?.('send')}
+                className="shrink-0 rounded-md bg-destructive px-2 py-1 font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 disabled:pointer-events-none disabled:opacity-50"
+              >
+                {t('composer.editing.saveAndStop', { defaultValue: 'Save & stop background work' })}
+              </button>
+            </div>
+          )}
         </div>
       )}
-
-      <BackgroundSendDialog
-        prompt={backgroundSendPrompt}
-        supportsSideQuestions={supportsSideQuestions}
-        hasText={Boolean(input.trim())}
-        onResolve={onResolveBackgroundSendPrompt}
-      />
 
       {/* Separate-turns mode: the queued strip stands on its own above the box. */}
       {!combineQueuedMessages && queuedMessages}
@@ -595,7 +654,7 @@ export default function ChatComposer({
               onFocus={() => onInputFocusChange?.(true)}
               onBlur={() => onInputFocusChange?.(false)}
               onInput={onTextareaInput}
-              placeholder={placeholder}
+              placeholder={composerPlaceholder}
               // One line when empty, like Claude Code; it still grows as you type.
               rows={1}
               // Room for the send button, and the send-options caret beside it while a reply runs.
@@ -605,7 +664,7 @@ export default function ChatComposer({
 
             {showsSendMenu && (
               <ComposerSendMenu
-                state="responding"
+                state={isLoading ? 'responding' : 'background'}
                 hasInput={hasAnyInput}
                 hasText={Boolean(input.trim())}
                 canAbortSession={canAbortSession}
@@ -744,8 +803,20 @@ export default function ChatComposer({
 
           </div>
 
+          {effortQueueNote && (
+            // By the effort chip, on every screen size: the reason Enter
+            // queues, which the session itself does not show.
+            <div
+              data-testid="composer-effort-queue-note"
+              className="order-last basis-full px-2 text-right text-[11px] leading-4 text-muted-foreground"
+            >
+              {effortQueueNote}
+            </div>
+          )}
+
           {/* The keyboard-help line is hidden in this fork; only the queue
-              hint shown while a reply is running remains. */}
+              hint shown while a reply is running, or while Enter queues
+              behind background work, remains. */}
           {canQueueDraft && (
             <div className="order-last hidden basis-full px-2 text-center text-xs leading-4 text-muted-foreground/50 touch:!hidden lg:block">
               {submitHint}

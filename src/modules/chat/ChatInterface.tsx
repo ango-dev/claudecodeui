@@ -301,8 +301,8 @@ function ChatInterface({
     openAttachmentPicker,
     handleSubmit,
     handleSendMenuChoice,
-    backgroundSendPrompt,
-    resolveBackgroundSendPrompt,
+    backgroundSendStopReason,
+    editStopConfirmRequested,
     queuedDrafts,
     editQueuedDraft,
     deleteQueuedDraft,
@@ -818,8 +818,8 @@ function ChatInterface({
           slashCommandsCount={slashCommandsCount}
           onSubmit={handleSubmit}
           isDragActive={isDragActive}
-          backgroundSendPrompt={backgroundSendPrompt}
-          onResolveBackgroundSendPrompt={resolveBackgroundSendPrompt}
+          backgroundSendStopReason={backgroundSendStopReason}
+          editStopConfirmRequested={editStopConfirmRequested}
           queuedDrafts={queuedDrafts}
           onEditQueuedDraft={editQueuedDraft}
           onDeleteQueuedDraft={deleteQueuedDraft}

@@ -102,8 +102,8 @@ beforeEach(() => {
     if (String(url) === '/api/providers/sessions' && init?.method === 'POST') {
       return new Promise<Response>((resolve) => { pendingCreates.push({ resolve }); });
     }
-    // The composer asks before a send that would stop background work; this
-    // server says it would, so the background-work dialog opens.
+    // The composer asks the server whether a send would stop background
+    // work; this server says it would, so the message is queued instead.
     if (String(url).endsWith('/send-check') && init?.method === 'POST') {
       return Promise.resolve(jsonResponse({ data: { stopsBackgroundWork: true, reason: 'unavailable' } }));
     }
@@ -159,7 +159,7 @@ test('a new chat is still cleaned up once it has its session id', async () => {
   assert.equal(readDraftText('session-new'), '');
 });
 
-test('a side question asked for the sending chat after a chat switch leaves the open chat alone', async () => {
+test('a message queued behind background work after a chat switch leaves the open chat alone', async () => {
   const { view, chatSends } = renderComposer(SESSION_A, backgroundInA);
   await act(async () => {
     view.result.current.setInput('from a');
@@ -169,11 +169,9 @@ test('a side question asked for the sending chat after a chat switch leaves the 
   await act(async () => { view.rerender({ session: SESSION_B }); });
   await act(async () => { view.result.current.setInput('typed in b'); });
   await release(pendingUploads, { attachments: [{ id: 'asset-a' }] });
-  assert.ok(view.result.current.backgroundSendPrompt, 'the background-work dialog asks about the send');
-  await act(async () => { view.result.current.resolveBackgroundSendPrompt('sideQuestion'); });
 
-  assert.deepEqual(chatSends(), [], 'a side question is not a turn');
-  assert.equal(readDraftText('session-a'), '', 'the asking chat\'s draft is cleared');
+  assert.deepEqual(chatSends(), [], 'sending would stop the work, so it is queued');
+  assert.equal(readDraftText('session-a'), '', 'the queuing chat\'s draft is cleared');
   assert.equal(view.result.current.input, 'typed in b', 'the open chat keeps its text');
   assert.equal(readDraftText('session-b'), 'typed in b', 'and its draft');
 });
@@ -270,7 +268,7 @@ test('a send finishing after a chat switch keeps text edited meanwhile in the ch
   assert.equal(readDraftText('session-a'), 'edited in a');
 });
 
-test('a side question finishing after a chat switch keeps text edited meanwhile in the chat it came from', async () => {
+test('a queue behind background work finishing after a chat switch keeps text edited meanwhile in the chat it came from', async () => {
   const { view } = renderComposer(SESSION_A, backgroundInA);
   await act(async () => {
     view.result.current.setInput('from a');
@@ -282,7 +280,6 @@ test('a side question finishing after a chat switch keeps text edited meanwhile 
   await act(async () => { view.result.current.setInput('edited in a'); });
   await act(async () => { view.rerender({ session: SESSION_B }); });
   await release(pendingUploads, { attachments: [{ id: 'asset-a' }] });
-  await act(async () => { view.result.current.resolveBackgroundSendPrompt('sideQuestion'); });
 
   assert.equal(readDraftText('session-a'), 'edited in a');
 });

@@ -7,14 +7,13 @@ import '@/modules/i18n';
 import ComposerSendMenu from '@/modules/chat/composer/ComposerSendMenu';
 
 /**
- * While something runs, the send button stops being a one-tap Stop and opens
- * a menu with the choices that make sense in that state. The destructive one
- * is last and red, as in the background-send dialog, so a tap on the first
- * row can never stop anything.
+ * While a turn is written, or background work runs that sending now would
+ * stop, Enter queues and a caret opens a menu with the other choices that make
+ * sense in that state. The destructive one is last and red, so a tap on the
+ * first row can never stop anything.
  *
- * The props are the narrowest guess at the component's interface: which
- * state it is drawn for, whether the composer holds input, and one callback
- * that names the choice — the same shape as the dialog's `onResolve`.
+ * The props: which state it is drawn for, whether the composer holds input,
+ * and one callback that names the choice.
  */
 
 type SendMenuState = 'responding' | 'background';
@@ -240,8 +239,8 @@ test('without the supportsSideQuestions prop, the menu has no side-question row'
 });
 
 // The hint names the key that actually performs the row's action in that
-// state: Enter queues or stops while a turn runs, but during background
-// work Enter only opens a confirm dialog, so Queue and Send anyway get none.
+// state: Enter queues in both, Esc stops a running turn, and Send anyway has
+// no key on purpose.
 const hintOf = (row: HTMLElement) => row.querySelector('kbd')?.textContent ?? null;
 const hintClass = (row: HTMLElement) => row.querySelector('kbd')?.className ?? '';
 
@@ -263,11 +262,11 @@ test('with "send with Ctrl+Enter" on, Queue hints the Ctrl/⌘ form instead', ()
   assert.match(hintOf(item(menu, 'Queue')) ?? '', /^(Ctrl\+↵|⌘↵)$/);
 });
 
-test('while only background work runs, Queue and Send anyway carry no key hint', () => {
+test('while background work runs that sending would stop, Queue hints Enter and Send anyway carries no key hint', () => {
   renderMenu('background', true);
   const menu = open();
 
-  assert.equal(hintOf(item(menu, 'Queue')), null);
+  assert.equal(hintOf(item(menu, 'Queue')), '↵', 'Enter queues behind the work');
   assert.equal(hintOf(item(menu, 'Send anyway')), null);
   // Side question's own shortcut is unaffected by the menu's state.
   assert.match(hintOf(item(menu, 'Side question')) ?? '', /^(⌥↵|Alt\+↵)$/);
@@ -342,4 +341,11 @@ test('when Enter queues separately, the Enter hint moves to Queue separately', (
   const menu = open();
   assert.equal(hintOf(item(menu, 'Queue')), null);
   assert.equal(hintOf(item(menu, 'Queue separately')), '↵');
+});
+
+test('over background work, Queue separately says it waits for the work, not a turn', () => {
+  renderWithQueueSeparately('background', true);
+  const menu = open();
+  assert.match(item(menu, 'Queue separately').textContent ?? '', /Send as its own message when the background work ends/);
+  assert.deepEqual(items(menu).map(labelOf), ['Queue', 'Queue separately', 'Side question', 'Send anyway']);
 });

@@ -66,8 +66,6 @@ const props = (overrides: Partial<Props>): Props => ({
   combineQueuedMessages: true,
   onEditAllQueuedDrafts: () => undefined,
   onDeleteAllQueuedDrafts: () => undefined,
-  backgroundSendPrompt: null,
-  onResolveBackgroundSendPrompt: () => undefined,
   isEditingSentMessage: false,
   onCancelEditMessage: () => undefined,
   scheduledMessages: [],

@@ -151,6 +151,12 @@
       "appendQueued": "Enter 添加到排队消息",
       "queueSeparately": "Enter 将其重新作为单独消息排队"
     },
+    "backgroundWork": {
+      "placeholder": "按 Enter 排队，后台任务结束后发送",
+      "placeholderShort": "后台任务结束前会排队",
+      "effortQueues": "新的推理强度需要新的会话进程，因此按 Enter 会排队，直到后台任务结束",
+      "effortQueued": "已排队：新的推理强度需要新的会话进程，将在后台任务结束后开始"
+    },
     "clickToChangeMode": "点击更改权限模式（或在输入框中按 Tab）",
     "showAllCommands": "显示所有命令",
     "clearInput": "清空输入",
@@ -303,15 +309,7 @@
       "workflow": "工作流 {{name}}",
       "agent": "智能体 {{description}}",
       "command": "命令 {{description}}",
-      "count": "{{count}} 个任务",
-      "prompt": {
-        "title": "此会话仍有后台任务正在运行",
-        "description": "发送新消息会开始新一轮对话，并停止这些后台任务；尚未返回的结果将丢失。可将消息加入队列，等任务结束后再发送。",
-        "cancel": "取消",
-        "queue": "排队发送",
-        "sendAnyway": "仍然发送",
-        "sideQuestion": "临时提问"
-      }
+      "count": "{{count}} 个任务"
     }
   },
   "projectSelection": {
@@ -369,7 +367,10 @@
     "editing": {
       "title": "正在替换先前的消息",
       "filesNotReverted": "已修改的文件不会被还原",
-      "cancel": "取消"
+      "cancel": "取消",
+      "stopsBackgroundWork": "保存会重启会话，从而停止其后台任务。",
+      "stopsBackgroundWorkBlocked": "尚未保存：保存此编辑会重启会话，从而停止其后台任务。",
+      "saveAndStop": "保存并停止后台任务"
     },
     "reasoning": "推理强度",
     "model": "模型",
@@ -477,7 +478,8 @@
     },
     "queueSeparately": {
       "label": "单独排队",
-      "description": "本轮回复结束后作为单独消息发送"
+      "description": "本轮回复结束后作为单独消息发送",
+      "descriptionBackground": "后台任务结束后作为单独消息发送"
     },
     "steer": {
       "label": "追加指令",

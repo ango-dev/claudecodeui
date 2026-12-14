@@ -813,7 +813,7 @@ test('a message sent while the CLI relays a finished task settles on its own res
 // Monitor, ScheduleWakeup and CronCreate report no task, so the process is held
 // on the static rule with an empty tracker. That hold is still background work:
 // a send the held process cannot take would drop the pending wake-up, so the
-// preview says so (and the BackgroundSendDialog asks), and the hold is listed.
+// preview says so (and the composer queues the message), and the hold is listed.
 test('a hold with no tracked task (ScheduleWakeup) still counts as background work', async () => {
   await withTwoRuns(async ({ cwd, first, firstSent, startFirst }) => {
     const firstRun = startFirst({ effort: 'high' });

@@ -16,8 +16,9 @@ import type { PermissionMode, Project, ProjectSession, SessionActivityMap } from
  *   composer's own `sendMessage`, on the composer's current model so the fork
  *   stays on the session's prompt cache. It never sends `chat.send` and never
  *   queues, so the session itself never sees the question.
- * - Queue and Send anyway are the background-work answers given in advance,
- *   so the dialog that would ask them does not open.
+ * - Queue and Send anyway settle what happens to background work up front:
+ *   Queue queues, Send anyway sends now. Enter over work that sending would
+ *   stop queues, as during a running turn; no dialog asks.
  * - `/btw <question>` goes to the side question in every state that has a
  *   session, before the in-flight queue would take it.
  *
@@ -78,9 +79,6 @@ const render = ({ isLoading, processingSessions, supportsSideQuestions = true }:
 }) => {
   const sent: Frame[] = [];
   const added: AddedRow[] = [];
-  // Every prompt the hook ever exposed, so a dialog that opened and closed
-  // again between two assertions is still caught.
-  const promptsSeen: unknown[] = [];
   const view = renderHook(() => {
     const state = useChatComposerState({
       selectedProject: PROJECT,
@@ -103,12 +101,11 @@ const render = ({ isLoading, processingSessions, supportsSideQuestions = true }:
       setIsUserScrolledUp: () => undefined,
       setPendingPermissionRequests: () => undefined,
     });
-    if (state.backgroundSendPrompt) promptsSeen.push(state.backgroundSendPrompt);
     return state as ComposerState;
   });
   const of = (type: string) => sent.filter((message) => message.type === type);
   const types = () => sent.map((message) => message.type);
-  return { view, of, types, promptsSeen, added };
+  return { view, of, types, added };
 };
 
 type View = ReturnType<typeof render>['view'];
@@ -127,13 +124,18 @@ const submit = async (view: View) => {
   await act(async () => {
     await Promise.race([pending, new Promise((resolve) => setTimeout(resolve, 200))]);
   });
-  // A background-work dialog holds the submit until it is answered. Answer it,
-  // so a submit that wrongly asked fails on the assertions, not on a timeout.
-  if (view.result.current.backgroundSendPrompt) {
-    act(() => { view.result.current.resolveBackgroundSendPrompt('cancel'); });
-  }
   await act(async () => { await pending; });
 };
+
+const plainEnterKey = () => ({
+  key: 'Enter',
+  altKey: false,
+  shiftKey: false,
+  ctrlKey: false,
+  metaKey: false,
+  preventDefault: () => undefined,
+  nativeEvent: { isComposing: false },
+} as unknown as Parameters<View['result']['current']['handleKeyDown']>[0]);
 
 const assertOneSideQuestion = (frames: Frame[], question: string) => {
   assert.equal(frames.length, 1, 'exactly one chat.side_question frame');
@@ -147,7 +149,7 @@ const assertOneSideQuestion = (frames: Frame[], question: string) => {
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     // The server's answer to "would sending now stop the background work?":
-    // yes, so a send over background work asks first, as it does when the
+    // yes, so a send over background work queues, as it does when the
     // process holding that work cannot take the message.
     if (String(url).includes('/send-check') && init?.method === 'POST') {
       return new Response(JSON.stringify({ success: true, data: { stopsBackgroundWork: true, reason: 'unavailable' } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -169,7 +171,7 @@ for (const [name, state] of [
   ['while only background work runs', { isLoading: false, processingSessions: backgroundOnly }],
 ] as const) {
   test(`Side question from the send menu ${name} sends one chat.side_question on the current model, and nothing else`, async () => {
-    const { view, of, types, promptsSeen } = render(state);
+    const { view, of, types } = render(state);
     await act(async () => { view.result.current.setInput('what does this flag do?'); });
 
     await choose(view, 'sideQuestion');
@@ -178,39 +180,29 @@ for (const [name, state] of [
     assert.deepEqual(types(), ['chat.side_question'], 'the session never sees the question: no send, abort or stop');
     assert.equal(appendQueuedMessage.mock.calls.length, 0, 'and nothing is queued');
     assert.deepEqual(view.result.current.queuedDrafts, []);
-    assert.equal(promptsSeen.length, 0, 'no background-work dialog');
     assert.equal(view.result.current.input, '', 'the composer is cleared');
   });
 }
 
-test('Side question in the background-work dialog sends one chat.side_question on the current model, and nothing else', async () => {
-  const { view, of, types } = render({ isLoading: false, processingSessions: backgroundOnly });
+test('plain Enter over background work that sending would stop queues it, not a side question', async () => {
+  const { view, of } = render({ isLoading: false, processingSessions: backgroundOnly });
   await act(async () => { view.result.current.setInput('hello'); });
 
-  let pending!: Promise<void>;
-  act(() => {
-    pending = view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
-  });
-  await waitFor(() => assert.ok(view.result.current.backgroundSendPrompt !== null, 'the dialog asks'));
-  await act(async () => {
-    view.result.current.resolveBackgroundSendPrompt('sideQuestion' as never);
-    await pending;
-  });
+  await act(async () => { view.result.current.handleKeyDown(plainEnterKey()); });
+  await waitFor(() => assert.equal(appendQueuedMessage.mock.calls.length, 1, 'queued'));
 
-  assertOneSideQuestion(of('chat.side_question'), 'hello');
-  assert.deepEqual(types(), ['chat.side_question'], 'no chat.send, abort or stop');
-  assert.equal(appendQueuedMessage.mock.calls.length, 0, 'nothing is queued');
-  assert.deepEqual(view.result.current.queuedDrafts, []);
-  assert.equal(view.result.current.input, '', 'the composer is cleared');
+  assert.equal(appendQueuedMessage.mock.calls[0]?.[0], 'session-1');
+  assert.equal(of('chat.send').length, 0, 'the work is not stopped');
+  assert.equal(of('chat.side_question').length, 0);
+  assert.equal(view.result.current.input, '');
 });
 
-test('Queue from the send menu over background work queues without opening the dialog', async () => {
-  const { view, of, promptsSeen } = render({ isLoading: false, processingSessions: backgroundOnly });
+test('Queue from the send menu over background work queues', async () => {
+  const { view, of } = render({ isLoading: false, processingSessions: backgroundOnly });
   await act(async () => { view.result.current.setInput('hello'); });
 
   await choose(view, 'queue');
 
-  assert.equal(promptsSeen.length, 0, 'the choice was already made in the menu');
   assert.equal(appendQueuedMessage.mock.calls.length, 1);
   assert.equal(appendQueuedMessage.mock.calls[0]?.[0], 'session-1');
   assert.equal(of('chat.send').length, 0);
@@ -219,24 +211,22 @@ test('Queue from the send menu over background work queues without opening the d
 });
 
 test('Queue from the send menu while a turn is written queues the message', async () => {
-  const { view, of, promptsSeen } = render({ isLoading: true, processingSessions: responding });
+  const { view, of } = render({ isLoading: true, processingSessions: responding });
   await act(async () => { view.result.current.setInput('hello'); });
 
   await choose(view, 'queue');
 
-  assert.equal(promptsSeen.length, 0);
   assert.equal(appendQueuedMessage.mock.calls.length, 1);
   assert.equal(of('chat.send').length, 0);
   assert.equal(of('chat.side_question').length, 0);
 });
 
-test('Send anyway from the send menu sends without opening the dialog', async () => {
-  const { view, of, promptsSeen } = render({ isLoading: false, processingSessions: backgroundOnly });
+test('Send anyway from the send menu over background work sends now', async () => {
+  const { view, of } = render({ isLoading: false, processingSessions: backgroundOnly });
   await act(async () => { view.result.current.setInput('hello'); });
 
   await choose(view, 'send');
 
-  assert.equal(promptsSeen.length, 0, 'the choice was already made in the menu');
   assert.equal(of('chat.send').length, 1);
   assert.equal(of('chat.side_question').length, 0);
   assert.equal(appendQueuedMessage.mock.calls.length, 0);
@@ -248,7 +238,7 @@ for (const [name, state] of [
   ['while idle, in a session', { isLoading: false, processingSessions: new Map() as SessionActivityMap }],
 ] as const) {
   test(`/btw <question> ${name} goes to the side question`, async () => {
-    const { view, of, types, promptsSeen } = render(state);
+    const { view, of, types } = render(state);
     await act(async () => { view.result.current.setInput('/btw why is this test slow?'); });
 
     await submit(view);
@@ -257,7 +247,6 @@ for (const [name, state] of [
     assert.deepEqual(types(), ['chat.side_question'], 'not sent as a turn, and nothing stopped');
     assert.equal(appendQueuedMessage.mock.calls.length, 0, 'not queued');
     assert.deepEqual(view.result.current.queuedDrafts, []);
-    assert.equal(promptsSeen.length, 0, 'no background-work dialog');
     assert.equal(view.result.current.input, '');
   });
 }
@@ -290,7 +279,7 @@ for (const [name, state] of [
   ['while idle, in a session', { isLoading: false, processingSessions: new Map() as SessionActivityMap }],
 ] as const) {
   test(`Option/Alt+Enter ${name} sends one chat.side_question and does not queue or send a turn`, async () => {
-    const { view, of, types, promptsSeen } = render(state);
+    const { view, of, types } = render(state);
     await act(async () => { view.result.current.setInput('what does this flag do?'); });
 
     await act(async () => { view.result.current.handleKeyDown(altEnter()); });
@@ -299,7 +288,6 @@ for (const [name, state] of [
     assert.deepEqual(types(), ['chat.side_question'], 'no chat.send, no queue, nothing stopped');
     assert.equal(appendQueuedMessage.mock.calls.length, 0, 'not queued');
     assert.deepEqual(view.result.current.queuedDrafts, []);
-    assert.equal(promptsSeen.length, 0, 'no background-work dialog');
     assert.equal(view.result.current.input, '', 'the composer is cleared');
   });
 
@@ -309,7 +297,7 @@ for (const [name, state] of [
   // either. It used to write the "cannot answer side questions" error row
   // into the transcript for a keypress the agent never saw.
   test(`Option/Alt+Enter ${name} without side-question support does nothing: no frame, no error row, input kept`, async () => {
-    const { view, types, promptsSeen, added } = render({ ...state, supportsSideQuestions: false });
+    const { view, types, added } = render({ ...state, supportsSideQuestions: false });
     await act(async () => { view.result.current.setInput('what does this flag do?'); });
 
     await act(async () => { view.result.current.handleKeyDown(altEnter()); });
@@ -317,7 +305,6 @@ for (const [name, state] of [
     assert.deepEqual(types(), [], 'no side-question frame, no turn, nothing stopped');
     assert.equal(appendQueuedMessage.mock.calls.length, 0, 'not queued');
     assert.deepEqual(view.result.current.queuedDrafts, []);
-    assert.equal(promptsSeen.length, 0, 'no background-work dialog');
     assert.equal(view.result.current.input, 'what does this flag do?', 'the typed text stays');
     assert.deepEqual(added, [], 'nothing is added to the transcript');
   });
@@ -430,7 +417,7 @@ for (const [name, state] of [
   ['while idle, in a session', { isLoading: false, processingSessions: new Map() as SessionActivityMap }],
 ] as const) {
   test(`/btw <question> ${name} without side-question support sends nothing, keeps the input and says why`, async () => {
-    const { view, types, promptsSeen, added } = render({ ...state, supportsSideQuestions: false });
+    const { view, types, added } = render({ ...state, supportsSideQuestions: false });
     await act(async () => { view.result.current.setInput('/btw why is this test slow?'); });
 
     await submit(view);
@@ -438,7 +425,6 @@ for (const [name, state] of [
     assert.deepEqual(types(), [], 'no side-question frame, no turn, nothing stopped');
     assert.equal(appendQueuedMessage.mock.calls.length, 0, 'not queued');
     assert.deepEqual(view.result.current.queuedDrafts, []);
-    assert.equal(promptsSeen.length, 0, 'no background-work dialog');
     assert.equal(view.result.current.input, '/btw why is this test slow?', 'the typed text stays');
     const errors = added.filter((row) => row.type === 'error');
     assert.equal(errors.length, 1, 'one error row');

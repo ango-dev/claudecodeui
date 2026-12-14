@@ -13,12 +13,15 @@ import * as useVoiceInputModule from '@/modules/chat/hooks/useVoiceInput';
 
 /**
  * Where the composer draws the send menu: as a caret beside the queue button
- * while a turn is written and there is something to send, never while idle or
- * over background work alone (there the background-send dialog asks, and only
- * when sending would stop the work). Stop in the menu is the existing abort.
+ * while there is something to send and the button and Enter queue it — while
+ * a turn is written, or over background work that sending now would stop
+ * (`backgroundSendStopReason`) — never while idle or over background work the
+ * held process can take. Stop in the menu is the existing abort; Send anyway
+ * is the composer's `send` choice. No dialog asks in any state.
  *
  * Every prop below is a stub of the composer's current interface; only
- * `isLoading`, `activity`, `input` and `onAbortSession` matter here.
+ * `isLoading`, `activity`, `backgroundSendStopReason`, `input` and the
+ * callbacks matter here.
  */
 
 type Props = ComponentProps<typeof ChatComposer>;
@@ -55,8 +58,6 @@ const props = (overrides: Partial<Props>): Props => ({
   pastedTexts: [],
   onChangePastedText: () => undefined,
   onRemovePastedText: () => undefined,
-  backgroundSendPrompt: null,
-  onResolveBackgroundSendPrompt: () => undefined,
   isEditingSentMessage: false,
   onCancelEditMessage: () => undefined,
   scheduledMessages: [],
@@ -216,12 +217,124 @@ test('turn running, cannot be interrupted: the menu Stop row is disabled', () =>
   assert.equal(onAbortSession.mock.calls.length, 0, 'a disabled Stop row does nothing');
 });
 
-test('while only background work runs, the plain send button stays: the dialog asks only when sending would stop the work', () => {
+test('over background work the held process can take, the plain send button stays and sends', () => {
   render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, supportsSideQuestions: true, supportsSteering: true })} /></UiPreferencesProvider>);
 
-  assert.ok(!hasMenuTrigger(), 'no menu over background work alone');
+  assert.ok(!hasMenuTrigger(), 'no menu: Enter sends at once');
   const submit = screen.getByRole('button', { name: 'Send' });
   assert.ok(!(submit as HTMLButtonElement).disabled, 'the message can be sent');
+  assert.equal(document.querySelector('[data-slot="prompt-input-textarea"]')?.getAttribute('placeholder'), 'Message');
+});
+
+test('over background work that sending would stop, the button queues, the caret is there and the hint says Enter queues', () => {
+  const onSubmit = vi.fn();
+  render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'unavailable', onSubmit })} /></UiPreferencesProvider>);
+
+  assert.ok(hasMenuTrigger(), 'the caret opens the other ways to send');
+  const queue = screen.getByRole('button', { name: 'Queue next message' });
+  assert.ok(screen.queryByText('Enter to queue your next message') !== null, 'the hint line says what Enter does');
+  assert.equal(screen.queryByRole('alertdialog'), null, 'no dialog');
+  fireEvent.click(queue);
+  assert.equal(onSubmit.mock.calls.length, 1, 'the button goes through the submit, which queues');
+});
+
+test('over background work that sending would stop, an empty composer\'s placeholder says Enter queues', () => {
+  render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'unavailable', input: '' })} /></UiPreferencesProvider>);
+
+  assert.equal(document.querySelector('[data-slot="prompt-input-textarea"]')?.getAttribute('placeholder'), 'Enter to queue until the background work ends');
+  assert.ok(!hasMenuTrigger(), 'nothing to send yet');
+  assert.ok((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled);
+});
+
+test('over background work that sending would stop, the menu lists Queue (with Enter), Queue separately, Side question, and Send anyway last and red', () => {
+  const onSendMenuChoice = vi.fn();
+  render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'effort', supportsSideQuestions: true, supportsSteering: true, onSendMenuChoice })} /></UiPreferencesProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
+
+  const rows = Array.from(screen.getByRole('menu').querySelectorAll<HTMLElement>('[role^="menuitem"]'));
+  const labels = rows.map((row) => row.textContent ?? '');
+  assert.equal(labels.length, 4, `no Steer over background work; got: ${labels.join(' | ')}`);
+  assert.ok(labels[0]?.startsWith('Queue') && !labels[0]?.startsWith('Queue separately'));
+  assert.ok(labels[0]?.includes('Send when the background work ends'));
+  assert.equal(rows[0]?.querySelector('kbd')?.textContent, '↵', 'Queue carries the Enter hint');
+  assert.ok(labels[1]?.startsWith('Queue separately'));
+  assert.ok(labels[2]?.startsWith('Side question'));
+  assert.ok(labels[3]?.startsWith('Send anyway'));
+  assert.ok(labels[3]?.includes('Send now; this stops the background work'));
+  assert.ok(/destructive/.test(rows[3]?.className ?? ''), 'Send anyway is red');
+
+  fireEvent.click(rows[3] as HTMLElement);
+  assert.deepEqual(onSendMenuChoice.mock.calls, [['send']], 'Send anyway is the composer\'s send choice');
+});
+
+test('over background work that sending would stop, Side question in the menu reaches the composer', () => {
+  const onSendMenuChoice = vi.fn();
+  render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'unavailable', supportsSideQuestions: true, onSendMenuChoice })} /></UiPreferencesProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
+  const row = Array.from(screen.getByRole('menu').querySelectorAll<HTMLElement>('[role^="menuitem"]'))
+    .find((candidate) => (candidate.textContent ?? '').startsWith('Side question'));
+  fireEvent.click(row as HTMLElement);
+
+  assert.deepEqual(onSendMenuChoice.mock.calls, [['sideQuestion']]);
+});
+
+test('over background work that sending would stop, the queued card shows and Enter adds to it', () => {
+  const { container } = render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'unavailable', queuedDrafts: [QUEUED] })} /></UiPreferencesProvider>);
+
+  assert.ok(container.querySelector('[data-testid="queued-message-merged-card"]'), 'the queued card');
+  assert.ok(screen.queryByRole('button', { name: 'Add to queued message' }) !== null);
+  assert.ok(screen.queryByText('Enter to add to the queued message') !== null);
+});
+
+test('a different effort that needs a new process says so by the effort chip, only once there is something to queue', () => {
+  const { unmount } = render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'effort' })} /></UiPreferencesProvider>);
+  assert.equal(
+    screen.getByTestId('composer-effort-queue-note').textContent,
+    'The new effort needs a new session process, so Enter queues until the background work ends',
+  );
+  unmount();
+
+  const queued = render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'effort', input: '', queuedDrafts: [QUEUED] })} /></UiPreferencesProvider>);
+  assert.equal(
+    screen.getByTestId('composer-effort-queue-note').textContent,
+    'Queued: the new effort needs a new session process; it will start when the background work ends',
+  );
+  queued.unmount();
+
+  // Another reason needs no note: the placeholder and hint already say Enter queues.
+  const other = render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'unavailable' })} /></UiPreferencesProvider>);
+  assert.equal(screen.queryByTestId('composer-effort-queue-note'), null);
+  other.unmount();
+
+  render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'effort', input: '' })} /></UiPreferencesProvider>);
+  assert.equal(screen.queryByTestId('composer-effort-queue-note'), null, 'nothing typed or queued yet');
+});
+
+test('editing over background work: no menu or queueing, and only the banner\'s red Save & stop sends the edit', () => {
+  const onSendMenuChoice = vi.fn();
+  render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'edit', isEditingSentMessage: true, onSendMenuChoice })} /></UiPreferencesProvider>);
+
+  assert.ok(!hasMenuTrigger(), 'an edit cannot be queued');
+  assert.equal(screen.queryByRole('button', { name: 'Queue next message' }), null);
+  const banner = screen.getByTestId('composer-edit-banner');
+  assert.ok(banner.textContent?.includes('Saving restarts the session, which stops its background work.'));
+  const saveAndStop = screen.getByRole('button', { name: 'Save & stop background work' });
+  assert.ok(/destructive/.test(saveAndStop.className), 'it is red');
+
+  fireEvent.click(saveAndStop);
+  assert.deepEqual(onSendMenuChoice.mock.calls, [['send']], 'Save & stop is the explicit send');
+});
+
+test('an edit whose Enter was held back says so in the banner', () => {
+  render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'edit', isEditingSentMessage: true, editStopConfirmRequested: true })} /></UiPreferencesProvider>);
+
+  assert.ok(screen.getByTestId('composer-edit-banner').textContent?.includes('Not saved yet: saving this edit restarts the session'));
+});
+
+test('editing with no background work has no Save & stop', () => {
+  render(<UiPreferencesProvider><ChatComposer {...props({ isEditingSentMessage: true })} /></UiPreferencesProvider>);
+
+  assert.equal(screen.queryByRole('button', { name: 'Save & stop background work' }), null);
 });
 
 test('turn running, input present, steering supported: Steer sits right under the queue rows', () => {
@@ -313,11 +426,10 @@ test('the side-question shortcut hint shows for a fine pointer with hover, not b
 // The capability gate has to travel: every component defaults
 // `supportsSideQuestions` to false, so a composer that never hands the flag on
 // would silently drop side questions for every provider. These pin that
-// `ChatComposer` passes it to its send menu and its background-send dialog.
-const PROMPT = { work: ['Agent Survey the repo'], reason: 'unavailable' as const };
-
+// `ChatComposer` passes it to its send menu, in both of the menu's states.
 for (const [state, overrides] of [
   ['while a turn is written', { isLoading: true }],
+  ['over background work that sending would stop', { activity: BACKGROUND, backgroundSendStopReason: 'unavailable' as const }],
 ] as const) {
   test(`${state}, supportsSideQuestions true reaches the menu as a side-question row`, () => {
     render(<UiPreferencesProvider><ChatComposer {...props({ ...overrides, supportsSideQuestions: true })} /></UiPreferencesProvider>);
@@ -331,24 +443,8 @@ for (const [state, overrides] of [
     fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
 
     assert.ok(!menuLabels().some((label) => label.startsWith('Side question')), `got: ${menuLabels().join(' | ')}`);
-    assert.ok(!menuLabels().some((label) => label.startsWith('Side question')));
   });
 }
-
-test('supportsSideQuestions true reaches the background-send dialog as a side-question button', () => {
-  render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendPrompt: PROMPT, supportsSideQuestions: true })} /></UiPreferencesProvider>);
-
-  assert.ok(screen.queryByRole('button', { name: 'Side question' }) !== null, 'the dialog offers the side question');
-});
-
-test('supportsSideQuestions false leaves the side-question button out of the background-send dialog', () => {
-  render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendPrompt: PROMPT, supportsSideQuestions: false })} /></UiPreferencesProvider>);
-
-  const names = Array.from(screen.getByRole('alertdialog').querySelectorAll('button'))
-    .map((button) => button.textContent?.trim() ?? '')
-    .filter((name) => name !== '');
-  assert.deepEqual(names, ['Cancel', 'Queue', 'Send anyway']);
-});
 
 // A steered message and the combined queue are drawn as one block on top of
 // the message box: steered first (the agent reads it before the queue is
