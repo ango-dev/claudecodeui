@@ -1,4 +1,7 @@
-import { PrismLight } from 'react-syntax-highlighter';
+import { createElement as createReactElement } from 'react';
+import type { CSSProperties, ReactElement, ReactNode } from 'react';
+import { PrismLight, createElement as createHighlighterElement } from 'react-syntax-highlighter';
+import type { SyntaxHighlighterProps } from 'react-syntax-highlighter';
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
 
 import bash from 'react-syntax-highlighter/dist/esm/languages/prism/bash';
@@ -80,7 +83,83 @@ for (const [name, language] of Object.entries(LANGUAGES)) {
   PrismLight.registerLanguage(name, language);
 }
 
-export const SyntaxHighlighter = PrismLight;
+type HighlighterStylesheet = { [selector: string]: CSSProperties };
+type HighlighterRenderer = NonNullable<SyntaxHighlighterProps['renderer']>;
+type HighlighterNode = Parameters<HighlighterRenderer>[0]['rows'][number];
+
+/** The className and inline style react-syntax-highlighter gives one token class list. */
+type TokenPresentation = { className: string | undefined; style: CSSProperties };
+
+// Per theme, per token class list (`token keyword`, ...): what the library
+// computes for it. Keyed by the theme object, so a theme swap starts afresh.
+const tokenPresentationCache = new WeakMap<HighlighterStylesheet, Map<string, TokenPresentation>>();
+
+/**
+ * The className/style react-syntax-highlighter's own createElement produces for
+ * a token with these classes, computed once per theme and class list. The
+ * library recomputes it for every token: a scan of every selector in the
+ * theme plus a chain of object spreads, which profiled as the largest cost of
+ * mounting a code block. Asking the library itself, on a childless stand-in,
+ * keeps the result exactly what it would have rendered.
+ */
+function readTokenPresentation(stylesheet: HighlighterStylesheet, classNames: string[]): TokenPresentation {
+  let themeCache = tokenPresentationCache.get(stylesheet);
+  if (!themeCache) {
+    themeCache = new Map();
+    tokenPresentationCache.set(stylesheet, themeCache);
+  }
+  const cacheKey = classNames.join(' ');
+  let presentation = themeCache.get(cacheKey);
+  if (!presentation) {
+    const standIn = createHighlighterElement({
+      node: { type: 'element', tagName: 'span', properties: { className: classNames }, children: [] },
+      stylesheet,
+      useInlineStyles: true,
+      key: 0,
+    }) as ReactElement<{ className?: string; style: CSSProperties }>;
+    presentation = { className: standIn.props.className, style: standIn.props.style };
+    themeCache.set(cacheKey, presentation);
+  }
+  return presentation;
+}
+
+/** The library's createElement, with each token's presentation read from the cache. */
+function renderHighlighterNode(node: HighlighterNode, stylesheet: HighlighterStylesheet, key: string): ReactNode {
+  if (node.type === 'text') {
+    return node.value;
+  }
+  const { properties } = node;
+  // Anything but a plain token (an inline style, no class list) takes the
+  // library's own path, which also renders that node's children.
+  if (!node.tagName || !properties || !Array.isArray(properties.className) || properties.style !== undefined) {
+    return createHighlighterElement({ node, stylesheet, useInlineStyles: true, key });
+  }
+  const { className, style } = readTokenPresentation(stylesheet, properties.className);
+  // Same element and keys the library builds (its child counter is always 1).
+  return createReactElement(
+    node.tagName,
+    { key, ...properties, className, style },
+    (node.children ?? []).map((child, index) => renderHighlighterNode(child, stylesheet, `code-segment-1-${index}`)),
+  );
+}
+
+/** Mirrors the library's defaultRenderer, through renderHighlighterNode. */
+const renderHighlightedRows: HighlighterRenderer = ({ rows, stylesheet, useInlineStyles }) => {
+  if (!useInlineStyles) {
+    return rows.map((node, index) => createHighlighterElement({ node, stylesheet, useInlineStyles, key: `code-segment-${index}` }));
+  }
+  return rows.map((node, index) => renderHighlighterNode(node, stylesheet, `code-segment-${index}`));
+};
+
+/**
+ * Prism highlighter used by chat and code-editor markdown code blocks. Renders
+ * exactly what PrismLight renders; only the per-token style lookup is cached.
+ * `wrapLines` is pinned to false because passing any `renderer` would
+ * otherwise switch the library's line wrapping on.
+ */
+export function SyntaxHighlighter(props: SyntaxHighlighterProps) {
+  return createReactElement(PrismLight, { wrapLines: false, renderer: renderHighlightedRows, ...props });
+}
 
 type PrismTheme = typeof oneLight;
 
