@@ -38,6 +38,7 @@ async function withUserServer(run: (baseUrl: string, calls: DraftCall[]) => Prom
       removeQueuedMessage: (...args) => { calls.push(['removeQueuedMessage', ...args]); },
       deleteDraft: (...args) => { calls.push(['deleteDraft', ...args]); },
     },
+    messageQueued: (scope) => { calls.push(['messageQueued', scope]); },
     readSystemGitConfig: unexpected,
     applyGlobalGitConfig: unexpected,
     logInfo: () => undefined,
@@ -83,9 +84,11 @@ test('POST /drafts/queue appends the message for the signed-in user', async () =
 
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { success: true });
-    assert.deepEqual(calls, [[
-      'appendQueuedMessage', USER_ID, 'session-a', { id: 'q1', content: 'B', options: { model: 'opus' }, attachments: [] }, 50,
-    ]]);
+    assert.deepEqual(calls, [
+      ['appendQueuedMessage', USER_ID, 'session-a', { id: 'q1', content: 'B', options: { model: 'opus' }, attachments: [] }, 50],
+      // Stored, so the session's queue is sent now if it is idle.
+      ['messageQueued', 'session-a'],
+    ]);
   });
 });
 

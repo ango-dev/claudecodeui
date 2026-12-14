@@ -31,6 +31,11 @@ type UserDependencies = {
     removeQueuedMessage(userId: number, scope: string, id: string): void;
     deleteDraft(userId: number, scope: string): void;
   };
+  /**
+   * Told the session (draft scope) a message was just queued for, so its
+   * queue is sent now if the session is idle rather than on the next poll.
+   */
+  messageQueued(scope: string): void;
   readSystemGitConfig(): Promise<GitConfig>;
   applyGlobalGitConfig(gitName: string, gitEmail: string): Promise<void>;
   logInfo(message: string): void;
@@ -253,6 +258,7 @@ export function createUserService(dependencies: UserDependencies) {
           statusCode: 413,
         });
       }
+      dependencies.messageQueued(scope);
       return { success: true };
     },
 

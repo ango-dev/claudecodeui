@@ -679,14 +679,17 @@ export const sessionsService = {
       });
     }
 
-    const hasBackgroundWork = (providerRegistry.resolveProvider(provider).runtime.listBackgroundWork?.() ?? [])
-      .some((entry) => entry.sessionId === sessionId);
-    if (chatRunRegistry.isProcessing(sessionId) || hasBackgroundWork) {
-      throw new AppError('Wait for the session to finish, or stop it, before clearing its context.', {
-        code: 'SESSION_BUSY',
-        statusCode: 409,
-      });
-    }
+    const assertNotWorking = () => {
+      const hasBackgroundWork = (providerRegistry.resolveProvider(provider).runtime.listBackgroundWork?.() ?? [])
+        .some((entry) => entry.sessionId === sessionId);
+      if (chatRunRegistry.isProcessing(sessionId) || hasBackgroundWork) {
+        throw new AppError('Wait for the session to finish, or stop it, before clearing its context.', {
+          code: 'SESSION_BUSY',
+          statusCode: 409,
+        });
+      }
+    };
+    assertNotWorking();
 
     // A session cleared seconds after a turn may not have been indexed yet,
     // and the transcript path is what the earlier conversation is read back
@@ -700,6 +703,10 @@ export const sessionsService = {
       } catch (error) {
         console.warn(`[Sessions] Could not index session ${sessionId} before clearing its context:`, error);
       }
+      // Asked again: a turn sent while the indexer ran writes to the
+      // transcript this would detach from the session. Nothing below awaits
+      // before the clear, so no turn can start in between.
+      assertNotWorking();
     }
 
     const cleared = sessionsDb.clearProviderSessionContext(sessionId);

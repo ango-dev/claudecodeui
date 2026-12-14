@@ -125,6 +125,41 @@ test('close() ends agy through stdin', async () => {
   assert.ok((await env.readLog(logPath)).some((entry) => entry.stdinClosed));
 });
 
+const isAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('a broken stdin fails the connection, but close() still stops the agy that is running', async () => {
+  env.useScenario({});
+  const connection = AntigravityAcpConnection.start({ cwd: env.projectDir });
+  const { pid } = (connection as unknown as { child: { pid: number } }).child;
+  try {
+    await connection.initialize();
+    const exits: string[] = [];
+    connection.onExit((reason) => exits.push(reason));
+    const pending = connection.request('session/list', {}, { timeoutMs: 0 });
+    // As a broken pipe reports itself: on the stream, not at the call site.
+    (connection as unknown as { child: { stdin: NodeJS.EventEmitter } }).child.stdin.emit('error', new Error('write EPIPE'));
+
+    await assert.rejects(pending, /EPIPE/);
+    assert.match(connection.exitReason ?? '', /EPIPE/);
+    assert.deepEqual(exits, ['write EPIPE']);
+    assert.ok(isAlive(pid), 'agy itself is still running');
+
+    await connection.close({ graceMs: 100 });
+    assert.equal(isAlive(pid), false, 'close() stopped it');
+  } finally {
+    if (isAlive(pid)) {
+      process.kill(-pid, 'SIGKILL');
+    }
+  }
+});
+
 test('starting without an agy installed throws a clear error', () => {
   const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
   const previous = process.env[pathKey];

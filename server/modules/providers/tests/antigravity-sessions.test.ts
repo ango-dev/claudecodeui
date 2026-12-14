@@ -10,6 +10,8 @@ import {
   AntigravitySessionsProvider,
   AntigravityUpdateNormalizer,
   describeAntigravityToolCall,
+  invalidateAntigravityHistory,
+  setAntigravitySessionBusy,
 } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
 
 import { installFakeAgy } from './fixtures/fake-agy-environment.js';
@@ -178,6 +180,51 @@ test('history is replayed through session/load and paginated from the tail', asy
   // The second read came from the cache: one session/load in total.
   const loads = (await env.readLog(logPath)).filter((entry) => entry.received?.method === 'session/load');
   assert.equal(loads.length, 1);
+});
+
+/** Creates a session in the fake agy with one prompted turn; returns its id. */
+async function createPromptedSession(): Promise<string> {
+  return withAntigravityAcp({ cwd: env.projectDir }, async (connection) => {
+    const result = await connection.request<any>('session/new', { cwd: env.projectDir, mcpServers: [] });
+    await connection.request('session/prompt', { sessionId: result.sessionId, prompt: [{ type: 'text', text: 'hello?' }] }, { timeoutMs: 0 });
+    return result.sessionId as string;
+  });
+}
+
+const countLoads = async (logPath: string) => (await env.readLog(logPath))
+  .filter((entry) => entry.received?.method === 'session/load').length;
+
+test('a session with a turn running and nothing cached is not reloaded from a second agy', async () => {
+  const logPath = env.useScenario({ prompts: [[{ type: 'text', chunks: ['hi'] }]] });
+  const sessionId = await createPromptedSession();
+  setAntigravitySessionBusy(sessionId, true);
+  try {
+    const result = await new AntigravitySessionsProvider()
+      .fetchHistory('app-busy', { providerSessionId: sessionId, projectPath: env.projectDir, limit: null });
+    assert.deepEqual(result.messages, []);
+    assert.equal(result.total, 0);
+    assert.equal(await countLoads(logPath), 0, 'no session/load raced the running turn');
+  } finally {
+    setAntigravitySessionBusy(sessionId, false);
+    invalidateAntigravityHistory(sessionId);
+  }
+});
+
+test('concurrent history reads of one session share a single agy load', async () => {
+  const logPath = env.useScenario({ prompts: [[{ type: 'text', chunks: ['hi'] }]] });
+  const sessionId = await createPromptedSession();
+  const provider = new AntigravitySessionsProvider();
+  try {
+    const [first, second] = await Promise.all([
+      provider.fetchHistory('app-concurrent', { providerSessionId: sessionId, projectPath: env.projectDir, limit: null }),
+      provider.fetchHistory('app-concurrent', { providerSessionId: sessionId, projectPath: env.projectDir, limit: null }),
+    ]);
+    assert.deepEqual(first.messages.map((message) => message.content), ['hello?', 'hi']);
+    assert.deepEqual(second.messages.map((message) => message.content), ['hello?', 'hi']);
+    assert.equal(await countLoads(logPath), 1);
+  } finally {
+    invalidateAntigravityHistory(sessionId);
+  }
 });
 
 test('signed out, history is empty instead of an error', async () => {

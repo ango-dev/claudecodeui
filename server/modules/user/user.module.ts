@@ -1,6 +1,7 @@
 import spawn from 'cross-spawn';
 
 import { sessionDraftsDb, userDb, userPreferencesDb } from '@/modules/database/index.js';
+import { requestQueuedMessageDispatch } from '@/modules/scheduled-messages/index.js';
 
 import { createUserRouter } from './user.routes.js';
 import { createUserService } from './user.service.js';
@@ -58,6 +59,8 @@ const userService = createUserService({
     removeQueuedMessage: (userId, scope, id) => sessionDraftsDb.removeQueuedMessage(userId, scope, id),
     deleteDraft: (userId, scope) => sessionDraftsDb.deleteDraft(userId, scope),
   },
+  // A message queued while its session is idle goes now, not on the next poll.
+  messageQueued: (scope) => requestQueuedMessageDispatch(scope),
   readSystemGitConfig,
   applyGlobalGitConfig: async (gitName, gitEmail) => {
     await runGit(['config', '--global', 'user.name', gitName]);

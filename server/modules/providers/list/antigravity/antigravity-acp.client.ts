@@ -131,7 +131,14 @@ export class AntigravityAcpConnection {
   private requestHandler: AgentRequestHandler | null = null;
   private nextRequestId = 1;
   private stderrTail = '';
+  /** Why the connection failed (the process exited, or a pipe broke), or null while it works. */
   private exitReasonValue: string | null = null;
+  /**
+   * Whether the process itself is gone. Kept apart from `exitReasonValue`: a
+   * broken pipe ends the connection while agy may still be running, and it
+   * still has to be signalled (`close`, the exit hook).
+   */
+  private processExited = false;
   private readonly exitedPromise: Promise<void>;
 
   private constructor(child: ChildProcessWithoutNullStreams) {
@@ -152,12 +159,12 @@ export class AntigravityAcpConnection {
       }
     });
 
+    /** Ends the connection: fails what is pending and tells the exit handlers, once. */
     const fail = (reason: string) => {
       if (this.exitReasonValue !== null) {
         return;
       }
       this.exitReasonValue = reason;
-      liveConnections.delete(this);
       reader.close();
       for (const [id, request] of this.pending) {
         clearTimeout(request.timer);
@@ -169,14 +176,26 @@ export class AntigravityAcpConnection {
       for (const handler of this.exitHandlers) {
         handler(reason);
       }
+    };
+    /** The process is gone: nothing is left to signal. */
+    const processGone = (reason: string) => {
+      fail(reason);
+      if (this.processExited) {
+        return;
+      }
+      this.processExited = true;
+      liveConnections.delete(this);
       markExited();
     };
 
-    child.on('error', (error) => fail(error.message));
-    child.on('exit', (code, signal) => fail(`code ${code ?? 'null'}, signal ${signal ?? 'null'}`));
+    // 'error' without a pid is a spawn that failed; otherwise (a failed kill)
+    // the process may still be up, and 'exit' reports when it is not.
+    child.on('error', (error) => (child.pid === undefined ? processGone(error.message) : fail(error.message)));
+    child.on('exit', (code, signal) => processGone(`code ${code ?? 'null'}, signal ${signal ?? 'null'}`));
     // A child that dies mid-write leaves a broken pipe that errors on the
     // stream rather than at the call site; unhandled, that would take the
-    // whole server down.
+    // whole server down. The connection is over, but agy may still be up:
+    // `close()` and the exit hook still stop it.
     child.stdin.on('error', (error) => fail(error.message));
     child.stdout.on('error', (error) => fail(error.message));
     child.stderr.on('error', () => {});
@@ -207,7 +226,7 @@ export class AntigravityAcpConnection {
     return new AntigravityAcpConnection(child);
   }
 
-  /** Why the process ended, or null while it runs. */
+  /** Why the process ended (or its pipes broke), or null while the connection works. */
   get exitReason(): string | null {
     return this.exitReasonValue;
   }
@@ -291,10 +310,11 @@ export class AntigravityAcpConnection {
 
   /**
    * Ends the process: closes stdin (agy then saves and exits by itself), and
-   * signals its process group only if it is still up after `graceMs`.
+   * signals its process group only if it is still up after `graceMs`. Also
+   * after a broken pipe, which ends the connection but not agy.
    */
   async close(options: { graceMs?: number } = {}): Promise<void> {
-    if (this.exitReasonValue !== null) {
+    if (this.processExited) {
       return;
     }
     try {
@@ -319,7 +339,7 @@ export class AntigravityAcpConnection {
   }
 
   private waitForExit(timeoutMs: number): Promise<boolean> {
-    if (this.exitReasonValue !== null) {
+    if (this.processExited) {
       return Promise.resolve(true);
     }
     return new Promise((resolve) => {
@@ -333,7 +353,7 @@ export class AntigravityAcpConnection {
 
   private signal(signal: NodeJS.Signals): void {
     const { pid } = this.child;
-    if (!pid || this.exitReasonValue !== null) {
+    if (!pid || this.processExited) {
       return;
     }
     try {

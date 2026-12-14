@@ -24,6 +24,7 @@ function createDependencies(overrides: Partial<UserDependencies> = {}): UserDepe
       removeQueuedMessage: () => undefined,
       deleteDraft: () => undefined,
     },
+    messageQueued: () => undefined,
     readSystemGitConfig: async () => ({ git_name: null, git_email: null }),
     applyGlobalGitConfig: async () => undefined,
     logInfo: () => undefined,
@@ -150,6 +151,30 @@ test('queueMessage appends the message with its id, options and attachments', ()
   service.queueMessage(5, 'session-1', { id: 'q1', content: 'next', options: { model: 'm' }, extra: 'dropped' });
 
   assert.deepEqual(appended, [[5, 'session-1', { id: 'q1', content: 'next', options: { model: 'm' }, attachments: [] }, 50]]);
+});
+
+test('queueMessage asks for the session\'s queue to be sent once the message is stored, and only then', () => {
+  const events: string[] = [];
+  let accept = true;
+  const service = createUserService(createDependencies({
+    drafts: {
+      ...createDependencies().drafts,
+      appendQueuedMessage: () => {
+        events.push('stored');
+        return accept;
+      },
+    },
+    messageQueued: (scope) => events.push(`dispatch:${scope}`),
+  }));
+
+  // Queued while the session is idle: nothing else would send it until the next poll.
+  service.queueMessage(5, 'session-1', { id: 'q1', content: 'next' });
+  assert.deepEqual(events, ['stored', 'dispatch:session-1']);
+
+  // A full queue stores nothing, so there is nothing to send.
+  accept = false;
+  assert.throws(() => service.queueMessage(5, 'session-1', { id: 'q2', content: 'one too many' }), /At most/);
+  assert.deepEqual(events, ['stored', 'dispatch:session-1', 'stored']);
 });
 
 test('queueMessage reads a message the way the dispatcher sends it: legacy images as attachments, bad options dropped', () => {

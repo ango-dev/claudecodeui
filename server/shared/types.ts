@@ -605,8 +605,9 @@ export type NormalizedMessage = {
   provider: LLMProvider;
   kind: MessageKind;
   /**
-   * Monotonic per-run sequence number assigned by the chat run registry when a
-   * live event is forwarded to the websocket. History messages loaded over
+   * Monotonic sequence number assigned by the chat run registry when a live
+   * event is forwarded to the websocket. It carries on across a session's
+   * runs rather than restarting with each. History messages loaded over
    * REST do not carry it. Clients use it with `chat.subscribe` to replay only
    * the live events they missed across websocket reconnects.
    */

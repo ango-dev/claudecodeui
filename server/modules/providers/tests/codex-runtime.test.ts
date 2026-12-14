@@ -276,7 +276,7 @@ test('Codex streams items, plan, command output and token usage into chat messag
 test('a failed Codex turn shows its error once and completes with exit code 1', async () => {
   useFakeAppServer({ steps: [{ type: 'complete', status: 'failed', error: 'model overloaded' }] });
   const { frames, writer } = createWriter();
-  await codexRuntime.run('hello', { sessionId: 'app-failed', cwd: tempRoot }, writer, createContext());
+  await codexRuntime.run('hello', { sessionId: 'app-failed', cwd: tempRoot }, writer, createContext()).catch(() => {});
 
   assert.deepEqual(frames.filter((frame) => frame.kind === 'error').map((frame) => frame.content), ['model overloaded']);
   assert.ok(frames.some((frame) => frame.kind === 'complete' && frame.exitCode === 1));
@@ -285,7 +285,7 @@ test('a failed Codex turn shows its error once and completes with exit code 1', 
 test('a Codex thread that cannot start is reported as an error', async () => {
   useFakeAppServer({ threadError: 'Not signed in' });
   const { frames, writer } = createWriter();
-  await codexRuntime.run('hello', { sessionId: 'app-no-thread', cwd: tempRoot }, writer, createContext());
+  await codexRuntime.run('hello', { sessionId: 'app-no-thread', cwd: tempRoot }, writer, createContext()).catch(() => {});
 
   assert.ok(frames.some((frame) => frame.kind === 'error' && /Not signed in/.test(frame.content)));
   assert.ok(frames.some((frame) => frame.kind === 'complete' && frame.exitCode === 1));
@@ -367,6 +367,144 @@ test('"Always allow" on a command or a file is remembered for the rest of the ch
   assert.ok(!second.frames.some((frame) => frame.kind === 'permission_request'));
   const secondAnswers = (await readLog(secondLog)).filter((line) => !line.method).map((line) => line.result.decision);
   assert.deepEqual(secondAnswers, ['accept', 'accept']);
+});
+
+/**
+ * Answers each approval the run raises as `decide` says, as the chat would,
+ * and returns the prompts it was shown, in order.
+ */
+function answerPrompts(frames: Frame[], decide: (prompt: Frame) => { allow: boolean; rememberEntry?: string }) {
+  const asked: Frame[] = [];
+  const timer = setInterval(() => {
+    for (const frame of frames) {
+      if (frame.kind === 'permission_request' && !asked.includes(frame)) {
+        asked.push(frame);
+        codexRuntime.permissions.resolve(frame.requestId, decide(frame));
+      }
+    }
+  }, 10);
+  return { asked, stop: () => clearInterval(timer) };
+}
+
+test('a command allowed always is still asked about when Codex wants network access for it', async () => {
+  const commandRequest = (id: string, network?: Record<string, unknown>) => ({
+    type: 'request', id, method: 'item/commandExecution/requestApproval',
+    params: item({
+      kind: 'command', itemId: `c-${id}`, startedAtMs: 0, environmentId: null, command: 'npm install', cwd: '/p',
+      ...(network ? { networkApprovalContext: network } : {}),
+    }),
+  });
+  const logPath = useFakeAppServer({
+    steps: [
+      commandRequest('plain'),
+      // The same command again, now reaching out to a host: a new question.
+      commandRequest('net-a', { host: 'registry.example.com', protocol: 'https' }),
+      // That host was allowed always: not asked again.
+      commandRequest('net-a-again', { host: 'registry.example.com', protocol: 'https' }),
+      // Another host is its own question.
+      commandRequest('net-b', { host: 'evil.example.net', protocol: 'https' }),
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  const answers = answerPrompts(frames, (prompt) => (
+    prompt.input.host === 'evil.example.net' ? { allow: false } : { allow: true, rememberEntry: 'always' }
+  ));
+  try {
+    await codexRuntime.run('install', { sessionId: 'app-network', cwd: tempRoot }, writer, createContext());
+  } finally {
+    answers.stop();
+  }
+
+  assert.deepEqual(answers.asked.map((prompt) => [prompt.toolName, prompt.input.host ?? null]), [
+    ['Bash', null],
+    ['Network', 'registry.example.com'],
+    ['Network', 'evil.example.net'],
+  ]);
+  const decisions = Object.fromEntries((await readLog(logPath)).filter((line) => !line.method).map((line) => [line.id, line.result.decision]));
+  assert.deepEqual(decisions, {
+    plain: 'acceptForSession',
+    'net-a': 'acceptForSession',
+    'net-a-again': 'accept',
+    'net-b': 'decline',
+  });
+});
+
+test('a running command\'s streamed output is capped to its tail; the final result is whole', async () => {
+  const command = { type: 'commandExecution', id: 'cmd-big', command: 'yes', cwd: '/p', processId: null, source: 'agent', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null, pluginId: null, scriptPath: null };
+  // Past the 40 000-character cap; kept small enough for the scenario to fit in one environment variable.
+  const finalOutput = `${'y\n'.repeat(21_000)}done\n`;
+  useFakeAppServer({
+    steps: [
+      { type: 'notify', method: 'item/started', params: item({ item: command, startedAtMs: 0 }) },
+      { type: 'notify', method: 'item/commandExecution/outputDelta', params: item({ itemId: 'cmd-big', delta: `${'y\n'.repeat(21_000)}TAIL` }) },
+      { type: 'notify', method: 'item/completed', params: item({ item: { ...command, status: 'completed', aggregatedOutput: finalOutput, exitCode: 0 } }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('spam', { sessionId: 'app-big-output', cwd: tempRoot }, writer, createContext());
+
+  const results = frames.filter((frame) => frame.kind === 'tool_result' && frame.toolId === 'cmd-big');
+  assert.ok(results.length >= 2, 'a live result and the final one');
+  const live = results[0];
+  assert.ok(live.content.length <= 41_000, `the live output is capped (was ${live.content.length} characters)`);
+  assert.ok(live.content.endsWith('TAIL'), 'the newest output is what is kept');
+  assert.match(live.content, /^… \d+ earlier characters trimmed\n/);
+  assert.equal(results.at(-1)?.content, finalOutput, 'the final result is not trimmed');
+});
+
+test('a Codex run that fails rejects after reporting the error and completing, once each', async () => {
+  for (const scenario of [
+    { threadError: 'Not signed in' },
+    { steps: [{ type: 'complete', status: 'failed', error: 'model overloaded' }] },
+  ]) {
+    useFakeAppServer(scenario);
+    const { frames, writer } = createWriter();
+    await assert.rejects(
+      codexRuntime.run('hello', { sessionId: 'app-rejects', cwd: tempRoot }, writer, createContext()),
+      /Not signed in|model overloaded/,
+    );
+    assert.equal(frames.filter((frame) => frame.kind === 'error').length, 1);
+    assert.equal(frames.filter((frame) => frame.kind === 'complete').length, 1);
+    assert.equal(frames.find((frame) => frame.kind === 'complete')?.exitCode, 1);
+  }
+});
+
+test('a Codex run whose model lookup fails shows the error before completing', async () => {
+  const logPath = useFakeAppServer({});
+  const { frames, writer } = createWriter();
+  await assert.rejects(codexRuntime.run('hello', { sessionId: 'app-model-lookup', cwd: tempRoot }, writer, createContext({
+    getProviderModels: async () => { throw new Error('model catalog unavailable'); },
+  })), /model catalog unavailable/);
+
+  assert.deepEqual(frames.map((frame) => frame.kind), ['error', 'complete']);
+  assert.match(frames[0].content, /model catalog unavailable/);
+  assert.equal(frames[1].exitCode, 1);
+  assert.deepEqual(await readLog(logPath), [], 'no app-server was started');
+});
+
+test('a notification handler that throws is logged, not raised, and the connection keeps going', async () => {
+  useFakeAppServer({ threadId: 'thread-throwing' });
+  const originalError = console.error;
+  const logged: unknown[][] = [];
+  console.error = (...args: unknown[]) => { logged.push(args); };
+  const seen: string[] = [];
+  try {
+    await codexAppServer.connect(async ({ call, onNotification }) => {
+      onNotification(() => { throw new Error('handler bug'); });
+      onNotification((method) => { seen.push(method); });
+      await call('thread/start', {});
+      // `thread/started` arrives after the reply; the next call's round trip
+      // gives it time to be handled.
+      await call('model/list', {});
+    });
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.ok(seen.includes('thread/started'), 'the other handlers still ran');
+  assert.ok(logged.some((args) => args.some((arg) => arg instanceof Error && arg.message === 'handler bug')));
 });
 
 test('an unanswered approval is withdrawn from the chat when Codex resolves it', async () => {

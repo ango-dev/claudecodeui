@@ -19,6 +19,7 @@ import {
   dispatchQueuedMessages,
   initializeScheduledMessageDispatcher,
   planQueuedTurn,
+  requestQueuedMessageDispatch,
   runDispatchPass,
 } from '@/modules/scheduled-messages/services/scheduled-message-dispatcher.service.js';
 import { scheduledMessagesService } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
@@ -599,6 +600,33 @@ test('a queued turn waits for the due messages of its session instead of being i
     } finally {
       releaseQueued();
       await settle();
+      closeScheduledMessageDispatcher();
+    }
+  });
+});
+
+test('a message queued while its session is idle goes at once, not on the next poll', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const runs: RunCall[] = [];
+    // Closed: asking does nothing (a test, or the server shutting down).
+    sessionDraftsDb.appendQueuedMessage(userId, SESSION_ID, { id: 'q0', content: 'before start' }, 50);
+    requestQueuedMessageDispatch(SESSION_ID);
+    await settle();
+    assert.equal(runs.length, 0);
+    sessionDraftsDb.deleteDraft(userId, SESSION_ID);
+
+    initializeScheduledMessageDispatcher(createRuntime(runs));
+    // The catch-up pass that init starts finds nothing.
+    await settle();
+    try {
+      // What the user module does once the message is stored.
+      sessionDraftsDb.appendQueuedMessage(userId, SESSION_ID, { id: 'q1', content: 'queued while idle' }, 50);
+      requestQueuedMessageDispatch(SESSION_ID);
+      await settle();
+
+      assert.deepEqual(runs.map((run) => run.command), ['queued while idle']);
+      assert.equal(sessionDraftsDb.listQueuedMessages().length, 0);
+    } finally {
       closeScheduledMessageDispatcher();
     }
   });

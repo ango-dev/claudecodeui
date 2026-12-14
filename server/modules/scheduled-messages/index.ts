@@ -6,3 +6,6 @@ export {
   initializeScheduledMessageDispatcher,
   closeScheduledMessageDispatcher,
 } from './services/scheduled-message-dispatcher.service.js';
+
+// Sends a session's queue at once; the user module calls it when a message is queued.
+export { requestQueuedMessageDispatch } from './services/scheduled-message-dispatcher.service.js';

@@ -570,6 +570,12 @@ const historyCache = new Map<string, CachedHistory>();
 const MAX_CACHED_HISTORIES = 16;
 /** Sessions a turn is running for: their history is not reloaded mid-turn. */
 const busySessions = new Set<string>();
+/**
+ * The `session/load` in flight per session. Reads that arrive while one runs
+ * (the chat and the sidebar asking together) wait for it instead of starting
+ * another agy on the same conversation.
+ */
+const historyLoadsInFlight = new Map<string, Promise<NormalizedMessage[]>>();
 
 /**
  * Drops a session's cached history, or all of them. Used by the Antigravity
@@ -587,7 +593,8 @@ export function invalidateAntigravityHistory(providerSessionId?: string): void {
 /**
  * Marks a session as having a turn running (or not). Used by the Antigravity
  * runtime: reloading a conversation from a second agy process while the
- * first is writing it would race the turn, so the cached copy is served.
+ * first is writing it would race the turn, so the cached copy is served, or
+ * an empty page when nothing is cached (the turn reaches the chat live).
  */
 export function setAntigravitySessionBusy(providerSessionId: string, busy: boolean): void {
   if (busy) {
@@ -636,6 +643,32 @@ async function loadHistory(providerSessionId: string, cwd: string): Promise<Norm
   return messages;
 }
 
+/** Loads a session's history and caches it, or joins the load already in flight for the session. */
+function loadHistoryOnce(providerSessionId: string, cwd: string): Promise<NormalizedMessage[]> {
+  const inFlight = historyLoadsInFlight.get(providerSessionId);
+  if (inFlight) {
+    return inFlight;
+  }
+  const load = loadHistory(providerSessionId, cwd)
+    .then((messages) => {
+      historyCache.delete(providerSessionId);
+      historyCache.set(providerSessionId, { loadedAt: Date.now(), messages });
+      while (historyCache.size > MAX_CACHED_HISTORIES) {
+        const oldest = historyCache.keys().next().value;
+        if (oldest === undefined) {
+          break;
+        }
+        historyCache.delete(oldest);
+      }
+      return messages;
+    })
+    .finally(() => {
+      historyLoadsInFlight.delete(providerSessionId);
+    });
+  historyLoadsInFlight.set(providerSessionId, load);
+  return load;
+}
+
 export class AntigravitySessionsProvider implements IProviderSessions {
   /**
    * Stateless mapping of one `session/update` (or its `update` object), for
@@ -667,20 +700,18 @@ export class AntigravitySessionsProvider implements IProviderSessions {
     }
 
     let cached = historyCache.get(providerSessionId);
-    const fresh = cached && (busySessions.has(providerSessionId) || Date.now() - cached.loadedAt < HISTORY_CACHE_TTL_MS);
+    const busy = busySessions.has(providerSessionId);
+    const fresh = cached && (busy || Date.now() - cached.loadedAt < HISTORY_CACHE_TTL_MS);
+    if (!fresh && busy) {
+      // A turn is running and nothing is cached: a second agy loading the
+      // conversation now would race the one writing it. Its rows reach the
+      // chat live, and the history is read once the turn has ended.
+      return empty;
+    }
     if (!fresh) {
       try {
-        const messages = await loadHistory(providerSessionId, options.projectPath || os.homedir());
+        const messages = await loadHistoryOnce(providerSessionId, options.projectPath || os.homedir());
         cached = { loadedAt: Date.now(), messages };
-        historyCache.delete(providerSessionId);
-        historyCache.set(providerSessionId, cached);
-        while (historyCache.size > MAX_CACHED_HISTORIES) {
-          const oldest = historyCache.keys().next().value;
-          if (oldest === undefined) {
-            break;
-          }
-          historyCache.delete(oldest);
-        }
       } catch (error) {
         if (!isAntigravityAuthRequiredError(error)) {
           console.warn(`[Antigravity] Could not load the history of ${providerSessionId}:`, errorMessage(error));

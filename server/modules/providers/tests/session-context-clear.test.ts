@@ -179,6 +179,33 @@ test('clearing context is refused while the session is working', { concurrency: 
   });
 });
 
+test('clearing context is refused when a turn starts while the transcript is being indexed', { concurrency: false }, async () => {
+  await withIsolatedSessions(async (directory) => {
+    // Run once, not indexed yet: the clear indexes first, and awaits that.
+    const sessionId = 'app-session-racing';
+    sessionsDb.createAppSession(sessionId, 'claude', PROJECT_PATH);
+    sessionsDb.assignProviderSessionId(sessionId, 'racing-context');
+    await writeClaudeTranscript(directory, 'racing-context', ['one', 'reply one']);
+
+    const synchronizer = providerRegistry.resolveProvider('claude').sessionSynchronizer;
+    const originalSynchronize = synchronizer.synchronize;
+    synchronizer.synchronize = async () => {
+      // A message is sent while the indexer runs.
+      chatRunRegistry.startRun({
+        appSessionId: sessionId, provider: 'claude', providerSessionId: 'racing-context', connection: null, userId: null,
+      });
+      return 0;
+    };
+    try {
+      await assert.rejects(sessionsService.clearSessionContext(sessionId), isAppError('SESSION_BUSY', 409));
+      assert.equal(sessionsDb.getSessionById(sessionId)?.provider_session_id, 'racing-context', 'the running turn keeps its transcript');
+      assert.deepEqual(sessionsDb.getClearedContextSegments(sessionId), []);
+    } finally {
+      synchronizer.synchronize = originalSynchronize;
+    }
+  });
+});
+
 test('clearing context is refused for a provider that cannot do it, and for an unknown session', { concurrency: false }, async () => {
   await withIsolatedSessions(async () => {
     sessionsDb.createAppSession('cursor-session', 'cursor', PROJECT_PATH);

@@ -195,8 +195,15 @@ async function withAppServer<T>(
         );
         return;
       }
+      // Run inside readline's 'line' event: a handler that throws would be an
+      // uncaught exception and take the whole server down. Logged instead, and
+      // the other handlers (and later lines) still get theirs.
       for (const handler of notificationListeners) {
-        handler(message.method, message.params);
+        try {
+          handler(message.method, message.params);
+        } catch (error) {
+          console.error('[Codex] Failed to handle a notification:', message.method, error);
+        }
       }
       return;
     }

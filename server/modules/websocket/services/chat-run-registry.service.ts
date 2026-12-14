@@ -24,7 +24,9 @@ type ChatRunStatus = 'running' | 'completed';
  *   chat handler (only emitted when a runtime died without completing).
  * - `lastSeq` / `events`: the per-run event log. Every live event gets a
  *   monotonically increasing `seq` and is buffered so a reconnecting client
- *   can replay exactly the events it missed via `chat.subscribe`.
+ *   can replay exactly the events it missed via `chat.subscribe`. The `seq`
+ *   carries on from the session's previous run (see `startRun`) and a tool
+ *   row re-sent while it runs is buffered once (see `bufferForReplay`).
  */
 type ChatRun = {
   /**
@@ -74,6 +76,26 @@ const MAX_BUFFERED_EVENTS_PER_RUN = 5000;
  * path all consult it instead of asking each provider runtime individually.
  */
 const runs = new Map<string, ChatRun>();
+
+/**
+ * The last `seq` of each session whose run has been evicted, so the session's
+ * next run carries on from it (see `startRun`). Bounded: a session forgotten
+ * here starts again from 1, which `replayEvents` still copes with.
+ */
+const lastSeqOfEvictedRuns = new Map<string, number>();
+const MAX_REMEMBERED_EVICTED_SEQS = 5000;
+
+function rememberEvictedRunSeq(run: ChatRun): void {
+  lastSeqOfEvictedRuns.delete(run.appSessionId);
+  lastSeqOfEvictedRuns.set(run.appSessionId, run.lastSeq);
+  while (lastSeqOfEvictedRuns.size > MAX_REMEMBERED_EVICTED_SEQS) {
+    const oldest = lastSeqOfEvictedRuns.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    lastSeqOfEvictedRuns.delete(oldest);
+  }
+}
 
 /**
  * Answers whether a completed run must stay registered a while longer. Set by
@@ -181,6 +203,7 @@ function evictRunLater(run: ChatRun): void {
       return;
     }
     runs.delete(run.appSessionId);
+    rememberEvictedRunSeq(run);
   }, COMPLETED_RUN_RETENTION_MS);
 
   // Never keep the process alive just to evict a buffered run.
@@ -225,12 +248,52 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     notifyRunSettled(run);
   }
 
-  run.events.push(outbound);
+  bufferForReplay(run, outbound);
   if (run.events.length > MAX_BUFFERED_EVENTS_PER_RUN) {
     run.events.splice(0, run.events.length - MAX_BUFFERED_EVENTS_PER_RUN);
   }
 
   return outbound;
+}
+
+/**
+ * Adds one sequenced event to the run's replay buffer, leaving out what a
+ * later copy of the same row makes redundant.
+ *
+ * A runtime that streams a running tool's output (Codex, every 250 ms) sends
+ * the whole row again each time: its `tool_use`, still in progress, and a
+ * `tool_result` holding the output so far. Buffering every copy filled the
+ * buffer with near-identical frames and could push the start of a long run
+ * out of it. A client keeps only the latest result per row anyway, so:
+ * - a `tool_result` replaces the buffered result with the same id and tool;
+ * - an in-progress `tool_use` identical to one already buffered is not
+ *   buffered again (the row's first copy keeps its place, and its finished
+ *   copy is buffered as usual).
+ * Every copy still goes out live with its own `seq`; a client that missed
+ * some catches up from the copies that remain.
+ */
+function bufferForReplay(run: ChatRun, event: NormalizedMessage): void {
+  if (event.kind === 'tool_result' && event.id && event.toolId) {
+    const superseded = run.events.findIndex((buffered) => (
+      buffered.kind === 'tool_result' && buffered.id === event.id && buffered.toolId === event.toolId
+    ));
+    if (superseded !== -1) {
+      run.events.splice(superseded, 1);
+    }
+  } else if (event.kind === 'tool_use' && event.status === 'in_progress' && event.id) {
+    const toolInput = JSON.stringify(event.toolInput ?? null);
+    const alreadyBuffered = run.events.some((buffered) => (
+      buffered.kind === 'tool_use'
+      && buffered.status === 'in_progress'
+      && buffered.id === event.id
+      && buffered.toolName === event.toolName
+      && JSON.stringify(buffered.toolInput ?? null) === toolInput
+    ));
+    if (alreadyBuffered) {
+      return;
+    }
+  }
+  run.events.push(event);
 }
 
 /** Listeners told each time a run ends; see `onRunSettled`. */
@@ -359,6 +422,13 @@ export const chatRunRegistry = {
       return null;
     }
 
+    // `seq` carries on from the session's previous run instead of starting
+    // again at 1. A client keeps the highest `seq` it has seen per session,
+    // across runs, and sends it as `lastSeq` on `chat.subscribe`; a run
+    // numbered from 1 again replayed nothing (or only its tail) to a client
+    // whose number came from a longer earlier run.
+    const previousSeq = existing?.lastSeq ?? lastSeqOfEvictedRuns.get(input.appSessionId) ?? 0;
+
     const run: ChatRun = {
       runId: randomUUID(),
       appSessionId: input.appSessionId,
@@ -366,7 +436,7 @@ export const chatRunRegistry = {
       providerSessionId: input.providerSessionId,
       replacesProviderSession: false,
       status: 'running',
-      lastSeq: 0,
+      lastSeq: previousSeq,
       events: [],
       writer: null as unknown as ChatSessionWriter,
       startedAt: Date.now(),
@@ -499,6 +569,11 @@ export const chatRunRegistry = {
   /**
    * Returns buffered events with `seq` greater than `afterSeq` for replay.
    *
+   * An `afterSeq` beyond the run's last `seq` was never issued for this
+   * session by this server — it comes from before a restart, or from a run
+   * whose number was forgotten — so the client has seen none of this run and
+   * gets all of it.
+   *
    * An empty array with `run.lastSeq > afterSeq` not covered by the buffer
    * means the buffer was truncated; the client should refresh over REST.
    */
@@ -508,7 +583,8 @@ export const chatRunRegistry = {
       return [];
     }
 
-    return run.events.filter((event) => typeof event.seq === 'number' && event.seq > afterSeq);
+    const replayFrom = afterSeq > run.lastSeq ? 0 : afterSeq;
+    return run.events.filter((event) => typeof event.seq === 'number' && event.seq > replayFrom);
   },
 
   /**
@@ -546,6 +622,7 @@ export const chatRunRegistry = {
    */
   clearAll(): void {
     runs.clear();
+    lastSeqOfEvictedRuns.clear();
     presenceByConnection.clear();
     viewedSessionsByConnection.clear();
     viewersBySession.clear();

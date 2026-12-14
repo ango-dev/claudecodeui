@@ -42,6 +42,8 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
  */
 let unsubscribeRunSettled: (() => void) | null = null;
 let unsubscribeBackgroundWorkEnded: (() => void) | null = null;
+/** The runtime the running dispatcher sends with; null while it is closed. */
+let dispatcherRuntime: ProviderRuntimeGateway | null = null;
 /**
  * Passes scheduled for a moment after a run or held work ends. Cleared with the
  * poll on close: a pass that fired after the dispatcher was closed would still
@@ -503,6 +505,7 @@ export function initializeScheduledMessageDispatcher(runtime: ProviderRuntimeGat
     pendingAfterRunPolls.add(timer);
   };
 
+  dispatcherRuntime = runtime;
   pollTimer = setInterval(poll, POLL_INTERVAL_MS);
   // Never keep the process alive just to poll for scheduled messages.
   pollTimer.unref?.();
@@ -535,7 +538,22 @@ export function initializeScheduledMessageDispatcher(runtime: ProviderRuntimeGat
   poll();
 }
 
+/**
+ * Tries to send a session's queue now. Used by the user module once a message
+ * has been queued: a message queued while its session is idle has no run
+ * ending to send it, and would otherwise wait for the next poll. A busy
+ * session keeps it queued as usual (dispatchQueuedMessages checks). Does
+ * nothing while the dispatcher is closed.
+ */
+export function requestQueuedMessageDispatch(sessionId: string): void {
+  if (!dispatcherRuntime) {
+    return;
+  }
+  void dispatchQueuedMessages(dispatcherRuntime, sessionId).catch(logPassFailure);
+}
+
 export function closeScheduledMessageDispatcher(): void {
+  dispatcherRuntime = null;
   unsubscribeRunSettled?.();
   unsubscribeRunSettled = null;
   if (pollTimer) {

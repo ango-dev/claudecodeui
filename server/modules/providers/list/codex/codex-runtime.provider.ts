@@ -97,6 +97,43 @@ const INTERRUPT_GRACE_MS = 3_000;
 /** At most this often an in-flight command's growing output is sent to the chat. */
 const COMMAND_OUTPUT_THROTTLE_MS = 250;
 
+/**
+ * How much of an in-flight command's output is kept and sent: its newest
+ * characters, the same 40 000 the history caps a tool result at
+ * (`MAX_TOOL_RESULT_CONTENT` in shared/message-unification.ts). Every
+ * throttled update re-sends the output so far, so without a cap a chatty
+ * command cost the chat (and the run's replay buffer) quadratically more as it
+ * ran. The finished command's own `aggregatedOutput` is sent as Codex reports it.
+ */
+const LIVE_COMMAND_OUTPUT_LIMIT = 40_000;
+
+/** What is kept of one running command's streamed output. */
+type StreamedCommandOutput = { tail: string; trimmedCharacters: number };
+
+/** Appends a delta to a running command's output, keeping only its newest `LIVE_COMMAND_OUTPUT_LIMIT` characters. */
+function appendStreamedOutput(previous: StreamedCommandOutput | undefined, delta: string): StreamedCommandOutput {
+  const combined = (previous?.tail ?? '') + delta;
+  const overflow = Math.max(0, combined.length - LIVE_COMMAND_OUTPUT_LIMIT);
+  return {
+    tail: overflow > 0 ? combined.slice(overflow) : combined,
+    trimmedCharacters: (previous?.trimmedCharacters ?? 0) + overflow,
+  };
+}
+
+/**
+ * The streamed output as the chat shows it: the kept tail, after a line that
+ * says how much came before it (worded like the history's "… N more
+ * characters" marker, at the top since the tail is what is kept).
+ */
+function renderStreamedOutput(output: StreamedCommandOutput | undefined): string | undefined {
+  if (!output) {
+    return undefined;
+  }
+  return output.trimmedCharacters > 0
+    ? `… ${output.trimmedCharacters} earlier characters trimmed\n${output.tail}`
+    : output.tail;
+}
+
 const nextMacrotask = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** Upper bound on how many chats keep their "Always allow" approvals in memory. */
@@ -149,8 +186,15 @@ type PendingCodexPrompt = {
 
 /** What "Always allow" approved in one chat, remembered across its turns (in memory only). */
 type RememberedCodexApprovals = {
+  /** Commands allowed to run as they are, without network access. */
   commands: Set<string>;
   filePaths: Set<string>;
+  /**
+   * Hosts allowed for network access. Kept apart from `commands`: a command
+   * allowed to run is not thereby allowed to reach a host, so a network
+   * request is matched only against the hosts allowed before.
+   */
+  networkHosts: Set<string>;
 };
 
 const activeCodexSessions = new Map<string, ActiveCodexSession>();
@@ -412,7 +456,7 @@ function readRememberedApprovals(chatKey: string): RememberedCodexApprovals {
     // Most recently used last, so the oldest chat is the one forgotten.
     rememberedApprovals.delete(chatKey);
   } else {
-    approvals = { commands: new Set(), filePaths: new Set() };
+    approvals = { commands: new Set(), filePaths: new Set(), networkHosts: new Set() };
   }
   rememberedApprovals.set(chatKey, approvals);
   while (rememberedApprovals.size > MAX_REMEMBERED_APPROVAL_SESSIONS) {
@@ -457,16 +501,13 @@ async function queryCodex(
   // provider-native id recorded on the session row.
   const providerSessionId = context.resolveProviderSessionId(sessionId);
 
-  const resolvedModel = await context.resolveResumeModel(sessionId, model);
+  // Resolved inside the run's try below, so a lookup that fails is shown as
+  // the run's error rather than ending it without a word.
+  let resolvedModel: string | undefined;
+  let resolvedEffort: string | undefined;
 
   const workingDirectory = cwd || projectPath || process.cwd();
   const policy = mapPermissionModeToCodexPolicy(permissionMode);
-  const catalog = await context.getProviderModels();
-  const selectedModel = catalog.OPTIONS.find((option) => option.value === resolvedModel) || null;
-  const allowedEfforts = selectedModel?.effort?.values?.map((value) => value.value) || [];
-  const resolvedEffort = typeof effort === 'string' && effort !== 'default' && allowedEfforts.includes(effort)
-    ? effort
-    : undefined;
   const isCompaction = command.trim() === CODEX_COMPACT_COMMAND
     && normalizeImageDescriptors(images).length === 0
     && normalizeAttachmentDescriptors(files).length === 0;
@@ -628,16 +669,23 @@ async function queryCodex(
     const commandText = unwrapCodexShellCommand(readOptionalString(params.command)
       ?? readOptionalString(itemsById.get(String(params.itemId))?.command)
       ?? '');
+    // Read first: a request carrying it asks for network access (a host the
+    // command wants to reach), which a remembered approval of the command
+    // itself does not cover. It is matched against remembered hosts only.
+    const network = readObjectRecord(params.networkApprovalContext);
+    const networkHost = network ? readOptionalString(network.host) ?? '' : '';
     const remembered = readRememberedApprovals(approvalsKey());
-    if (commandText && remembered.commands.has(commandText)) {
+    const alreadyAllowed = network
+      ? Boolean(networkHost) && remembered.networkHosts.has(networkHost)
+      : Boolean(commandText) && remembered.commands.has(commandText);
+    if (alreadyAllowed) {
       return 'accept';
     }
 
-    const network = readObjectRecord(params.networkApprovalContext);
     const amendment = Array.isArray(params.proposedExecpolicyAmendment)
       ? params.proposedExecpolicyAmendment.filter((part: unknown): part is string => typeof part === 'string')
       : [];
-    const patterns = network ? [String(network.host ?? '')] : [commandText];
+    const patterns = network ? [networkHost] : [commandText];
     // "Always allow" is Codex's own exec-policy rule when it offers one (the
     // command prefix, saved to its rules file); otherwise this exact command,
     // for the rest of this chat.
@@ -664,7 +712,11 @@ async function queryCodex(
     if (!network && amendment.length > 0) {
       return { acceptWithExecpolicyAmendment: { execpolicy_amendment: amendment } };
     }
-    if (commandText && !network) {
+    if (network) {
+      if (networkHost) {
+        remembered.networkHosts.add(networkHost);
+      }
+    } else if (commandText) {
       remembered.commands.add(commandText);
     }
     return 'acceptForSession';
@@ -805,7 +857,23 @@ async function queryCodex(
     }
   };
 
+  /**
+   * Why the run failed, once the chat has been told (its error and its
+   * `complete`). Thrown at the very end so the caller — the chat gateway, a
+   * scheduled or queued send, /api/agent — sees the failure too, as it does
+   * for the other runtimes; the gateway's own `complete` is then a no-op.
+   */
+  let runFailure: Error | null = null;
+
   try {
+    resolvedModel = await context.resolveResumeModel(sessionId, model);
+    const catalog = await context.getProviderModels();
+    const selectedModel = catalog.OPTIONS.find((option) => option.value === resolvedModel) || null;
+    const allowedEfforts = selectedModel?.effort?.values?.map((value) => value.value) || [];
+    resolvedEffort = typeof effort === 'string' && effort !== 'default' && allowedEfforts.includes(effort)
+      ? effort
+      : undefined;
+
     if (abortController.signal.aborted) {
       return;
     }
@@ -822,7 +890,7 @@ async function queryCodex(
       // A failure before anything awaits it is still observed below.
       turnFinished.catch(() => {});
 
-      const streamedOutput = new Map<string, string>();
+      const streamedOutput = new Map<string, StreamedCommandOutput>();
       const lastOutputSentAt = new Map<string, number>();
 
       const forward = (transformed: AnyRecord | null) => {
@@ -866,7 +934,7 @@ async function queryCodex(
             if (method === 'item/started' && item.type !== 'commandExecution' && item.type !== 'mcpToolCall') {
               return;
             }
-            forward(transformCodexThreadItem(item, streamedOutput.get(itemId)));
+            forward(transformCodexThreadItem(item, renderStreamedOutput(streamedOutput.get(itemId))));
             if (method === 'item/completed') {
               streamedOutput.delete(itemId);
               lastOutputSentAt.delete(itemId);
@@ -879,12 +947,12 @@ async function queryCodex(
             if (!itemId || !item || typeof params.delta !== 'string') {
               return;
             }
-            streamedOutput.set(itemId, (streamedOutput.get(itemId) ?? '') + params.delta);
+            streamedOutput.set(itemId, appendStreamedOutput(streamedOutput.get(itemId), params.delta));
             // Throttled: a chatty command would otherwise send a frame per line.
             const now = Date.now();
             if (now - (lastOutputSentAt.get(itemId) ?? 0) >= COMMAND_OUTPUT_THROTTLE_MS) {
               lastOutputSentAt.set(itemId, now);
-              forward(transformCodexThreadItem(item, streamedOutput.get(itemId)));
+              forward(transformCodexThreadItem(item, renderStreamedOutput(streamedOutput.get(itemId))));
             }
             return;
           }
@@ -1040,7 +1108,10 @@ async function queryCodex(
         actualSessionId: capturedSessionId || sessionId || null,
         exitCode: terminalFailure ? 1 : 0,
       }));
-      if (!terminalFailure) {
+      if (terminalFailure) {
+        // Its error is already in the chat and its failure notified.
+        runFailure = new Error((terminalFailure as { message: string }).message);
+      } else {
         notifyRunStopped({
           userId: ws?.userId || null,
           provider: PROVIDER,
@@ -1081,6 +1152,7 @@ async function queryCodex(
           error
         });
       }
+      runFailure = runError;
     } else {
       await waitForAbortToFinish();
       if (!terminalFailure) {
@@ -1096,6 +1168,10 @@ async function queryCodex(
     session.status = session.status === 'aborted' ? 'aborted' : 'completed';
     // The run is over: a later stop has nothing to wait for or to stop.
     session.abortFinished = null;
+  }
+
+  if (runFailure) {
+    throw runFailure;
   }
 }
 

@@ -930,6 +930,9 @@ function handleChatSubscribe(
       timestamp: new Date().toISOString(),
     });
 
+    // The client's `lastSeq` is the highest it has seen for the session, over
+    // all its runs; the registry numbers a session's runs on from each other
+    // and replays a run whole to a `lastSeq` it never issued (see replayEvents).
     // Replay only for RUNNING runs, strictly after the ack. Completed runs
     // are fully persisted to the provider transcript and served over REST —
     // replaying them (e.g. after a page reload where the client's lastSeq is

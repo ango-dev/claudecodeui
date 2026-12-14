@@ -311,3 +311,57 @@ test('startRun rejects a second concurrent run for the same session', async () =
     assert.ok(third);
   });
 });
+
+test('a tool row re-sent while it runs is buffered once for replay: its latest output, and its first in-progress row', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-run-partial', 'codex', '/workspace/demo');
+    const connection = new FakeConnection();
+    const run = chatRunRegistry.startRun({
+      appSessionId: 'app-run-partial',
+      provider: 'codex',
+      providerSessionId: null,
+      connection,
+      userId: null,
+    });
+    assert.ok(run);
+
+    const toolUse = (status: string) => ({
+      kind: 'tool_use', id: 'cmd-1', toolId: 'cmd-1', toolName: 'Bash', toolInput: { command: 'npm test' }, status,
+      provider: 'codex', sessionId: 'thread',
+    });
+    const toolResult = (content: string) => ({
+      kind: 'tool_result', id: 'cmd-1_result', toolId: 'cmd-1', content, isError: false, provider: 'codex', sessionId: 'thread',
+    });
+
+    run.writer.send({ kind: 'text', role: 'user', content: 'run the tests', provider: 'codex', sessionId: 'thread' } as never);
+    // What the Codex runtime sends every 250 ms while the command prints.
+    for (const output of ['ok 1\n', 'ok 1\nok 2\n', 'ok 1\nok 2\nok 3\n']) {
+      run.writer.send(toolUse('in_progress') as never);
+      run.writer.send(toolResult(output) as never);
+    }
+    run.writer.send({ kind: 'text', role: 'assistant', content: 'meanwhile', provider: 'codex', sessionId: 'thread' } as never);
+    run.writer.send(toolUse('completed') as never);
+    run.writer.send(toolResult('ok 1\nok 2\nok 3\nok 4\n') as never);
+
+    // Every frame still went out live, each with its own seq.
+    assert.equal(connection.frames.length, 10);
+    assert.deepEqual(connection.frames.map((frame) => frame.seq), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+    const replayed = chatRunRegistry.replayEvents('app-run-partial', 0);
+    assert.deepEqual(
+      replayed.map((event) => [event.kind, event.status ?? null, event.content ?? null]),
+      [
+        ['text', null, 'run the tests'],
+        ['tool_use', 'in_progress', null],
+        ['text', null, 'meanwhile'],
+        ['tool_use', 'completed', null],
+        ['tool_result', null, 'ok 1\nok 2\nok 3\nok 4\n'],
+      ],
+    );
+    // A client that saw the first partial output catches up on the rest.
+    assert.deepEqual(
+      chatRunRegistry.replayEvents('app-run-partial', 3).map((event) => event.seq),
+      [8, 9, 10],
+    );
+  });
+});
