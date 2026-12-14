@@ -8,6 +8,7 @@ import http from 'http';
 
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
+import compression from 'compression';
 
 import { AppError, findApplicationRoot, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
 import {
@@ -130,6 +131,30 @@ createWebSocketServer(server, {
 
 app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'X-Auth-Error'] }));
 
+// A plugin's RPC answer is proxied as the plugin writes it, and may be a stream.
+const PLUGIN_RPC_PATH = /^\/api\/plugins\/[^/]+\/rpc\//;
+
+/**
+ * Server-sent event streams (clone progress, conversation search, `/api/agent`
+ * with stream=true) and proxied plugin RPC responses must reach the client as
+ * they are written; a compressor would hold their writes back in its buffer.
+ * A range request asks for bytes of the file as stored, so it is answered
+ * as is. Everything else uses the package's default test (compressible types
+ * only; already-encoded responses are left alone).
+ */
+function shouldCompressResponse(req: Request, res: Response): boolean {
+    const contentType = String(res.getHeader('Content-Type') ?? '');
+    if (contentType.startsWith('text/event-stream') || PLUGIN_RPC_PATH.test(req.originalUrl) || req.headers.range) {
+        return false;
+    }
+    return compression.filter(req, res);
+}
+
+// The app shell is ~1.7 MB of JavaScript and a long transcript's history is a
+// megabyte of JSON; gzip cuts both by about 3-4x for anyone not on localhost
+// (phones, tunnels, remote hosts). WebSocket upgrades never pass through here.
+app.use(compression({ filter: shouldCompressResponse }));
+
 function createBodyParsers(limit: string) {
     return [
         express.json({
@@ -223,6 +248,50 @@ app.use('/api/voice', authenticateToken, parseAuthenticatedBody, voiceRoutes);
 
 // Serve public files (like api-docs.html)
 app.use(express.static(path.join(APP_ROOT, 'public')));
+
+// Build output hashed assets: the build writes a Brotli and a gzip copy of each
+// text asset beside it (vite.config.js, precompressAssets). Send the best one
+// the browser accepts, so these are never compressed per request.
+const DIST_ASSETS_DIRECTORY = path.join(APP_ROOT, 'dist', 'assets');
+const PRECOMPRESSED_ENCODINGS = [
+    { encoding: 'br', extension: '.br' },
+    { encoding: 'gzip', extension: '.gz' },
+] as const;
+
+function servePrecompressedAsset(req: Request, res: Response, next: NextFunction) {
+    // A range is a slice of the original file, which an encoded copy cannot
+    // serve: express.static answers those.
+    if ((req.method !== 'GET' && req.method !== 'HEAD') || !req.path.startsWith('/assets/') || req.headers.range) {
+        return next();
+    }
+
+    const assetPath = path.join(DIST_ASSETS_DIRECTORY, path.normalize(req.path.slice('/assets/'.length)));
+    if (!assetPath.startsWith(DIST_ASSETS_DIRECTORY + path.sep)) {
+        return next();
+    }
+
+    // acceptsEncodings honours q-values, so `br;q=0` is a refusal.
+    const variant = PRECOMPRESSED_ENCODINGS.find(({ encoding, extension }) => (
+        req.acceptsEncodings(encoding) === encoding && fs.existsSync(assetPath + extension)
+    ));
+    if (!variant) {
+        return next();
+    }
+
+    // The type and caching of the original file; the body is its encoded copy.
+    // Content-Encoding is set first, so the compression middleware leaves it.
+    res.type(path.extname(assetPath));
+    res.setHeader('Content-Encoding', variant.encoding);
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(assetPath + variant.extension, (error) => {
+        if (error && !res.headersSent) {
+            res.removeHeader('Content-Encoding');
+            next();
+        }
+    });
+}
+app.use(servePrecompressedAsset);
 
 // Static files served after API routes
 // Add cache control: HTML files should not be cached, but assets can be cached

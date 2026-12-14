@@ -1,4 +1,8 @@
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -8,6 +12,51 @@ import { getConnectableHost, normalizeLoopbackHost } from './shared/networkHosts
 // version the server process is actually running. Reading package.json here and
 // injecting it keeps the frontend free of imports that reach outside src/.
 const pkg = createRequire(import.meta.url)('./package.json')
+
+const brotliCompressAsync = promisify(brotliCompress)
+const gzipAsync = promisify(gzip)
+
+// Text assets worth compressing; images and woff fonts are compressed already.
+const PRECOMPRESSIBLE_ASSET = /\.(js|css|svg|json|ttf|eot|txt|map)$/
+// Below this size the encoded copy saves less than its headers cost.
+const PRECOMPRESS_MIN_BYTES = 1024
+
+/**
+ * Writes a maximum-quality `.br` and `.gz` copy beside every compressible file
+ * in dist/assets, which the server sends to browsers that accept them.
+ * Compressing at build time costs nothing per request and reaches Brotli's
+ * best ratio (q11), which is far too slow to run per request.
+ */
+function precompressAssets() {
+  let outDir = 'dist'
+  return {
+    name: 'cloudcli-precompress-assets',
+    apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir)
+    },
+    async closeBundle() {
+      const assetsDir = path.join(outDir, 'assets')
+      const files = (await readdir(assetsDir)).filter((name) => PRECOMPRESSIBLE_ASSET.test(name))
+      await Promise.all(files.map(async (name) => {
+        const filePath = path.join(assetsDir, name)
+        const source = await readFile(filePath)
+        if (source.length < PRECOMPRESS_MIN_BYTES) return
+        const [brotli, gzipped] = await Promise.all([
+          brotliCompressAsync(source, {
+            params: {
+              [zlibConstants.BROTLI_PARAM_QUALITY]: zlibConstants.BROTLI_MAX_QUALITY,
+              [zlibConstants.BROTLI_PARAM_SIZE_HINT]: source.length,
+            },
+          }),
+          gzipAsync(source, { level: zlibConstants.Z_BEST_COMPRESSION }),
+        ])
+        if (brotli.length < source.length) await writeFile(`${filePath}.br`, brotli)
+        if (gzipped.length < source.length) await writeFile(`${filePath}.gz`, gzipped)
+      }))
+    },
+  }
+}
 
 export default defineConfig(({ mode }) => {
   // Load env file based on `mode` in the current working directory.
@@ -25,7 +74,7 @@ export default defineConfig(({ mode }) => {
   const serverPort = env.SERVER_PORT || env.PORT || 3001
 
   return {
-    plugins: [react()],
+    plugins: [react(), precompressAssets()],
     define: {
       __APP_VERSION__: JSON.stringify(pkg.version)
     },
