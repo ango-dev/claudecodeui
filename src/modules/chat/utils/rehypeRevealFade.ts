@@ -8,6 +8,8 @@ const UNSPACED_SCRIPT_CHUNK_PATTERN = /[\s\S]{1,3}(?![\udc00-\udfff])/g;
 
 /** Class of a phrase (or an inline code span) that fades in as it is inserted; see index.css. */
 const WORD_CLASS = 'text-reveal-word';
+/** Class of a list item that is new: its number or bullet fades in with its first words. */
+const ITEM_CLASS = 'text-reveal-item';
 /** Class of the wrapper whose block (a code block, a table and its rows) fades in as it is inserted. */
 const BLOCK_CLASS = 'text-reveal-block';
 
@@ -32,8 +34,12 @@ type FadeStep = { from: number; to: number; durationMs: number };
  * as one span. A span per word made a long reply some hundreds of animated
  * inline boxes, each styled, laid out and painted on its own while in flight;
  * a phrase every beat reads as the same flow for a fraction of that work.
+ *
+ * A beat is a small part of the fade (`--motion-text-reveal` in index.css), so
+ * over a dozen phrases are part of the way in at once and neighbours differ by
+ * a few percent of opacity: the edge of the text is a gradient, not steps.
  */
-const FADE_BEAT_MS = 45;
+const FADE_BEAT_MS = 30;
 
 const parseSteps = (steps: string | undefined): FadeStep[] => (steps ?? '')
   .split(',')
@@ -146,6 +152,12 @@ function fadeChildren(parent: Root | Element, from: number, steps: FadeStep[]) {
       }
       children.push(child);
       continue;
+    }
+    if (child.tagName === 'li' && isNew) {
+      // The marker is not text of the item, so no phrase span holds it: left
+      // alone it would stand at full strength beside words still faint.
+      const classes = Array.isArray(child.properties.className) ? child.properties.className : [];
+      child.properties = { ...child.properties, className: [...classes, ITEM_CLASS], ...delayStyle(readFadeTurn(steps, childStart ?? 0)) };
     }
     if (child.tagName !== 'svg' && child.tagName !== 'img') {
       fadeChildren(child, from, steps);

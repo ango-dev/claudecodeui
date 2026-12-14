@@ -474,7 +474,19 @@ const markdownComponents = {
       </ol>
     );
   },
-  li: ({ children }: { children?: React.ReactNode }) => <li className="[&>div:last-child]:mb-0 [&>div]:mb-1">{children}</li>,
+  // `text-reveal-item` and its delay come from rehypeRevealFade, for an item
+  // a reply gains while it is revealed; no other class of the source is kept.
+  li: ({ children, className, style }: { children?: React.ReactNode; className?: string; style?: React.CSSProperties }) => {
+    const isRevealed = Boolean(className?.split(' ').includes('text-reveal-item'));
+    return (
+      <li
+        className={`[&>div:last-child]:mb-0 [&>div]:mb-1${isRevealed ? ' text-reveal-item' : ''}`}
+        style={isRevealed ? style : undefined}
+      >
+        {children}
+      </li>
+    );
+  },
   table: ({ children }: { children?: React.ReactNode }) => (
     <div className="my-3 min-w-0 max-w-full overflow-x-auto rounded-lg border border-border">
       {/* Keep content-based column sizing; readable cell minimums overflow only this wrapper. */}

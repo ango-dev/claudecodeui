@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, it, vi } from 'vitest';
@@ -80,6 +81,42 @@ describe('a reply that arrives whole over the live connection', () => {
     const laterWords = [...container.querySelectorAll('.text-reveal-word')];
     assert.ok(laterWords.length > firstWords.length);
     assert.deepEqual(laterWords.slice(0, firstWords.length), firstWords, 'a phrase keeps its node, so its fade never runs twice');
+  });
+
+  it('spaces the phrases of a step a short beat apart, so several are part of the way in at once', () => {
+    const stamp = nextStamp();
+    markLiveTextArrival(SESSION, stamp);
+    const { container } = render(reply(REPLY, false, stamp));
+    advance(150);
+    const delays = [...container.querySelectorAll<HTMLElement>('.text-reveal-word')]
+      .map((phrase) => Number.parseInt(phrase.style.animationDelay || '0', 10));
+    const beat = Math.min(...delays.filter((delay) => delay > 0));
+
+    // The fade lasts many beats: that is what makes the edge of the text a
+    // gradient. A fade about as short as a step read as words popping in.
+    const css = readFileSync('src/index.css', 'utf8');
+    const fadeMs = Number(/--motion-text-reveal:\s*(\d+)ms/.exec(css)?.[1]);
+    assert.ok(beat > 0 && beat <= 40, `a beat is short, got ${beat}ms`);
+    assert.ok(delays.every((delay) => delay % beat === 0), 'every phrase starts on a beat');
+    assert.ok(fadeMs >= 450 && fadeMs <= 700, `the fade is long enough to be seen, got ${fadeMs}ms`);
+    assert.ok(fadeMs / beat >= 10, 'and spans at least ten phrases');
+    assert.match(css, /\.text-reveal-word \{\s*animation: motion-fade var\(--motion-text-reveal\) var\(--motion-ease-text-reveal\) backwards;/);
+  });
+
+  it('marks a list item it reveals, so its number fades in with its words', () => {
+    const list = 'Steps:\n\n1. Parse the input once\n2. Keep the tokens around\n';
+    const stamp = nextStamp();
+    markLiveTextArrival(SESSION, stamp);
+    const { container } = render(reply(list, false, stamp));
+    advance(1500);
+
+    const items = [...container.querySelectorAll('li')];
+    assert.equal(items.length, 2);
+    assert.ok(items.every((item) => item.classList.contains('text-reveal-item')));
+    assert.equal(shownText(container), 'Steps:Parse the input onceKeep the tokens around');
+
+    const history = render(reply(list, false, nextStamp()));
+    assert.equal(history.container.querySelector('.text-reveal-item'), null, 'an item that was already there is left alone');
   });
 
   it('never shows raw emphasis markers on the way', () => {

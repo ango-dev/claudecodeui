@@ -1301,6 +1301,11 @@
   --motion-slow: 340ms;
   /* Leaving: shorter than arriving, so a closed surface is out of the way. */
   --motion-exit: 140ms;
+  /* The words of a reply being written (`.text-reveal-word`): much longer
+     than a surface's entrance and close to even all the way (an ease-out
+     sine), so a word is seen brightening rather than switching on. */
+  --motion-text-reveal: 500ms;
+  --motion-ease-text-reveal: cubic-bezier(0.39, 0.575, 0.565, 1);
 }
 
 @supports (transition-timing-function: linear(0, 1)) {
@@ -1463,13 +1468,23 @@
     box-shadow: 0 1px 2px hsl(var(--shadow-color) / 0.04), 0 0 0 3px hsl(var(--muted-foreground) / 0.12);
   }
 
-  /* A reply being written: each word fades in as the reveal reaches it, so
+  /* A reply being written: each phrase fades in as the reveal reaches it, so
      text flows onto the screen instead of jumping there. The spans come from
-     rehypeRevealFade and animate once, on insertion. Opacity only (and a
-     filter, below): the words take their final space from the first frame, so
-     nothing below them, and no scroll position, moves for the fade. */
+     rehypeRevealFade and animate once, on insertion, a beat apart.
+
+     The fade is long and gentle on purpose. It lasts many beats, so at any
+     moment the newest few phrases are each part of the way in: the reading
+     edge is a soft gradient from faint to full, not a row of words switching
+     on. At a surface's 240 ms and decelerating curve a phrase was half opaque
+     two frames after it appeared and all but opaque within five, which read
+     as popping in.
+
+     Opacity only (and a filter, below): the words take their final space from
+     the first frame, so nothing below them, and no scroll position, moves for
+     the fade. No slide either: a transform does not apply to an inline box,
+     and an inline-block phrase could no longer wrap inside its line. */
   .text-reveal-word {
-    animation: motion-fade var(--motion-base) var(--motion-ease) backwards;
+    animation: motion-fade var(--motion-text-reveal) var(--motion-ease-text-reveal) backwards;
   }
 
   /* With a mouse the words also sharpen as they land. Not on touch devices:
@@ -1481,16 +1496,30 @@
     }
   }
 
+  /* A new list item's number or bullet comes in with the item's first words.
+     A marker takes no opacity, so its colour is what fades. */
+  .text-reveal-item::marker {
+    animation: text-reveal-marker var(--motion-text-reveal) var(--motion-ease-text-reveal) backwards;
+    animation-delay: inherit;
+  }
+
   /* A code block or table that appears whole, and each row a table gains. */
   .text-reveal-block > *,
   .text-reveal-block tr {
-    animation: motion-fade var(--motion-base) var(--motion-ease) backwards;
+    animation: motion-fade var(--motion-text-reveal) var(--motion-ease-text-reveal) backwards;
     /* The wrapper carries the block's turn in its step; see rehypeRevealFade. */
     animation-delay: inherit;
   }
 
+  /* Sharp well before it is opaque: the blur softens the first, faint part of
+     the fade and is gone while the word is still brightening. */
   @keyframes text-reveal-word {
     from { opacity: 0; filter: blur(2px); }
+    50% { filter: blur(0); }
+  }
+
+  @keyframes text-reveal-marker {
+    from { color: transparent; }
   }
 
   @keyframes motion-popover-in {
