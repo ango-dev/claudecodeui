@@ -540,7 +540,7 @@ export default function QuoteSelectionMenu({
         aria-label={t('quote.menuLabel')}
         style={{ position: 'fixed', left: 0, top: 0, zIndex: 9999 }}
         // Wraps onto a second row rather than run off a narrow screen.
-        className="animate-in fade-in-0 zoom-in-95 flex max-w-[calc(100vw-16px)] flex-wrap items-center gap-0.5 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+        className="motion-fade flex max-w-[calc(100vw-16px)] flex-wrap items-center gap-0.5 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
         // Keeps the selection highlighted while a button is being pressed.
         onMouseDown={(event) => event.preventDefault()}
       >
@@ -580,7 +580,7 @@ export default function QuoteSelectionMenu({
       role="menu"
       aria-label={t('quote.menuLabel')}
       style={{ position: 'fixed', left: 0, top: 0, zIndex: 9999 }}
-      className="animate-in fade-in-0 zoom-in-95 min-w-[200px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+      className="motion-fade min-w-[200px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
       // Keeps the selection highlighted while an item is being clicked.
       onMouseDown={(event) => event.preventDefault()}
       onContextMenu={(event) => event.preventDefault()}

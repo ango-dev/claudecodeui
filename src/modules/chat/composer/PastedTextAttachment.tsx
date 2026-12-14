@@ -66,7 +66,7 @@ export default function PastedTextAttachment({ text, fileName, onChange, onRemov
   };
 
   return (
-    <div className="group relative max-w-full">
+    <div className="motion-chip group relative max-w-full">
       <button
         type="button"
         onClick={() => setEditing(text)}

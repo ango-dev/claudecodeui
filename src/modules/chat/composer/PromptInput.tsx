@@ -213,9 +213,10 @@ export const PromptInputSubmit = React.forwardRef<HTMLButtonElement, PromptInput
         {...props}
       >
         {children ?? (isActive ? (
-          <SquareIcon className="h-3.5 w-3.5 fill-current" />
+          // Each glyph pops in as the button changes between send and stop.
+          <SquareIcon className="motion-chip h-3.5 w-3.5 fill-current" />
         ) : (
-          <SendHorizonalIcon className="h-4 w-4" />
+          <SendHorizonalIcon className="motion-chip h-4 w-4" />
         ))}
       </Button>
     );

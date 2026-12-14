@@ -152,7 +152,7 @@ function ModelPicker({
       </button>
 
       {isOpen && anchor && createPortal(
-        <ComposerMenuSurface anchor={anchor} menuRef={menuRef} ariaLabel={ariaLabel}>
+        <ComposerMenuSurface anchor={anchor} menuRef={menuRef} ariaLabel={ariaLabel} hostsFixedFlyout={moreOptions.length > 0}>
           {modelOptions.length === 0 && (
             <p className="px-2.5 py-1.5 text-sm text-muted-foreground">
               {t('composer.loadingModels', { defaultValue: 'Loading models…' })}
@@ -193,7 +193,7 @@ function ModelPicker({
                 <div
                   role="menu"
                   aria-label={t('composer.moreModels', { defaultValue: 'More models' })}
-                  className="fixed z-[101] max-h-[60vh] overflow-y-auto rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl"
+                  className="motion-fade fixed z-[101] max-h-[60vh] overflow-y-auto rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl"
                   style={{ left: flyout.left, bottom: flyout.bottom, width: FLYOUT_WIDTH }}
                 >
                   {moreOptions.map((option) => (

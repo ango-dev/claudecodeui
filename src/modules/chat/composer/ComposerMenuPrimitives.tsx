@@ -17,6 +17,7 @@ export function ComposerMenuSurface({
   menuRef,
   ariaLabel,
   className,
+  hostsFixedFlyout = false,
   onKeyDown,
   children,
 }: {
@@ -25,6 +26,12 @@ export function ComposerMenuSurface({
   ariaLabel: string;
   /** Layout for a menu that scrolls only part of itself, as the preset list does. */
   className?: string;
+  /**
+   * The menu positions a `fixed` flyout from inside itself (the model menu's
+   * "More models"). Such a menu only fades in: while a transform animates, the
+   * menu would be what that flyout is positioned against, not the window.
+   */
+  hostsFixedFlyout?: boolean;
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
   children: ReactNode;
 }) {
@@ -36,6 +43,9 @@ export function ComposerMenuSurface({
       onKeyDown={onKeyDown}
       className={cn(
         'fixed z-[100] min-w-48 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl',
+        // Grows out of the corner nearest its trigger, which sits below it.
+        hostsFixedFlyout ? 'motion-fade' : 'motion-pop',
+        anchor.right === undefined ? 'origin-bottom-left' : 'origin-bottom-right',
         className,
       )}
       style={{

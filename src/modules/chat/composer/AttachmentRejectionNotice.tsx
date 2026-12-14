@@ -27,7 +27,7 @@ const AttachmentRejectionNotice = ({ rejections, onDismiss }: AttachmentRejectio
   return (
     <div
       role="alert"
-      className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+      className="motion-rise flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
     >
       <div className="min-w-0 flex-1">
         <p className="font-medium">

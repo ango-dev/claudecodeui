@@ -34,7 +34,7 @@ const ComposerAttachment = ({ file, onRemove }: ComposerAttachmentProps) => {
   }, [file, isImage]);
 
   return (
-    <div className="group relative max-w-full">
+    <div className="motion-chip group relative max-w-full">
       {isImage ? (
         <button
           type="button"

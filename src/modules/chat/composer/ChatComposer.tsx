@@ -660,7 +660,7 @@ export default function ChatComposer({
               {isTranscribing ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : canQueueDraft ? (
-                <ArrowUpIcon className="h-4 w-4" />
+                <ArrowUpIcon className="motion-chip h-4 w-4" />
               ) : undefined}
             </PromptInputSubmit>
           </div>
