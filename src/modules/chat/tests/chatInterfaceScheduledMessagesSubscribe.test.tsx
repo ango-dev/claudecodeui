@@ -63,7 +63,8 @@ vi.mock('@/modules/chat/hooks/useChatSessionState', () => ({
 vi.mock('@/modules/chat/hooks/useChatRealtimeHandlers', () => ({ useChatRealtimeHandlers: () => {} }));
 vi.mock('@/modules/chat/hooks/useChatComposerState', () => ({
   useChatComposerState: () => ({ input: 'for the routed chat', setInput: () => {}, textareaRef: { current: null },
-    submitDraftAction: (action: (text: string) => Promise<boolean>) => action('for the routed chat'),
+    submitDraftAction: (action: (text: string, details: { customCommand: string | null }) => Promise<boolean>) =>
+      action('for the routed chat', { customCommand: null }),
   }),
 }));
 vi.mock('@/modules/chat/hooks/useSessionStore', () => ({ useSessionStore: () => ({}) }));

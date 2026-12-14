@@ -96,6 +96,12 @@ export type ScheduledMessage = {
   status: 'pending' | 'sent' | 'failed' | 'cancelled';
   /** Why it did not go, when `status` is `failed`. */
   failureReason: string | null;
+  /**
+   * The custom command `content` invokes (`/review`), which the server expands
+   * from its file when it sends the message; null (or absent, from an older
+   * server) for a message sent as written.
+   */
+  customCommand?: string | null;
   createdAt: string;
 };
 

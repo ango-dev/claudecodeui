@@ -52,6 +52,11 @@ export function ScheduledMessageList({ scheduledMessages, onCancel }: ScheduledM
                   : t('schedule.pending', { when: new Date(message.scheduledFor).toLocaleString() })}
               </p>
               <p className="mt-0.5 truncate text-foreground">{message.content}</p>
+              {message.customCommand && (
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  {t('schedule.customCommandHint', { command: message.customCommand })}
+                </p>
+              )}
             </div>
             <button
               type="button"

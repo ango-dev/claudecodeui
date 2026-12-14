@@ -1,3 +1,4 @@
+import { isBuiltInCommandName } from '@/modules/commands/index.js';
 import { scheduledMessagesDb, sessionsDb } from '@/modules/database/index.js';
 import type { ScheduledMessageRow } from '@/modules/database/index.js';
 import { WS_OPEN_STATE, connectedClients } from '@/modules/websocket/index.js';
@@ -15,8 +16,54 @@ export type ScheduledMessage = {
   scheduledFor: string;
   status: ScheduledMessageRow['status'];
   failureReason: string | null;
+  /**
+   * The custom command `content` invokes (`/review`), which the dispatcher
+   * expands from the command's file when it sends the message; null for a
+   * message sent as written.
+   */
+  customCommand: string | null;
   createdAt: string;
 };
+
+/**
+ * The custom command a message is marked with, checked against its content:
+ * a `/name` without whitespace that the content opens with, followed by
+ * whitespace or the end. Null when the message is not marked. The name is
+ * only a marker here: whether such a command exists is decided when it is
+ * sent, from the command folders as they are then.
+ */
+function readCustomCommand(value: string | null | undefined, content: string): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const name = value.trim();
+  const opensContent = content.startsWith(name) && (content.length === name.length || /\s/.test(content.charAt(name.length)));
+  if (!/^\/\S+$/.test(name) || !opensContent) {
+    throw new AppError('customCommand must name the custom command the message starts with.', {
+      code: 'INVALID_CUSTOM_COMMAND',
+      statusCode: 400,
+    });
+  }
+  return name;
+}
+
+/**
+ * Refuses a message that is one of the app's built-in commands (`/clear`,
+ * `/help` …): those run in an open chat, and sent later as a turn the agent
+ * would only get their text. The name ends at the first whitespace, as the
+ * composer reads it. Provider commands (`/compact`) and custom commands are
+ * not built-ins and pass.
+ */
+function refuseBuiltInCommand(content: string): void {
+  const firstWhitespace = content.search(/\s/);
+  const commandName = firstWhitespace > 0 ? content.slice(0, firstWhitespace) : content;
+  if (commandName.startsWith('/') && isBuiltInCommandName(commandName)) {
+    throw new AppError(`${commandName} runs in this app, so it can't be scheduled.`, {
+      code: 'COMMAND_NOT_SCHEDULABLE',
+      statusCode: 400,
+    });
+  }
+}
 
 function readOptions(raw: string): Record<string, unknown> {
   try {
@@ -76,6 +123,7 @@ export function toScheduledMessage(row: ScheduledMessageRow): ScheduledMessage {
     scheduledFor: row.scheduled_for,
     status: row.status,
     failureReason: row.failure_reason,
+    customCommand: row.custom_command ?? null,
     createdAt: row.created_at,
   };
 }
@@ -87,6 +135,10 @@ export const scheduledMessagesService = {
    * The time is taken as an absolute instant, so the schedule does not move if
    * the user changes time zone — or schedules from a phone and is on a laptop
    * when it fires.
+   *
+   * A message marked with `customCommand` is stored as typed (`/review src`)
+   * and expanded when it is sent, so the command runs against its file and
+   * project as they are then, as if the user had sent it at that moment.
    */
   schedule(input: {
     userId: number;
@@ -94,6 +146,7 @@ export const scheduledMessagesService = {
     content: string;
     options?: unknown;
     scheduledFor: string;
+    customCommand?: string | null;
   }): ScheduledMessage {
     const content = input.content.trim();
     if (!content) {
@@ -108,6 +161,9 @@ export const scheduledMessagesService = {
         statusCode: 400,
       });
     }
+
+    refuseBuiltInCommand(content);
+    const customCommand = readCustomCommand(input.customCommand, content);
 
     const scheduledFor = new Date(input.scheduledFor);
     if (Number.isNaN(scheduledFor.getTime())) {
@@ -136,6 +192,7 @@ export const scheduledMessagesService = {
       content,
       options: input.options ?? {},
       scheduledFor,
+      customCommand,
     }));
     announceScheduledMessagesChanged(scheduled.sessionId);
     return scheduled;

@@ -3,8 +3,10 @@ import path from "path";
 
 import express from "express";
 
-import { parseFrontMatter } from "../../shared/frontmatter.js";
 import { ENABLED_PROVIDERS } from "../../shared/utils.js";
+
+import { BUILT_IN_COMMANDS } from "./services/built-in-commands.service.js";
+import { createCustomCommandsService } from "./services/custom-commands.service.js";
 
 type CommandsRouterDependencies = {
   fileSystem: typeof import('node:fs/promises');
@@ -22,23 +24,6 @@ type CommandsRouterDependencies = {
   };
 };
 
-/**
- * Fills a custom command's `$ARGUMENTS` with `argumentsText` and `$1`, `$2`, …
- * with the matching `args` token; a `$N` with no token is left as written.
- * One pass with a replacer function, so the user's text is inserted literally:
- * `$&`/`$$` in it are not replacement patterns, and a `$1` it contains is not
- * substituted again.
- */
-function substituteCommandArguments(template: string, argumentsText: string, args: unknown[]): string {
-  return template.replace(/\$ARGUMENTS|\$([1-9]\d*)\b/g, (placeholder, position?: string) => {
-    if (position === undefined) {
-      return argumentsText;
-    }
-    const value = args[Number(position) - 1];
-    return value === undefined ? placeholder : String(value);
-  });
-}
-
 /** Creates Commands routes around explicit filesystem, model-catalog, and runtime adapters. */
 export function createCommandsRouter(dependencies: CommandsRouterDependencies): express.Router {
 const fs = dependencies.fileSystem;
@@ -47,6 +32,12 @@ const APP_ROOT = dependencies.appRoot;
 const providerModelsService = dependencies.models;
 const process = dependencies.runtime;
 const router = express.Router();
+// Lists and expands custom commands; the scheduled-messages dispatcher uses
+// the same service, so a scheduled command expands as one sent from here.
+const customCommandsService = createCustomCommandsService({
+  fileSystem: fs,
+  homeDirectory: os.homedir,
+});
 
 // The enabled agents only: `/models` from a turned-off one (Cursor, OpenCode) reports Claude's.
 const MODEL_PROVIDERS = ENABLED_PROVIDERS;
@@ -116,123 +107,8 @@ const executeModelsCommand = async (args, context, modelsService) => {
   };
 };
 
-/**
- * Recursively scan directory for command files (.md)
- * @param {string} dir - Directory to scan
- * @param {string} baseDir - Base directory for relative paths
- * @param {string} namespace - Namespace for commands (e.g., 'project', 'user')
- * @returns {Promise<Array>} Array of command objects
- */
-async function scanCommandsDirectory(dir, baseDir, namespace) {
-  const commands = [];
-
-  try {
-    // Check if directory exists
-    await fs.access(dir);
-
-    const entries = await fs.readdir(dir, { withFileTypes: true });
-
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-
-      if (entry.isDirectory()) {
-        // Recursively scan subdirectories
-        const subCommands = await scanCommandsDirectory(
-          fullPath,
-          baseDir,
-          namespace,
-        );
-        commands.push(...subCommands);
-      } else if (entry.isFile() && entry.name.endsWith(".md")) {
-        // Parse markdown file for metadata
-        try {
-          const content = await fs.readFile(fullPath, "utf8");
-          const { data: frontmatter, content: commandContent } =
-            parseFrontMatter(content);
-
-          // Calculate relative path from baseDir for command name
-          const relativePath = path.relative(baseDir, fullPath);
-          // Remove .md extension and convert to command name
-          const commandName =
-            "/" + relativePath.replace(/\.md$/, "").replace(/\\/g, "/");
-
-          // Extract description from frontmatter or first line of content
-          let description = frontmatter.description || "";
-          if (!description) {
-            const firstLine = commandContent.trim().split("\n")[0];
-            description = firstLine.replace(/^#+\s*/, "").trim();
-          }
-
-          commands.push({
-            name: commandName,
-            path: fullPath,
-            relativePath,
-            description,
-            namespace,
-            metadata: frontmatter,
-          });
-        } catch (err) {
-          console.error(`Error parsing command file ${fullPath}:`, err.message);
-        }
-      }
-    }
-  } catch (err) {
-    // Directory doesn't exist or can't be accessed - this is okay
-    if (err.code !== "ENOENT" && err.code !== "EACCES") {
-      console.error(`Error scanning directory ${dir}:`, err.message);
-    }
-  }
-
-  return commands;
-}
-
-/**
- * Built-in commands that are always available
- */
-const builtInCommands = [
-  {
-    name: "/help",
-    description: "Show help documentation for Claude Code",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/models",
-    description: "View available models for the current provider",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/clear",
-    description: "Clear this session's context and keep its history",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/cost",
-    description: "Display token usage information",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/memory",
-    description: "Open CLAUDE.md memory file for editing",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/config",
-    description: "Open settings and configuration",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-  {
-    name: "/status",
-    description: "Show system status and version information",
-    namespace: "builtin",
-    metadata: { type: "builtin" },
-  },
-];
+/** Built-in commands that are always available (the app runs them itself). */
+const builtInCommands = BUILT_IN_COMMANDS;
 
 /**
  * Claude Code's own slash commands, shaped like the app's: `/`-prefixed,
@@ -537,31 +413,11 @@ router.post("/list", async (req, res) => {
     const projectPath = typeof req.body?.projectPath === "string" ? req.body.projectPath : null;
     const allCommands = [...builtInCommands];
 
-    // Scan project-level commands (.claude/commands/)
-    if (projectPath) {
-      const projectCommandsDir = path.join(projectPath, ".claude", "commands");
-      const projectCommands = await scanCommandsDirectory(
-        projectCommandsDir,
-        projectCommandsDir,
-        "project",
-      );
-      allCommands.push(...projectCommands);
-    }
-
-    // Scan user-level commands (~/.claude/commands/)
-    const homeDir = os.homedir();
-    const userCommandsDir = path.join(homeDir, ".claude", "commands");
-    const userCommands = await scanCommandsDirectory(
-      userCommandsDir,
-      userCommandsDir,
-      "user",
-    );
-    allCommands.push(...userCommands);
-
-    // Separate built-in and custom commands
-    const customCommands = allCommands.filter(
-      (cmd) => cmd.namespace !== "builtin",
-    );
+    // Project-level commands (.claude/commands/), then the user's
+    // (~/.claude/commands/); the stable sort below keeps a project command
+    // ahead of a user command of the same name.
+    const customCommands = await customCommandsService.listCustomCommands(projectPath);
+    allCommands.push(...customCommands);
 
     // Sort commands alphabetically by name
     customCommands.sort((a, b) => a.name.localeCompare(b.name));
@@ -646,45 +502,30 @@ router.post("/execute", async (req, res) => {
       });
     }
 
-    // Load command content
-    // Security: validate commandPath is within allowed directories
-    {
-      const resolvedPath = path.resolve(commandPath);
-      const userBase = path.resolve(
-        path.join(os.homedir(), ".claude", "commands"),
-      );
-      const projectBase = context?.projectPath
-        ? path.resolve(path.join(context.projectPath, ".claude", "commands"))
-        : null;
-      const isUnder = (base) => {
-        const rel = path.relative(base, resolvedPath);
-        return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
-      };
-      if (!(isUnder(userBase) || (projectBase && isUnder(projectBase)))) {
-        return res.status(403).json({
-          error: "Access denied",
-          message: "Command must be in .claude/commands directory",
-        });
-      }
-    }
-    const content = await fs.readFile(commandPath, "utf8");
-    const { data: metadata, content: commandContent } =
-      parseFrontMatter(content);
     // `$ARGUMENTS` gets the raw text typed after the command name (line breaks
     // and spacing kept, as in the Claude Code CLI). Clients that send only the
-    // token list get the tokens joined with spaces.
+    // token list get the tokens joined with spaces. The service refuses a
+    // path outside the user's and the project's .claude/commands folders.
     const argumentsText = typeof rawArgs === "string" ? rawArgs : args.join(" ");
-    const processedContent = substituteCommandArguments(commandContent, argumentsText, args);
+    const expanded = await customCommandsService.expandCustomCommandFile({
+      commandPath,
+      projectPath: typeof context?.projectPath === "string" ? context.projectPath : null,
+      argumentsText,
+      args,
+    });
 
     res.json({
       type: "custom",
       command: commandName,
-      content: processedContent,
-      metadata,
-      hasFileIncludes: processedContent.includes("@"),
-      hasBashCommands: processedContent.includes("!"),
+      ...expanded,
     });
   } catch (error) {
+    if (error.code === "COMMAND_PATH_FORBIDDEN") {
+      return res.status(403).json({
+        error: "Access denied",
+        message: error.message,
+      });
+    }
     if (error.code === "ENOENT") {
       return res.status(404).json({
         error: "Command not found",

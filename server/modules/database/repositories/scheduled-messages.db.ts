@@ -13,12 +13,14 @@ export type ScheduledMessageRow = {
   scheduled_for: string;
   status: ScheduledMessageStatus;
   failure_reason: string | null;
+  /** The custom command `content` invokes (`/review`), expanded when sent; null for a plain message. */
+  custom_command: string | null;
   created_at: string;
   updated_at: string;
 };
 
 const COLUMNS =
-  'id, user_id, session_id, content, options, scheduled_for, status, failure_reason, created_at, updated_at';
+  'id, user_id, session_id, content, options, scheduled_for, status, failure_reason, custom_command, created_at, updated_at';
 
 export const scheduledMessagesDb = {
   create(input: {
@@ -27,13 +29,14 @@ export const scheduledMessagesDb = {
     content: string;
     options: unknown;
     scheduledFor: Date;
+    customCommand?: string | null;
   }): ScheduledMessageRow {
     const db = getConnection();
     const id = randomUUID();
 
     db.prepare(
-      `INSERT INTO scheduled_messages (id, user_id, session_id, content, options, scheduled_for, status)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending')`
+      `INSERT INTO scheduled_messages (id, user_id, session_id, content, options, scheduled_for, custom_command, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')`
     ).run(
       id,
       input.userId,
@@ -41,6 +44,7 @@ export const scheduledMessagesDb = {
       input.content,
       JSON.stringify(input.options ?? {}),
       input.scheduledFor.toISOString(),
+      input.customCommand ?? null,
     );
 
     return db.prepare(`SELECT ${COLUMNS} FROM scheduled_messages WHERE id = ?`).get(id) as ScheduledMessageRow;

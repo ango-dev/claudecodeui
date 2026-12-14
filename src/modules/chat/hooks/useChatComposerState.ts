@@ -885,27 +885,30 @@ export function useChatComposerState({
   // its pasted cards go inline, ahead of the typed text, rather than as
   // `.txt` files. The typed text is cleared only from the chat it came from
   // and only while unchanged, as after a send that outlasted a chat switch.
-  const submitDraftAction = useCallback(async (action: (text: string) => Promise<boolean>) => {
+  // A custom command goes as typed, named in `customCommand`: the server
+  // expands it when it sends the message, as a send from here would now.
+  const submitDraftAction = useCallback(async (
+    action: (text: string, details: { customCommand: string | null }) => Promise<boolean>,
+  ) => {
     const scope = draftScopeRef.current;
     const revision = readInputRevision();
     const text = inputValueRef.current;
     const takenPastedTexts = pastedTexts;
     const content = withPastedTexts(takenPastedTexts, text).trim();
     if (!content) return;
-    // A command this app runs cannot be scheduled: the server would send its
-    // text to the agent as a turn. It stays in the composer.
+    // A built-in this app runs cannot be scheduled: the server would send its
+    // text to the agent as a turn. It stays in the composer. Every other
+    // command this app runs is a custom command (see `findAppCommand`).
     const appCommand = findAppCommand(content, text, takenPastedTexts.length > 0);
-    if (appCommand) {
+    if (appCommand && isBuiltInCommand(appCommand.command)) {
       addMessage({
         type: 'error',
-        content: isBuiltInCommand(appCommand.command)
-          ? t('input.commandNotSchedulable', { command: appCommand.command.name })
-          : t('input.customCommandNotSchedulable', { command: appCommand.command.name }),
+        content: t('input.commandNotSchedulable', { command: appCommand.command.name }),
         timestamp: new Date(),
       });
       return;
     }
-    if (!(await action(content))) return;
+    if (!(await action(content, { customCommand: appCommand?.command.name ?? null }))) return;
 
     // Pasted texts are not kept per chat: the ones the message took leave
     // even when another chat is open now.

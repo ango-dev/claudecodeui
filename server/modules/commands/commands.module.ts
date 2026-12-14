@@ -5,6 +5,7 @@ import { listClaudeCodeCommands, providerModelsService } from '@/modules/provide
 import { findApplicationRoot, getModuleDirectory } from '@/shared/utils.js';
 
 import { createCommandsRouter } from './commands.routes.js';
+import { createCustomCommandsService } from './services/custom-commands.service.js';
 
 /** Commands router assembled for the authenticated server mount. */
 export const commandsRoutes = createCommandsRouter({
@@ -20,4 +21,15 @@ export const commandsRoutes = createCommandsRouter({
     platform: process.platform,
     pid: process.pid,
   },
+});
+
+/**
+ * Custom commands on the real disk, the user's home folder read at each call.
+ * Used by the scheduled-messages dispatcher to expand a scheduled custom
+ * command when it is sent, exactly as the commands router expands one for the
+ * composer.
+ */
+export const customCommandsService = createCustomCommandsService({
+  fileSystem: fs,
+  homeDirectory: os.homedir,
 });

@@ -1,4 +1,5 @@
-import { scheduledMessagesDb, sessionDraftsDb } from '@/modules/database/index.js';
+import { customCommandsService } from '@/modules/commands/index.js';
+import { scheduledMessagesDb, sessionDraftsDb, sessionsDb } from '@/modules/database/index.js';
 import type { QueuedSessionMessageRecord, ScheduledMessageRow } from '@/modules/database/index.js';
 import { announceScheduledMessagesChanged } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
 import { isQueuedMessageCombiningEnabled } from '@/modules/settings/index.js';
@@ -329,16 +330,64 @@ function recordFailure(row: ScheduledMessageRow, reason: string): void {
   announceScheduledMessagesChanged(row.session_id);
 }
 
+/**
+ * The prompt a claimed message sends: its content, or for a custom command
+ * (`custom_command` set) the prompt the command expands to now.
+ *
+ * Expanded at send time, not when it was scheduled, from the command folders
+ * of the session's project and of the user, exactly as the composer expands a
+ * command it sends (see the commands module's customCommandsService): the
+ * command file as it is now, its arguments split and filled in the same way.
+ * Like the composer's send, nothing in the body is run by the app; its `!`
+ * lines and `@` references reach the agent as text, and the session's own
+ * project is the agent's working directory as for any turn.
+ *
+ * Returns null after recording why when the command cannot be expanded (it
+ * was deleted, its file cannot be read, the session is gone), so a command is
+ * never sent to the agent as its raw `/name` text.
+ */
+async function resolveClaimedMessageContent(row: ScheduledMessageRow): Promise<string | null> {
+  if (!row.custom_command) {
+    return row.content;
+  }
+  const session = sessionsDb.getSessionById(row.session_id);
+  if (!session) {
+    recordFailure(row, 'The session no longer exists.');
+    return null;
+  }
+  try {
+    return await customCommandsService.expandCustomCommandMessage({
+      projectPath: session.project_path || null,
+      commandName: row.custom_command,
+      message: row.content,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+    recordFailure(
+      row,
+      code === 'CUSTOM_COMMAND_NOT_FOUND'
+        ? message
+        : `The custom command ${row.custom_command} could not be expanded: ${message}`,
+    );
+    return null;
+  }
+}
+
 async function sendClaimedMessage(
   row: ScheduledMessageRow,
   runtime: ProviderRuntimeGateway,
 ): Promise<void> {
   try {
+    const content = await resolveClaimedMessageContent(row);
+    if (content === null) {
+      return;
+    }
     const result = await runDetachedChatTurn(
       {
         sessionId: row.session_id,
         userId: row.user_id,
-        content: row.content,
+        content,
         options: readOptions(row.options),
         // The user picked this time on purpose; a run that happens to be going
         // is aborted so the scheduled message lands when it was due, instead

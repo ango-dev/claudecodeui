@@ -85,6 +85,8 @@ export function useScheduledMessages(
     content: string;
     scheduledFor: Date;
     options?: Record<string, unknown>;
+    /** The custom command `content` invokes (`/review`), which the server expands when it sends it. */
+    customCommand?: string | null;
   }) => {
     if (!sessionId) return false;
 
@@ -94,6 +96,7 @@ export function useScheduledMessages(
         content: input.content,
         scheduledFor: input.scheduledFor.toISOString(),
         options: input.options,
+        ...(input.customCommand ? { customCommand: input.customCommand } : {}),
       });
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);

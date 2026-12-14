@@ -451,6 +451,16 @@ const addForkedFromSessionIdColumn = (db: Database): void => {
  * user can only be told from the transcript, so session sync decides it the
  * first time it reads each one.
  */
+/**
+ * Adds the `custom_command` column that marks a scheduled message as a custom
+ * command to expand when it is sent. Existing rows stay NULL: they were
+ * scheduled as plain text and go out as typed.
+ */
+const addScheduledMessageCustomCommandColumn = (db: Database): void => {
+  const columnNames = getTableInfo(db, 'scheduled_messages').map((column) => column.name);
+  addColumnToTableIfNotExists(db, 'scheduled_messages', columnNames, 'custom_command', 'TEXT');
+};
+
 const addSessionNameAutoColumn = (db: Database): void => {
   const columnNames = getTableInfo(db, 'sessions').map((column) => column.name);
   addColumnToTableIfNotExists(db, 'sessions', columnNames, 'custom_name_auto', 'INTEGER');
@@ -614,6 +624,7 @@ export const runMigrations = (db: Database) => {
     db.exec(SESSION_PINS_TABLE_SCHEMA_SQL);
     ensureProjectsForSessionPaths(db);
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);
+    addScheduledMessageCustomCommandColumn(db);
     // After the projects rebuild above: the table's foreign key targets projects.project_id.
     db.exec(PROMPT_PRESETS_TABLE_SCHEMA_SQL);
     db.exec('CREATE INDEX IF NOT EXISTS idx_prompt_presets_user_project ON prompt_presets(user_id, project_id)');

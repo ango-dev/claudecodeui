@@ -558,11 +558,14 @@ function ChatInterface({
     if (!scheduledSessionId || (routeSessionId && routeSessionId !== scheduledSessionId)) return;
     // A scheduled message is text only (attached files are not scheduled with
     // it, and the server stores and shows just its content), so the composer
-    // hands over its pasted cards inline, ahead of the typed text.
-    await submitDraftAction(async (content) => Boolean(await scheduleMessage({
+    // hands over its pasted cards inline, ahead of the typed text. A custom
+    // command is handed over as typed and named, for the server to expand
+    // when it sends it.
+    await submitDraftAction(async (content, { customCommand }) => Boolean(await scheduleMessage({
       content,
       scheduledFor,
       options: { model: currentProviderModel, effort: currentProviderEffort, permissionMode },
+      customCommand,
     })));
   }, [currentProviderEffort, currentProviderModel, permissionMode, routeSessionId, scheduledSessionId, scheduleMessage, submitDraftAction]);
 

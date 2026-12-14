@@ -17,7 +17,9 @@ import type { PermissionMode, Project } from '@/shared/types';
  * command this app runs itself runs at once (or, for `/clear`, is refused
  * until the turn ends); a custom command is expanded and its prompt queued;
  * only a command the provider runs (`/compact`) is queued as typed. The same
- * holds for "Queue separately" and for scheduling a message.
+ * holds for "Queue separately". Scheduling refuses only the built-ins: a
+ * custom command is scheduled as typed and named, and the server expands it
+ * when it sends the message.
  */
 
 const PROJECT: Project = { projectId: 'project-1', displayName: 'Project One', fullPath: '/tmp/project-one' };
@@ -33,6 +35,8 @@ const CUSTOM = [{
   description: 'Review the diff',
 }];
 const EXPANDED_REVIEW = 'Review the current diff carefully.';
+// Long enough to become a pasted-text card rather than typed text.
+const PASTED_TEXT = Array.from({ length: 40 }, (_, index) => `pasted line ${index + 1}`).join('\n');
 
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -177,18 +181,51 @@ test('Queue separately follows the same rule, and keeps a custom command separat
   assert.equal(composer.view.result.current.queuedDrafts[0]?.separate, true);
 });
 
-test('a command this app runs is not scheduled as a message; a provider command is', async () => {
+test('a built-in command is not scheduled; a custom command is, as typed and named; a provider command is, as typed', async () => {
   const composer = await renderBusyComposer();
-  const schedule = vi.fn(async () => true);
+  const schedule = vi.fn(async (_text: string, _details: { customCommand: string | null }) => true);
 
-  for (const text of ['/clear', '/help', '/review src']) {
+  for (const text of ['/clear', '/help', 'help', '/cost now']) {
     await act(async () => { composer.view.result.current.setInput(text); });
     await act(async () => { await composer.view.result.current.submitDraftAction(schedule); });
+    assert.equal(composer.view.result.current.input, text, 'a refused built-in stays in the composer');
   }
   assert.equal(schedule.mock.calls.length, 0);
-  assert.equal(composer.added.length, 3, 'each refusal says why');
+  assert.equal(composer.added.length, 4, 'each refusal says why');
+  assert.ok(composer.added.every((message) => /can't be scheduled/.test(String(message.content))));
+
+  // A custom command is scheduled as typed — never expanded now, so its file
+  // is read when the message is sent — and named for the server to expand.
+  await act(async () => { composer.view.result.current.setInput('/review src\nand tests'); });
+  await act(async () => { await composer.view.result.current.submitDraftAction(schedule); });
+  assert.deepEqual(schedule.mock.calls, [['/review src\nand tests', { customCommand: '/review' }]]);
+  assert.deepEqual(executed(), [], 'nothing is expanded at scheduling time');
+  assert.equal(composer.view.result.current.input, '', 'it left the composer');
 
   await act(async () => { composer.view.result.current.setInput('/compact'); });
   await act(async () => { await composer.view.result.current.submitDraftAction(schedule); });
-  assert.deepEqual(schedule.mock.calls, [['/compact']]);
+  assert.deepEqual(schedule.mock.calls[1], ['/compact', { customCommand: null }]);
+
+  // Text that only mentions a command is a plain message.
+  await act(async () => { composer.view.result.current.setInput('please run /review later'); });
+  await act(async () => { await composer.view.result.current.submitDraftAction(schedule); });
+  assert.deepEqual(schedule.mock.calls[2], ['please run /review later', { customCommand: null }]);
+  assert.equal(composer.added.length, 4, 'nothing else was refused');
+});
+
+test('a scheduled custom command keeps pasted text as its argument text', async () => {
+  const composer = await renderBusyComposer();
+  const schedule = vi.fn(async (_text: string, _details: { customCommand: string | null }) => true);
+
+  await act(async () => { composer.view.result.current.setInput('/review'); });
+  await act(async () => {
+    composer.view.result.current.handlePaste({
+      clipboardData: { getData: (type: string) => (type === 'text/plain' ? PASTED_TEXT : ''), items: [], files: [] },
+      preventDefault: () => undefined,
+    } as never);
+  });
+  assert.equal(composer.view.result.current.pastedTexts.length, 1, 'the paste became a card');
+  await act(async () => { await composer.view.result.current.submitDraftAction(schedule); });
+
+  assert.deepEqual(schedule.mock.calls, [[`/review\n\n${PASTED_TEXT}`, { customCommand: '/review' }]]);
 });

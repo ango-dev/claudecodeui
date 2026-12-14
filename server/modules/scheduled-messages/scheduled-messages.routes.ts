@@ -27,6 +27,20 @@ function readString(value: unknown, field: string): string {
   return value;
 }
 
+/** An optional string field: absent or null reads as null, anything but a string is refused. */
+function readOptionalString(value: unknown, field: string): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new AppError(`${field} must be a string.`, {
+      code: 'INVALID_REQUEST_BODY',
+      statusCode: 400,
+    });
+  }
+  return value;
+}
+
 const router = express.Router();
 
 router.get(
@@ -52,6 +66,9 @@ router.post(
       content: readString(body.content, 'content'),
       options: body.options,
       scheduledFor: readString(body.scheduledFor, 'scheduledFor'),
+      // Set by the composer when the message is a custom command (`/review
+      // src`): stored as typed and expanded when it is sent.
+      customCommand: readOptionalString(body.customCommand, 'customCommand'),
     });
     res.status(201).json(createApiSuccessResponse(result));
   }),

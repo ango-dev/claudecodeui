@@ -113,6 +113,10 @@ CREATE TABLE IF NOT EXISTS scheduled_messages (
     status TEXT NOT NULL DEFAULT 'pending',
     -- Why a failed one failed, shown next to it in the composer.
     failure_reason TEXT,
+    -- The custom command (/review, say) content invokes, or NULL for a plain
+    -- message. Such a message is stored as typed and expanded from the
+    -- command's file when it is sent, never sent as its raw text.
+    custom_command TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,

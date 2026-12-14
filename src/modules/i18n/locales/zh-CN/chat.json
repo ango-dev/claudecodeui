@@ -170,6 +170,7 @@
       "append": "添加到排队消息"
     },
     "routeSessionUnresolved": "这个对话还在加载中。请稍等一下，或从侧边栏重新打开它，然后再发送。",
+    "commandNotSchedulable": "{{command}} 在本应用中运行，无法定时发送。需要时请直接发送。",
     "attachmentRejected": {
       "title_one": "{{count}} 个文件无法添加为附件",
       "title_other": "{{count}} 个文件无法添加为附件",
@@ -386,6 +387,7 @@
     },
     "pending": "将于 {{when}} 发送",
     "failed": "未发送 — {{reason}}",
+    "customCommandHint": "自定义命令：{{command}} 将在发送时展开",
     "cancel": "取消定时消息",
     "dismiss": "关闭失败提示"
   },
