@@ -6,6 +6,7 @@ import { api } from '@/shared/api';
 import type { Plugin, Project } from '@/shared/types';
 import { useTheme } from '@/shared/context/ThemeContext';
 import { usePluginProjectActions, usePluginSessionActions } from '@/modules/plugins/usePluginProjectActions';
+import { stopPluginBackgroundTask, stopPluginSession } from '@/modules/plugins/utils/pluginSessionStops';
 import {
   loadToolRendererModule,
   type PluginToolContext,
@@ -101,6 +102,8 @@ export default function PluginToolRenderer({
           deleteProject: (projectPath) => runProjectActionRef.current(projectPath, 'delete'),
           archiveSession: (sessionId) => runSessionActionRef.current(sessionId, 'archive'),
           deleteSession: (sessionId) => runSessionActionRef.current(sessionId, 'delete'),
+          stopSession: stopPluginSession,
+          stopBackgroundTask: stopPluginBackgroundTask,
         });
         if (!active) {
           handle?.destroy?.();

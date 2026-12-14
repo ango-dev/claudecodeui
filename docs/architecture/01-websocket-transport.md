@@ -200,6 +200,18 @@ permission answers (`useChatComposerState.ts:825-837`, `:1121-1124`, `:1149-1156
 `chat.subscribe` is built in `useChatSessionState.ts:668-674` and
 `ChatInterface.tsx:267-273`.
 
+`chat.abort` and `chat.stop-task` also have REST twins for callers without the chat socket:
+`POST /api/providers/sessions/:sessionId/stop` and
+`POST /api/providers/sessions/:sessionId/tasks/:taskId/stop`, which plugin UIs reach as
+`stopSession` and `stopBackgroundTask` on their host API (`PluginTabContent.tsx`,
+`PluginToolRenderer.tsx`; documented on `PluginToolHostApi`). They call the same server code
+as the frames (`stopSessionTurn` / `stopSessionBackgroundTask` in `chat-websocket.service.ts`),
+so a stopped turn ends exactly as with the Stop button: one aborted `complete` to every
+watching socket, no error. They also accept the provider's own session id (body
+`{ provider? }` pins it to one agent), refuse a run another signed-in user started (403), and
+answer `NO_ACTIVE_RUN` / `NO_SUCH_TASK` (409), `SESSION_NOT_FOUND` (404) or
+`TASK_STOP_FAILED` (502) with `details.status` naming the outcome.
+
 ### The client is not trusted past the session id
 
 `resolveSendTarget` (`:170-200`) is the shared front half of `chat.send` and

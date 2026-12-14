@@ -1444,6 +1444,27 @@ export type Plugin = {
   repoUrl: string | null;
 };
 
+/** Options for a plugin's `stopSession` / `stopBackgroundTask`: `provider` (e.g. `'claude'`, `'codex'`) pins a provider-native session id to that agent's sessions, so it never matches another agent's session. */
+export type PluginSessionStopOptions = {
+  provider?: string;
+};
+
+/**
+ * What a plugin's `stopSession` / `stopBackgroundTask` resolves to (never rejects). `stopped` means the turn or task
+ * ended exactly as with the chat's Stop button or the background-tasks ✕; otherwise `status` says why nothing was
+ * stopped: `not_running` (no running turn, or no such running task), `not_found` (no session with that id),
+ * `forbidden` (another user's run), `failed` (the provider could not stop the task) or `error` (the request itself
+ * failed). `sessionId` is the app session id the given id resolved to, when known.
+ */
+export type PluginSessionStopResult =
+  | { ok: true; status: 'stopped'; sessionId: string }
+  | {
+    ok: false;
+    status: 'not_running' | 'not_found' | 'forbidden' | 'failed' | 'error';
+    sessionId: string | null;
+    error: string;
+  };
+
 // ---------------------------
 
 //----------------- PRD EDITOR ------------

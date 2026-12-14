@@ -277,6 +277,15 @@ export const api = {
   sessionDetails: (sessionId: string) =>
     get(`/api/providers/sessions/${encodeURIComponent(sessionId)}`),
   runningSessions: () => get('/api/providers/sessions/running'),
+  // The chat's Stop (`chat.abort`) and the background-tasks ✕ (`chat.stop-task`) for callers without the chat socket
+  // (plugin UIs). `sessionId` may be the provider's own id; `provider` then pins it to that agent.
+  stopSession: (sessionId: string, provider?: string) =>
+    post(`/api/providers/sessions/${encodeURIComponent(sessionId)}/stop`, { provider }),
+  stopSessionTask: (sessionId: string, taskId: string, provider?: string) =>
+    post(
+      `/api/providers/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/stop`,
+      { provider },
+    ),
   pinnedSessions: (options: ApiRequestOptions = {}) => get('/api/providers/sessions/pinned', options),
   setSessionPinned: (sessionId: string, isPinned: boolean, options: ApiRequestOptions = {}) =>
     put(`/api/providers/sessions/${encodeURIComponent(sessionId)}/pin`, { isPinned }, options),

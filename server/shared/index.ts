@@ -13,6 +13,8 @@ export { assertEnabledProvider, enabledProviderSqlCondition } from './utils.js';
 
 // Providers uses the shared history and runtime summary contracts through this barrel.
 export type { BackgroundTaskSummary, ClearedContextSegment, FetchHistoryOptions, FetchHistoryResult, NormalizedMessage, WorkflowAgentActivity } from './types.js';
+// Providers turns the plugin API's session and task stops into responses.
+export type { SessionStopResult } from './types.js';
 export { sliceTailPage } from './utils.js';
 // Providers names a CloudCLI-started session from its first message.
 export { buildCloudCliSessionName } from './utils.js';

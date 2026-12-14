@@ -26,6 +26,7 @@ import type {
   ProviderPermissionDecision,
   ProviderRuntimeWriter,
   SendBackgroundWorkImpact,
+  SessionStopResult,
   SideQuestion,
   SideQuestionEvent,
   SideQuestionRuntime,
@@ -774,6 +775,27 @@ async function handleChatSteer(
   });
 }
 
+type TrackedChatRun = NonNullable<ReturnType<typeof chatRunRegistry.getRun>>;
+
+/**
+ * What the chat's Stop does to a running run: aborts the provider runtime,
+ * then emits the run's terminal `complete` (aborted) on its behalf — runtimes
+ * skip their own complete for an aborted run, and the registry drops any
+ * duplicate. Shared by `chat.abort`, a scheduled message that interrupts a
+ * run, and stopSessionTurn (the plugin API's stop), so all three end a run
+ * identically: the same frames, queue and dispatcher handling, notifications.
+ */
+async function abortRunningRun(run: TrackedChatRun, dependencies: ChatWebSocketDependencies): Promise<void> {
+  const success = await dependencies.runtime.abort(run.provider, run.appSessionId);
+
+  // Scoped to the run that was stopped: a stop can take a round trip, and a
+  // new run of the session may have started by the time it returns.
+  chatRunRegistry.completeRunIfCurrent(run, {
+    exitCode: success ? 0 : 1,
+    aborted: true,
+  });
+}
+
 /**
  * Handles `chat.abort`: cancels the run for one app session and emits the
  * terminal `complete` on its behalf (runtimes skip their own complete for
@@ -796,14 +818,28 @@ async function handleChatAbort(
     return;
   }
 
-  const success = await dependencies.runtime.abort(run.provider, sessionId);
+  await abortRunningRun(run, dependencies);
+}
 
-  // Scoped to the run that was stopped: a stop can take a round trip, and a
-  // new run of the session may have started by the time it returns.
-  chatRunRegistry.completeRunIfCurrent(run, {
-    exitCode: success ? 0 : 1,
-    aborted: true,
-  });
+/**
+ * What the background-tasks strip's ✕ does: stops one background task through
+ * the session's provider runtime, which then reports the stop on the session's
+ * stream. Shared by `chat.stop-task` and stopSessionBackgroundTask.
+ */
+async function stopRuntimeBackgroundTask(
+  provider: LLMProvider,
+  sessionId: string,
+  taskId: string,
+  dependencies: ChatWebSocketDependencies,
+): Promise<{ status: 'stopped' | 'not_running' } | { status: 'failed'; error: string }> {
+  try {
+    const stopped = await dependencies.runtime.stopBackgroundTask(provider, sessionId, taskId);
+    return { status: stopped ? 'stopped' : 'not_running' };
+  } catch (error) {
+    // The stop did not take (task still running, or the CLI could not be reached): say so instead of staying silent.
+    console.warn(`[chat] Stopping background task ${taskId} of ${sessionId} failed:`, error);
+    return { status: 'failed', error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /**
@@ -837,20 +873,12 @@ async function handleChatStopTask(
     return;
   }
 
-  let stopped: boolean;
-  try {
-    stopped = await dependencies.runtime.stopBackgroundTask(
-      session.provider as LLMProvider,
-      sessionId,
-      taskId,
-    );
-  } catch (error) {
-    // The stop did not take (task still running, or the CLI could not be reached): say so instead of leaving the ✕ silent.
-    console.warn(`[chat] Stopping background task ${taskId} of ${sessionId} failed:`, error);
-    sendProtocolError(ws, 'TASK_STOP_FAILED', error instanceof Error ? error.message : String(error), sessionId, { taskId });
+  const result = await stopRuntimeBackgroundTask(session.provider as LLMProvider, sessionId, taskId, dependencies);
+  if (result.status === 'failed') {
+    sendProtocolError(ws, 'TASK_STOP_FAILED', result.error, sessionId, { taskId });
     return;
   }
-  if (!stopped) {
+  if (result.status === 'not_running') {
     sendProtocolError(
       ws,
       'NO_SUCH_TASK',
@@ -860,6 +888,92 @@ async function handleChatStopTask(
       { taskId },
     );
   }
+}
+
+/**
+ * Finds the session a stop from outside the chat socket names. Plugins see
+ * agent processes, so besides the app session id the provider's own id is
+ * accepted (a Claude session id, a Codex thread id), as the session details
+ * route does. With `provider`, the row must be that provider's, so an id
+ * never resolves to another agent's session.
+ */
+function resolveStopTargetSession(sessionId: string, provider: LLMProvider | null) {
+  const session = sessionsDb.getSessionById(sessionId) ?? sessionsDb.getSessionByProviderSessionId(sessionId);
+  if (!session || (provider && session.provider !== provider)) {
+    return null;
+  }
+  return session;
+}
+
+/**
+ * Sessions are not stored per user; what ties one to a user is the run they
+ * started. A session whose current or last run another signed-in user
+ * started is theirs and is not stopped for this one. With no run on record
+ * there is no other owner to protect.
+ */
+function isRunOfAnotherUser(run: TrackedChatRun | null | undefined, userId: string | number | null): boolean {
+  const owner = run?.writer.userId;
+  if (owner === null || owner === undefined) {
+    return false;
+  }
+  return userId === null || String(owner) !== String(userId);
+}
+
+/**
+ * Stops a session's running turn exactly as the chat's Stop button does
+ * (`chat.abort`), for a caller with no chat socket: the providers module's
+ * session stop route, which plugin UIs reach as `stopSession`. The run ends
+ * as a stop, not an error: its watchers get the one aborted `complete`.
+ *
+ * Background work that outlives a turn is not touched, as the Stop button
+ * does not touch it either; stopSessionBackgroundTask stops one task.
+ */
+export async function stopSessionTurn(
+  input: { sessionId: string; provider?: LLMProvider | null; userId: string | number | null },
+  dependencies: ChatWebSocketDependencies,
+): Promise<SessionStopResult> {
+  const session = resolveStopTargetSession(input.sessionId, input.provider ?? null);
+  if (!session) {
+    return { status: 'not_found', sessionId: null };
+  }
+
+  const sessionId = session.session_id;
+  const run = chatRunRegistry.getRun(sessionId);
+  if (isRunOfAnotherUser(run, input.userId)) {
+    return { status: 'forbidden', sessionId };
+  }
+  if (!run || run.status !== 'running') {
+    return { status: 'not_running', sessionId };
+  }
+
+  await abortRunningRun(run, dependencies);
+  return { status: 'stopped', sessionId };
+}
+
+/**
+ * Stops one background task of a session exactly as the background-tasks
+ * strip's ✕ does (`chat.stop-task`), for a caller with no chat socket: the
+ * providers module's task stop route, which plugin UIs reach as
+ * `stopBackgroundTask`. The provider reports the stop on the session's stream.
+ */
+export async function stopSessionBackgroundTask(
+  input: { sessionId: string; taskId: string; provider?: LLMProvider | null; userId: string | number | null },
+  dependencies: ChatWebSocketDependencies,
+): Promise<SessionStopResult> {
+  const session = resolveStopTargetSession(input.sessionId, input.provider ?? null);
+  if (!session) {
+    return { status: 'not_found', sessionId: null };
+  }
+
+  const sessionId = session.session_id;
+  if (isRunOfAnotherUser(chatRunRegistry.getRun(sessionId), input.userId)) {
+    return { status: 'forbidden', sessionId };
+  }
+
+  const result = await stopRuntimeBackgroundTask(session.provider as LLMProvider, sessionId, input.taskId, dependencies);
+  return result.status === 'failed'
+    ? { status: 'failed', sessionId, error: result.error }
+    : { status: result.status, sessionId };
 }
 
 /**
@@ -1038,11 +1152,7 @@ export async function runDetachedChatTurn(
     // interrupted run end before this turn's stream begins. The interrupted
     // run's own dispatch settles later through completeRunIfCurrent, which is
     // scoped to that run and cannot touch the one started here.
-    const aborted = await dependencies.runtime.abort(activeRun.provider, input.sessionId);
-    chatRunRegistry.completeRunIfCurrent(activeRun, {
-      exitCode: aborted ? 0 : 1,
-      aborted: true,
-    });
+    await abortRunningRun(activeRun, dependencies);
   }
 
   return dispatchRun(

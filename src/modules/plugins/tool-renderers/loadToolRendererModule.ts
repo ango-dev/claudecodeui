@@ -1,4 +1,5 @@
 import { api } from '@/shared/api';
+import type { PluginSessionStopOptions, PluginSessionStopResult } from '@/shared/types';
 
 /** What a plugin module exports to render chat rows for the tools its manifest lists in `toolRenderers`. */
 export type PluginToolRendererModule = {
@@ -33,6 +34,20 @@ export type PluginToolHostApi = {
   archiveSession(sessionId: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** Deletes one session and its transcript, as the sidebar's session delete does. */
   deleteSession(sessionId: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /**
+   * Stops the session's running turn exactly as the chat's Stop button does: the chat records a normal stop (the
+   * aborted `complete`), not an error, with the same queue, scheduling and notification handling. `sessionId` is
+   * CloudCLI's session id or the agent's own session/thread id; `options.provider` pins the latter to one agent.
+   * Background work that outlives the turn is left alone, as with the Stop button. Resolves `{ ok: true, status:
+   * 'stopped' }` or `{ ok: false, status: 'not_running' | 'not_found' | 'forbidden' | 'error', error }`; never rejects.
+   */
+  stopSession(sessionId: string, options?: PluginSessionStopOptions): Promise<PluginSessionStopResult>;
+  /**
+   * Stops one background task (agent, workflow or backgrounded command) exactly as the chat's background-tasks ✕
+   * does; the chat shows it stopped. Same ids and results as `stopSession`, plus `failed` when the agent could not
+   * stop it. `not_running` means no such task is running.
+   */
+  stopBackgroundTask(sessionId: string, taskId: string, options?: PluginSessionStopOptions): Promise<PluginSessionStopResult>;
 };
 
 export type PluginToolHandle = {

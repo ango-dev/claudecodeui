@@ -777,6 +777,25 @@ export type SendBackgroundWorkImpact = {
 };
 
 /**
+ * How a stop requested outside the chat socket went — the session stop and
+ * per-task stop routes plugins reach through their host API. The stop itself
+ * is the chat's own (`chat.abort`, `chat.stop-task`), so a `stopped` turn ends
+ * exactly as if the user had pressed Stop:
+ * - `stopped`: the turn (or task) was stopped;
+ * - `not_running`: the session has no running turn (or no such running
+ *   background task) — nothing was done;
+ * - `not_found`: no session with that id (app id, or the provider's own id);
+ * - `forbidden`: the session's run was started by another signed-in user;
+ * - `failed`: the provider could not carry out a task stop (`error` says why).
+ * `sessionId` is the app session id the request resolved to, when it did.
+ */
+export type SessionStopResult = {
+  status: 'stopped' | 'not_running' | 'not_found' | 'forbidden' | 'failed';
+  sessionId: string | null;
+  error?: string;
+};
+
+/**
  * Where one agent of a running workflow stands, as the SDK reports it on the
  * run's `task_progress` events.
  *

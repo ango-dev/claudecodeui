@@ -12,7 +12,7 @@ import { providerSkillsService } from '@/modules/providers/services/skills.servi
 import { sessionConversationsSearchService } from '@/modules/providers/services/session-conversations-search.service.js';
 import { sideQuestionsService } from '@/modules/providers/services/side-questions.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
-import { checkSendStopsBackgroundWork } from '@/modules/websocket/index.js';
+import { checkSendStopsBackgroundWork, stopSessionBackgroundTask, stopSessionTurn } from '@/modules/websocket/index.js';
 import type {
   CustomProviderModelEffort,
   CustomProviderModelInput,
@@ -21,6 +21,7 @@ import type {
   McpTransport,
   ProviderSkillCreateFile,
   ProviderSkillCreateInput,
+  SessionStopResult,
   UpsertProviderMcpServerInput,
 } from '@/shared/index.js';
 import { AppError, assertEnabledProvider, asyncHandler, createApiSuccessResponse, SIDE_QUESTION_ID_PATTERN } from '@/shared/index.js';
@@ -1076,6 +1077,93 @@ router.post(
       stopsBackgroundWork: impact.stops,
       reason: impact.stops ? impact.reason ?? 'unavailable' : null,
     }));
+  }),
+);
+
+// The signed-in user a stop is made for; null when the auth layer set none.
+function readStopRequestUserId(req: Request): string | number | null {
+  const id = (req as Request & { user?: { id?: unknown } }).user?.id;
+  return typeof id === 'string' || typeof id === 'number' ? id : null;
+}
+
+// A background task id as the provider reports it (`chat.stop-task`'s taskId).
+const TASK_ID_PATTERN = /^[a-zA-Z0-9._:-]{1,200}$/;
+
+const parseTaskId = (value: unknown): string => {
+  const taskId = readPathParam(value, 'taskId').trim();
+  if (!TASK_ID_PATTERN.test(taskId)) {
+    throw new AppError('Invalid taskId.', { code: 'INVALID_TASK_ID', statusCode: 400 });
+  }
+  return taskId;
+};
+
+// The stop body's optional `provider`, which pins a provider-native session id to that agent.
+const parseStopProvider = (body: unknown): LLMProvider | null => {
+  const provider = body && typeof body === 'object' ? (body as Record<string, unknown>).provider : undefined;
+  return provider === undefined || provider === null ? null : parseProvider(provider);
+};
+
+// Every outcome but `stopped` is an error response, with the code `chat.abort` / `chat.stop-task` would report.
+const STOP_ERRORS: Record<Exclude<SessionStopResult['status'], 'stopped'>, { code: string; statusCode: number; message: string }> = {
+  not_found: { code: 'SESSION_NOT_FOUND', statusCode: 404, message: 'Session was not found.' },
+  not_running: { code: 'NO_ACTIVE_RUN', statusCode: 409, message: 'Session has no running turn.' },
+  forbidden: { code: 'SESSION_FORBIDDEN', statusCode: 403, message: 'Session belongs to another user.' },
+  failed: { code: 'TASK_STOP_FAILED', statusCode: 502, message: 'The background task could not be stopped.' },
+};
+
+const sendStopResult = (res: Response, result: SessionStopResult, notRunning?: { code: string; message: string }) => {
+  if (result.status === 'stopped') {
+    res.json(createApiSuccessResponse({ status: result.status, sessionId: result.sessionId }));
+    return;
+  }
+  const failure = result.status === 'not_running' && notRunning
+    ? { ...STOP_ERRORS.not_running, ...notRunning }
+    : STOP_ERRORS[result.status];
+  throw new AppError(result.error || failure.message, {
+    code: failure.code,
+    statusCode: failure.statusCode,
+    details: { status: result.status, sessionId: result.sessionId },
+  });
+};
+
+/**
+ * Stops the session's running turn exactly as the chat's Stop button
+ * (`chat.abort`) does, for callers without the chat socket: plugin UIs reach
+ * it as `stopSession`. `:sessionId` is the app session id or the provider's
+ * own id; body `{ provider? }` pins the latter to one agent. Answers
+ * `{ status: 'stopped', sessionId }`, or an error whose `details.status` is
+ * `not_running`, `not_found` or `forbidden`.
+ */
+router.post(
+  '/sessions/:sessionId/stop',
+  asyncHandler(async (req: Request, res: Response) => {
+    const sessionId = parseSessionId(req.params.sessionId);
+    const provider = parseStopProvider(req.body);
+    const result = await stopSessionTurn(
+      { sessionId, provider, userId: readStopRequestUserId(req) },
+      { runtime: providerRuntimeService },
+    );
+    sendStopResult(res, result);
+  }),
+);
+
+/**
+ * Stops one background task of the session exactly as the background-tasks
+ * strip's ✕ (`chat.stop-task`) does; plugin UIs reach it as
+ * `stopBackgroundTask`. Same ids, body and answers as the session stop, plus
+ * `failed` when the provider could not stop the task.
+ */
+router.post(
+  '/sessions/:sessionId/tasks/:taskId/stop',
+  asyncHandler(async (req: Request, res: Response) => {
+    const sessionId = parseSessionId(req.params.sessionId);
+    const taskId = parseTaskId(req.params.taskId);
+    const provider = parseStopProvider(req.body);
+    const result = await stopSessionBackgroundTask(
+      { sessionId, taskId, provider, userId: readStopRequestUserId(req) },
+      { runtime: providerRuntimeService },
+    );
+    sendStopResult(res, result, { code: 'NO_SUCH_TASK', message: 'Session has no running background task with that id.' });
   }),
 );
 

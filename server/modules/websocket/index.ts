@@ -13,4 +13,9 @@ export { runDetachedChatTurn } from './services/chat-websocket.service.js';
 // module's send-check route (the composer asks before sending). Both get the
 // same answer the real chat.send would act on.
 export { checkSendStopsBackgroundWork } from './services/chat-websocket.service.js';
+// stopSessionTurn + stopSessionBackgroundTask: used by the providers module's
+// session stop routes, which plugin UIs reach as `stopSession` and
+// `stopBackgroundTask`; they stop a turn or task exactly as the chat's Stop
+// button (`chat.abort`) and the background-tasks strip's ✕ (`chat.stop-task`) do.
+export { stopSessionBackgroundTask, stopSessionTurn } from './services/chat-websocket.service.js';
 export type { ProviderRuntimeGateway } from './services/chat-websocket.service.js';

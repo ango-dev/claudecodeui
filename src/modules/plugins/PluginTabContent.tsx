@@ -5,7 +5,8 @@ import { useTheme } from '@/shared/context/ThemeContext';
 import { api } from '@/shared/api';
 import { usePlugins } from '@/modules/plugins/context/PluginsContext';
 import { usePluginProjectActions, usePluginSessionActions } from '@/modules/plugins/usePluginProjectActions';
-import type { Project, ProjectSession } from '@/shared/types';
+import { stopPluginBackgroundTask, stopPluginSession } from '@/modules/plugins/utils/pluginSessionStops';
+import type { PluginSessionStopOptions, Project, ProjectSession } from '@/shared/types';
 
 type PluginTabContentProps = {
   pluginName: string;
@@ -139,6 +140,12 @@ export default function PluginTabContent({
           // Archive or delete a single session (e.g. one that shares its project with others).
           archiveSession: (sessionId: string) => runSessionAction(sessionId, 'archive'),
           deleteSession: (sessionId: string) => runSessionAction(sessionId, 'delete'),
+          // Stop a session's running turn as the chat's Stop button does (it ends as a stop, not an error), or one
+          // background task as the chat's background-tasks ✕ does. `sessionId` may be CloudCLI's id or the agent's
+          // own session/thread id (`options.provider` pins it to one agent). Results are PluginSessionStopResult.
+          stopSession: (sessionId: string, options?: PluginSessionStopOptions) => stopPluginSession(sessionId, options),
+          stopBackgroundTask: (sessionId: string, taskId: string, options?: PluginSessionStopOptions) =>
+            stopPluginBackgroundTask(sessionId, taskId, options),
         };
 
         await mod.mount?.(container, pluginHostApi);
