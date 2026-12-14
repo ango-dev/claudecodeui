@@ -1,5 +1,5 @@
 import { api } from '@/shared/api';
-import { CODE_EDITOR_STORAGE_KEYS } from '@/shared/constants';
+import { CODE_EDITOR_STORAGE_KEYS, DEFAULT_MESSAGES_PER_PAGE } from '@/shared/constants';
 
 /**
  * The one reader and writer for the settings that used to live in browser
@@ -166,6 +166,21 @@ function queueServerWrite(updates: PreferenceRecord): void {
 export function readUserPreference<T>(key: UserPreferenceKey, fallback: T): T {
   const value = preferences[key];
   return value === undefined || value === null ? fallback : (value as T);
+}
+
+/**
+ * The "messages loaded at a time" setting, clamped to 10-500: how many rows
+ * each history request asks for, both when a session opens and for each page
+ * of older ones. Read by the chat module before every history request, so a
+ * change in Settings applies to the next page without a reload, and by the
+ * project-workspace module to prefetch a picked session's first page with the
+ * same size the chat will ask for.
+ */
+export function readSessionMessagesPageSize(): number {
+  const stored = readUserPreference<unknown>('messagesPerPage', DEFAULT_MESSAGES_PER_PAGE);
+  return typeof stored === 'number' && Number.isFinite(stored)
+    ? Math.min(500, Math.max(10, Math.round(stored)))
+    : DEFAULT_MESSAGES_PER_PAGE;
 }
 
 /** Writes one preference through to the mirror, the listeners and the server. */

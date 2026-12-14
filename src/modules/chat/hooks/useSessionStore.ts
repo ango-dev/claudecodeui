@@ -19,8 +19,8 @@ import {
   mergeOlderServerPage,
   planLatestPageBridge,
   resolveLatestPagePagination,
-  readSessionMessagesPageSize,
 } from '@/modules/chat/utils/sessionMessagePagination';
+import { readSessionMessagesPageSize } from '@/shared/userSettings';
 import type { SessionMessagesRequestOptions } from '@/modules/chat/utils/sessionMessagePagination';
 
 // ─── NormalizedMessage (mirrors server/adapters/types.js) ────────────────────

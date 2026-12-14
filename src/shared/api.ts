@@ -194,38 +194,73 @@ const fileContentPath = (projectId: string, filePath: string) =>
 const pluginAssetPath = (pluginName: string, assetFile: string) =>
   `/api/plugins/${encodeURIComponent(pluginName)}/assets/${encodeURIComponent(assetFile)}`;
 
-// ─── Startup prefetch ───────────────────────────────────────────────────────
-// The project list is the first thing the workspace asks for, and it can only
-// ask once auth has settled and the workspace has mounted. The auth bootstrap
-// starts it instead, alongside its own checks, and the workspace's first
-// `api.projects()` takes that request rather than starting another.
+// ─── Prefetch ───────────────────────────────────────────────────────────────
+// A few requests are known to be coming before the code that makes them gets
+// to run: the project list while auth is still settling, a session's first
+// page of messages while the click that opens it is still rendering. Those
+// are started early and handed, once and while fresh, to the first matching
+// call below instead of being made a second time.
+
+type PrefetchedRequest = { request: Promise<Response>; startedAt: number; maxAgeMs: number };
+
+const prefetchedRequests = new Map<string, PrefetchedRequest>();
+
+// Starts a GET for `url` unless a fresh one is already waiting to be taken.
+const prefetch = (url: string, maxAgeMs: number): void => {
+  const waiting = prefetchedRequests.get(url);
+  if (waiting && Date.now() - waiting.startedAt <= waiting.maxAgeMs) {
+    return;
+  }
+  const request = get(url);
+  request.catch(() => undefined);
+  const entry = { request, startedAt: Date.now(), maxAgeMs };
+  prefetchedRequests.set(url, entry);
+  // One nobody takes is dropped, so it cannot answer a much later call.
+  setTimeout(() => {
+    if (prefetchedRequests.get(url) === entry) {
+      prefetchedRequests.delete(url);
+    }
+  }, maxAgeMs);
+};
+
+// Hands out the prefetched request for `url` once, while it is fresh; null
+// otherwise. A network failure of the early request is not the caller's, so
+// that case asks again with the caller's own options.
+const takePrefetched = (url: string, options: ApiRequestOptions = {}): Promise<Response> | null => {
+  const prefetched = prefetchedRequests.get(url);
+  prefetchedRequests.delete(url);
+  if (!prefetched || Date.now() - prefetched.startedAt > prefetched.maxAgeMs) {
+    return null;
+  }
+  return prefetched.request.catch(() => get(url, options));
+};
 
 /** How long a prefetched project list may wait for the workspace to take it. */
 const PREFETCHED_PROJECTS_MAX_AGE_MS = 10_000;
-
-let prefetchedProjects: { request: Promise<Response>; startedAt: number } | null = null;
+/** How long a prefetched page of messages may wait for the chat to take it. */
+const PREFETCHED_SESSION_MESSAGES_MAX_AGE_MS = 3_000;
 
 /**
  * Starts the project-list request ahead of the workspace. Called by the auth
  * bootstrap when a stored token lets it, so the list arrives with the session
- * instead of a round trip after it. A prefetch that fails is retried by the
- * caller that takes it, and one nobody takes in time is dropped.
+ * instead of a round trip after it; the workspace's first `api.projects()`
+ * takes it.
  */
 export const prefetchProjects = (): void => {
-  const request = get('/api/projects');
-  request.catch(() => undefined);
-  prefetchedProjects = { request, startedAt: Date.now() };
+  prefetch('/api/projects', PREFETCHED_PROJECTS_MAX_AGE_MS);
 };
 
-// Hands out the prefetched request once, while it is fresh; otherwise null.
-const takePrefetchedProjects = (): Promise<Response> | null => {
-  const prefetched = prefetchedProjects;
-  prefetchedProjects = null;
-  if (!prefetched || Date.now() - prefetched.startedAt > PREFETCHED_PROJECTS_MAX_AGE_MS) {
-    return null;
-  }
-  // A network failure of the early request is not the caller's: ask again.
-  return prefetched.request.catch(() => get('/api/projects'));
+/**
+ * Starts the request for a page of a session's messages ahead of the chat.
+ * Called by the project-workspace module when a session is picked, for the
+ * page the chat opens it with, so that page is on its way while the click
+ * renders; the chat's own request for the same page takes it.
+ */
+export const prefetchSessionMessages = (
+  sessionId: string,
+  pagination: { limit?: number | null; offset?: number },
+): void => {
+  prefetch(sessionMessagesUrl(sessionId, pagination), PREFETCHED_SESSION_MESSAGES_MAX_AGE_MS);
 };
 
 // ─── API endpoints ──────────────────────────────────────────────────────────
@@ -254,7 +289,7 @@ export const api = {
   // config endpoint removed - no longer needed (frontend uses window.location)
   // After the projectName → projectId migration the path/query identifier is
   // the DB-assigned `projectId`; parameter names reflect that for clarity.
-  projects: () => takePrefetchedProjects() ?? get('/api/projects'),
+  projects: () => takePrefetched('/api/projects') ?? get('/api/projects'),
   archivedProjects: () => get('/api/projects/archived'),
   projectSessions: (
     projectId: string,
@@ -519,7 +554,10 @@ export const api = {
       sessionId: string,
       pagination: { limit?: number | null; offset?: number } = {},
       options: ApiRequestOptions = {},
-    ) => get(sessionMessagesUrl(sessionId, pagination), options),
+    ) => {
+      const url = sessionMessagesUrl(sessionId, pagination);
+      return takePrefetched(url, options) ?? get(url, options);
+    },
     sessionTokenUsage: (sessionId: string) =>
       get(`/api/providers/sessions/${encodeURIComponent(sessionId)}/token-usage`),
     sendCheck: (sessionId: string, options: unknown) =>

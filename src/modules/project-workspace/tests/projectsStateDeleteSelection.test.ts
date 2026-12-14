@@ -12,6 +12,8 @@ import type { Project, ProjectSession } from '@/shared/types';
 
 const projectsResponse = vi.fn();
 vi.mock('@/shared/api', () => ({
+  // Picking a session starts its first page early; nothing here reads it.
+  prefetchSessionMessages: () => undefined,
   api: {
     projects: () => projectsResponse(),
     projectTaskmaster: () => Promise.resolve({ ok: false }),

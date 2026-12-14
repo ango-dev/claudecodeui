@@ -17,6 +17,8 @@ const projectsResponse = vi.fn();
 const renameSessionResponse = vi.fn();
 
 vi.mock('@/shared/api', () => ({
+  // Picking a session starts its first page early; nothing here reads it.
+  prefetchSessionMessages: () => undefined,
   api: {
     projects: () => projectsResponse(),
     renameSession: (...args: unknown[]) => renameSessionResponse(...args),

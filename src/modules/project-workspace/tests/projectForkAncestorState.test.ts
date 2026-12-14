@@ -7,7 +7,9 @@ import { useProjectsState } from '@/modules/project-workspace/hooks/useProjectsS
 import type { Project, ProjectSession } from '@/shared/types';
 
 const mocks = vi.hoisted(() => ({ projects: vi.fn(), projectSessions: vi.fn(), rename: vi.fn() }));
-vi.mock('@/shared/api', () => ({ api: {
+vi.mock('@/shared/api', () => ({
+  // Picking a session starts its first page early; nothing here reads it.
+  prefetchSessionMessages: () => undefined, api: {
   projects: mocks.projects, projectSessions: mocks.projectSessions, renameSession: mocks.rename,
   projectTaskmaster: () => Promise.resolve({ ok: false }), sessionDetails: () => Promise.resolve({ ok: false }),
 } }));

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 
-import { api } from '@/shared/api';
+import { api, prefetchSessionMessages } from '@/shared/api';
 import { setProjectsForSpokenNames } from '@/shared/spokenSessionNames';
 import type { ServerEvent,
   AppTab,
@@ -11,6 +11,7 @@ import type { ServerEvent,
   ProjectSession,IsSessionProcessing } from '@/shared/types';
 import { mergeProjectSelectionMetadata } from '@/modules/project-workspace/utils/projectSelectionMetadata';
 import { readSelectedProvider } from '@/shared/selectedProvider';
+import { readSessionMessagesPageSize } from '@/shared/userSettings';
 
 type UseProjectsStateArgs = {
   sessionId?: string;
@@ -466,6 +467,8 @@ export function useProjectsState({
    */
   const selectedSessionRef = useRef(selectedSession);
   selectedSessionRef.current = selectedSession;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
   const selectedProjectRef = useRef(selectedProject);
   selectedProjectRef.current = selectedProject;
   const projectsRef = useRef(projects);
@@ -1062,6 +1065,14 @@ export function useProjectsState({
 
   const handleSessionSelect = useCallback(
     (session: ProjectSession) => {
+      // The chat asks for the session's newest page only after this click has
+      // rendered, which on a phone is a good part of a round trip. Start that
+      // request now, when the chat will make it: it is showing (or about to
+      // be, below) and the session is not the one already open.
+      const chatWillLoad = activeTabRef.current === 'chat' || activeTabRef.current === 'tasks' || activeTabRef.current === 'browser';
+      if (chatWillLoad && selectedSessionRef.current?.id !== session.id) {
+        prefetchSessionMessages(session.id, { limit: readSessionMessagesPageSize(), offset: 0 });
+      }
       clearSessionAttention(session.id);
       setSelectedSession(session);
 
