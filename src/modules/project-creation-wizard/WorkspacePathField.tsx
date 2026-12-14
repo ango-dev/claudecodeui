@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FolderOpen } from 'lucide-react';
 
-import { Button, Input } from '@/shared/ui';
+import { Button, Input, PopoverSurface } from '@/shared/ui';
 import { browseFilesystemFolders } from '@/modules/project-creation-wizard/utils/workspaceApi';
 import { getSuggestionRootPath } from '@/modules/project-creation-wizard/utils/pathUtils';
 import type { FolderSuggestion } from '@/shared/types';
@@ -96,7 +96,7 @@ export default function WorkspacePathField({
           />
 
           {showPathDropdown && pathSuggestions.length > 0 && (
-            <div className="absolute z-10 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg dark:border-gray-700 dark:bg-gray-800">
+            <PopoverSurface side="bottom" align="start" className="absolute z-10 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg dark:border-gray-700 dark:bg-gray-800">
               {pathSuggestions.map((suggestion) => (
                 <button
                   key={suggestion.path}
@@ -107,7 +107,7 @@ export default function WorkspacePathField({
                   <div className="text-xs text-gray-500 dark:text-gray-400">{suggestion.path}</div>
                 </button>
               ))}
-            </div>
+            </PopoverSurface>
           )}
         </div>
 

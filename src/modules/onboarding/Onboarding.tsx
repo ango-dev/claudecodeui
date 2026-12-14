@@ -164,7 +164,7 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
           <div className="w-full py-6">
           <OnboardingStepProgress currentStep={currentStep} />
 
-          <div className="rounded-2xl border border-border/70 bg-card/90 p-6 shadow-[0_24px_60px_-20px_hsl(var(--foreground)/0.18)] ring-1 ring-foreground/5 backdrop-blur-xl">
+          <div className="motion-dialog rounded-2xl border border-border/70 bg-card/90 p-6 shadow-[0_24px_60px_-20px_hsl(var(--foreground)/0.18)] ring-1 ring-foreground/5 backdrop-blur-xl">
             {currentStep === 0 ? (
               <GitConfigurationStep
                 gitName={gitName}
@@ -183,7 +183,7 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
               {errorMessage && (
                 <div
                   role="alert"
-                  className="mt-5 rounded-xl border border-destructive/30 bg-destructive/10 p-3.5"
+                  className="motion-rise mt-5 rounded-xl border border-destructive/30 bg-destructive/10 p-3.5"
                 >
                   <p className="text-sm text-destructive">{errorMessage}</p>
                 </div>

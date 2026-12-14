@@ -3,6 +3,7 @@ import { AlertTriangle, Check, Download, RotateCcw, Trash2, Upload } from 'lucid
 import { useTranslation } from 'react-i18next';
 
 import type { ConfirmActionType, ConfirmationRequest } from '@/shared/types';
+import { ModalOverlay } from '@/shared/ui';
 
 const CONFIRMATION_TITLES: Record<ConfirmActionType, string> = {
   discard: 'git:confirm.title.discard',
@@ -114,15 +115,15 @@ export default function ConfirmActionModal({ action, onCancel, onConfirm }: Conf
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-black/60 backdrop-blur-sm" onClick={handleCancel} />
+    <ModalOverlay backdrop="child" className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="motion-backdrop fixed inset-0 bg-black/60 backdrop-blur-sm" onClick={handleCancel} />
       {/*
         Capped to the viewport with only the message scrolling, so a long body
         (a multi-paragraph commit message, a long file list) can never push the
         Cancel/Confirm buttons off screen.
       */}
       <div
-        className="relative flex max-h-[calc(100dvh-2rem)] w-full max-w-md flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
+        className="motion-dialog relative flex max-h-[calc(100dvh-2rem)] w-full max-w-md flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -185,6 +186,6 @@ export default function ConfirmActionModal({ action, onCancel, onConfirm }: Conf
           </button>
         </div>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

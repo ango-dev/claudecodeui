@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Download, Loader2 } from 'lucide-react';
 
 import type { CodeEditorFile } from '@/shared/types';
+import { ModalOverlay } from '@/shared/ui';
 
 type CodeEditorBinaryFileProps = {
   file: CodeEditorFile;
@@ -142,11 +143,11 @@ export default function CodeEditorBinaryFile({
     : 'fixed inset-0 z-[9999] md:bg-black/50 md:flex md:items-center md:justify-center md:p-4';
 
   const innerClassName = isFullscreen
-    ? 'bg-background flex flex-col w-full h-full'
-    : 'bg-background shadow-2xl flex flex-col w-full h-full md:rounded-lg md:shadow-2xl md:w-full md:max-w-2xl md:h-auto md:max-h-[60vh]';
+    ? 'motion-fade bg-background flex flex-col w-full h-full'
+    : 'motion-fade bg-background shadow-2xl flex flex-col w-full h-full md:rounded-lg md:shadow-2xl md:w-full md:max-w-2xl md:h-auto md:max-h-[60vh]';
 
   return (
-    <div className={containerClassName}>
+    <ModalOverlay fadeIn={false} className={containerClassName}>
       <div className={innerClassName}>
         <div className="flex flex-shrink-0 items-center justify-between border-b border-border px-3 py-1.5">
           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -184,6 +185,6 @@ export default function CodeEditorBinaryFile({
         </div>
         {binaryContent}
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

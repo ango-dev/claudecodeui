@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 
-import { Button } from '@/shared/ui';
+import { Button, ModalOverlay } from '@/shared/ui';
 import { api } from '@/shared/api';
 import type { FileTreeImageSelection } from '@/shared/types';
 
@@ -59,8 +59,8 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
   }, [file.projectId, file.path]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-      <div className="mx-4 max-h-[90vh] w-full max-w-4xl overflow-hidden rounded-lg bg-white shadow-xl dark:bg-gray-800">
+    <ModalOverlay className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+      <div className="motion-dialog mx-4 max-h-[90vh] w-full max-w-4xl overflow-hidden rounded-lg bg-white shadow-xl dark:bg-gray-800">
         <div className="flex items-center justify-between border-b p-4">
           <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{file.name}</h3>
           <Button variant="ghost" size="sm" onClick={onClose} className="h-8 w-8 p-0">
@@ -93,6 +93,6 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
           <p className="text-sm text-gray-600 dark:text-gray-400">{file.path}</p>
         </div>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

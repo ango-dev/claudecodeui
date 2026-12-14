@@ -262,7 +262,7 @@ export default function SidebarProjectSessions({
 
   return (
     // Mounted when the project is opened, so its sessions drop in under the header.
-    <div className="motion-drop ml-2 space-y-0.5 pl-1">
+    <div className="motion-collapse ml-2 space-y-0.5 pl-1">
       {!readOnly && (
         <Button
           variant="ghost"

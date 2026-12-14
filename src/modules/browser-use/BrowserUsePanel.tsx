@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 
 import { cn } from '@/shared/utils';
-import { Badge, Button, Input } from '@/shared/ui';
+import { Badge, Button, Input, ModalOverlay } from '@/shared/ui';
 import { api, readApiJson, ApiRequestError } from '@/shared/api';
 import type { SettingsMainTab } from '@/shared/types';
 
@@ -673,8 +673,8 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
       </div>
 
       {isFullscreen && selectedSession && (
-        <div className="fixed inset-0 z-50 bg-neutral-950/90 p-6">
-          <div className="flex h-full flex-col rounded-md border border-neutral-700 bg-neutral-900">
+        <ModalOverlay className="fixed inset-0 z-50 bg-neutral-950/90 p-6">
+          <div className="motion-dialog flex h-full flex-col rounded-md border border-neutral-700 bg-neutral-900">
             <div className="flex items-center justify-between border-b border-neutral-700 px-4 py-3 text-sm text-neutral-200">
               <div className="min-w-0 truncate">{selectedSession.title || selectedSession.url || t('browserUse.sessionFallback')}</div>
               <Button variant="outline" size="sm" onClick={() => setIsFullscreen(false)}>
@@ -684,7 +684,7 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
             </div>
             {renderBrowserSurface(true)}
           </div>
-        </div>
+        </ModalOverlay>
       )}
     </div>
   );

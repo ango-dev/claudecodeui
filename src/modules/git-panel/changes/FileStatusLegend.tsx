@@ -36,7 +36,7 @@ export default function FileStatusLegend({ isMobile }: FileStatusLegendProps) {
       </button>
 
       {isOpen && (
-        <div className="bg-muted/30 px-4 py-3 text-sm">
+        <div className="motion-collapse bg-muted/30 px-4 py-3 text-sm">
           <div className="flex justify-center gap-6">
             {LEGEND_ITEMS.map((item) => (
               <span key={item.status} className="flex items-center gap-2">

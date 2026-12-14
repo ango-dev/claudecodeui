@@ -6,7 +6,7 @@ import GenerateTasksModal from '@/modules/prd-editor/modals/GenerateTasksModal';
 import PrdEditorBody from '@/modules/prd-editor/PrdEditorBody';
 import PrdEditorFooter from '@/modules/prd-editor/PrdEditorFooter';
 import PrdEditorHeader from '@/modules/prd-editor/PrdEditorHeader';
-import { alertDialog } from '@/shared/ui';
+import { alertDialog, ModalOverlay } from '@/shared/ui';
 
 type PrdEditorWorkspaceProps = {
   content: string;
@@ -52,7 +52,9 @@ export default function PrdEditorWorkspace({
   };
 
   return (
-    <div
+    <ModalOverlay
+      // Takes over from the loading state's backdrop, so only the panel fades in.
+      fadeIn={false}
       className={cn(
         'fixed inset-0 z-[200] md:bg-black/50 md:flex md:items-center md:justify-center',
         isFullscreen ? 'md:p-0' : 'md:p-4',
@@ -60,7 +62,7 @@ export default function PrdEditorWorkspace({
     >
       <div
         className={cn(
-          'bg-white dark:bg-gray-900 shadow-2xl flex flex-col',
+          'motion-fade bg-white dark:bg-gray-900 shadow-2xl flex flex-col',
           'w-full h-full md:rounded-lg md:shadow-2xl',
           isFullscreen
             ? 'md:w-full md:h-full md:rounded-none'
@@ -112,6 +114,6 @@ export default function PrdEditorWorkspace({
         fileName={ensurePrdExtension(fileName || 'prd')}
         onClose={() => setShowGenerateModal(false)}
       />
-    </div>
+    </ModalOverlay>
   );
 }

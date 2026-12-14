@@ -1,5 +1,7 @@
 import { Sparkles, X } from 'lucide-react';
 
+import { ModalOverlay } from '@/shared/ui';
+
 const PRD_DOCS_URL =
   'https://github.com/eyaltoledano/claude-task-master/blob/main/docs/examples.md';
 
@@ -20,8 +22,8 @@ export default function GenerateTasksModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-lg border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-800">
+    <ModalOverlay className="fixed inset-0 z-[300] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+      <div className="motion-dialog w-full max-w-md rounded-lg border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-800">
         <div className="flex items-center justify-between border-b border-gray-200 p-6 dark:border-gray-700">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-purple-100 dark:bg-purple-900/50">
@@ -75,6 +77,6 @@ export default function GenerateTasksModal({
           </button>
         </div>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

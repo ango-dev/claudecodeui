@@ -5,7 +5,7 @@ import { useProjectPrdFiles } from '@/modules/task-master/hooks/useProjectPrdFil
 import type { PrdFile, TaskMasterTask, TaskSelection } from '@/shared/types';
 import TaskBoard from '@/modules/task-master/TaskBoard';
 import TaskDetailModal from '@/modules/task-master/modals/TaskDetailModal';
-import { LazyPanel } from '@/shared/ui';
+import { LazyPanel, ToastSurface } from '@/shared/ui';
 
 // The PRD editor is a CodeMirror editor; it loads when a PRD is first opened.
 const PRDEditor = lazy(() => import('@/modules/prd-editor').then((module) => ({ default: module.PRDEditor })));
@@ -143,14 +143,14 @@ export default function TaskMasterPanel({ isVisible }: TaskMasterPanelProps) {
       )}
 
       {prdNotification && (
-        <div className="motion-rise fixed bottom-4 right-4 z-50">
+        <ToastSurface className="fixed bottom-4 right-4 z-50">
           <div className="flex items-center gap-3 rounded-lg bg-green-600 px-4 py-3 text-white shadow-lg">
             <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
             <span className="font-medium">{prdNotification}</span>
           </div>
-        </div>
+        </ToastSurface>
       )}
     </>
   );

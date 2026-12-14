@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { api } from '@/shared/api';
 import type { CodeEditorFile,PreviewKind } from '@/shared/types';
 import { getPreviewMimeType } from '@/modules/code-editor/utils/previewableFile';
+import { ModalOverlay } from '@/shared/ui';
 
 type CodeEditorMediaPreviewProps = {
   file: CodeEditorFile;
@@ -275,15 +276,15 @@ export default function CodeEditorMediaPreview({
     : 'fixed inset-0 z-[9999] md:bg-black/50 md:flex md:items-center md:justify-center md:p-4';
 
   const innerClassName = isFullscreen
-    ? 'bg-background flex flex-col w-full h-full'
-    : 'bg-background shadow-2xl flex flex-col w-full h-full md:rounded-lg md:shadow-2xl md:w-full md:max-w-6xl md:h-[80vh] md:max-h-[80vh]';
+    ? 'motion-fade bg-background flex flex-col w-full h-full'
+    : 'motion-fade bg-background shadow-2xl flex flex-col w-full h-full md:rounded-lg md:shadow-2xl md:w-full md:max-w-6xl md:h-[80vh] md:max-h-[80vh]';
 
   return (
-    <div className={containerClassName}>
+    <ModalOverlay fadeIn={false} className={containerClassName}>
       <div className={innerClassName}>
         {header}
         {previewBody}
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

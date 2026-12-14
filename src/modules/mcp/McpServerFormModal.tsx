@@ -3,7 +3,7 @@ import { FolderOpen, Globe, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
-import { Button, Input, UnsupportedSettingNote } from '@/shared/ui';
+import { Button, Input, UnsupportedSettingNote, ModalOverlay } from '@/shared/ui';
 import { MCP_PROVIDER_NAMES } from '@/shared/constants';
 import { useMcpServerForm } from '@/modules/mcp/hooks/useMcpServerForm';
 import { supportedMcpScopes, supportedMcpTransports } from '@/modules/mcp/utils/mcpFormatting';
@@ -119,8 +119,8 @@ export default function McpServerFormModal({
   };
 
   return createPortal(
-    <div data-escape-layer className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/50 p-4">
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-border bg-background">
+    <ModalOverlay data-escape-layer className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/50 p-4">
+      <div className="motion-dialog max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-border bg-background">
         <div className="flex items-center justify-between border-b border-border p-4">
           <h3 className="text-lg font-medium text-foreground">{modalTitle}</h3>
           <Button variant="ghost" size="sm" onClick={onClose}>
@@ -449,7 +449,7 @@ export default function McpServerFormModal({
           </div>
         </form>
       </div>
-    </div>,
+    </ModalOverlay>,
     document.body,
   );
 }

@@ -1,5 +1,7 @@
 import { Sparkles, X } from 'lucide-react';
 
+import { ModalOverlay } from '@/shared/ui';
+
 type CreateTaskModalProps = {
   isOpen: boolean;
   onClose: () => void;
@@ -12,8 +14,8 @@ export default function CreateTaskModal({ isOpen, onClose }: CreateTaskModalProp
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-lg border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-800">
+    <ModalOverlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+      <div className="motion-dialog w-full max-w-md rounded-lg border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-800">
         <div className="flex items-center justify-between border-b border-gray-200 p-6 dark:border-gray-700">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-100 dark:bg-blue-900/50">
@@ -69,6 +71,6 @@ export default function CreateTaskModal({ isOpen, onClose }: CreateTaskModalProp
           </button>
         </div>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

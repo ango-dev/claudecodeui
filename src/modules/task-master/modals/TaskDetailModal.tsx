@@ -18,7 +18,7 @@ import { cn,copyTextToClipboard } from '@/shared/utils';
 import { api } from '@/shared/api';
 import { useTaskMaster } from '@/modules/task-master/context/TaskMasterContext';
 import type { TaskId, TaskMasterTask, TaskReference } from '@/shared/types';
-import { alertDialog } from '@/shared/ui';
+import { alertDialog, ModalOverlay } from '@/shared/ui';
 
 type TaskDetailModalProps = {
   task: TaskMasterTask | null;
@@ -148,10 +148,10 @@ export default function TaskDetailModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 md:p-4">
+    <ModalOverlay className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 md:p-4">
       <div
         className={cn(
-          'w-full md:max-w-4xl h-full md:h-[90vh] bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 md:rounded-lg shadow-xl flex flex-col',
+          'motion-dialog w-full md:max-w-4xl h-full md:h-[90vh] bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 md:rounded-lg shadow-xl flex flex-col',
           className,
         )}
       >
@@ -315,6 +315,6 @@ export default function TaskDetailModal({
           )}
         </div>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Copy, Download, FileText, FolderPlus, Pencil, RefreshCw, Trash2, Upload, type LucideIcon } from 'lucide-react';
 
 import { cn } from '@/shared/utils';
+import { PopoverSurface } from '@/shared/ui';
 
 type FileContextItem = {
   name: string;
@@ -277,16 +278,17 @@ export default function FileContextMenu({
       </div>
 
       {isMenuOpen && (
-        <div
+        <PopoverSurface
           ref={menuRef}
+          // Opens at the pointer.
+          side="bottom"
+          align="start"
           role="menu"
           aria-label={t('fileTree.context.menuLabel', 'File context menu')}
           style={{ position: 'fixed', left: menuPosition.x, top: menuPosition.y, zIndex: 9999 }}
           className={cn(
             'min-w-[180px] py-1 px-1',
             'bg-popover border border-border rounded-lg shadow-lg',
-            'motion-pop origin-top-left',
-            'data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95',
           )}
         >
           {isLoading ? (
@@ -321,7 +323,7 @@ export default function FileContextMenu({
               </Fragment>
             ))
           )}
-        </div>
+        </PopoverSurface>
       )}
     </>
   );

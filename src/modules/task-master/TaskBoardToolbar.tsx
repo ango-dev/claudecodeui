@@ -16,6 +16,7 @@ import { cn } from '@/shared/utils';
 import type { PrdFile, TaskBoardSortField, TaskBoardSortOrder, TaskBoardView } from '@/shared/types';
 import TaskFiltersPanel from '@/modules/task-master/TaskFiltersPanel';
 import TaskQuickSortBar from '@/modules/task-master/TaskQuickSortBar';
+import { PopoverSurface } from '@/shared/ui';
 
 type TaskBoardToolbarProps = {
   hasProject: boolean;
@@ -187,7 +188,7 @@ export default function TaskBoardToolbar({
                     </button>
 
                     {isPrdDropdownOpen && (
-                      <div className="absolute right-0 top-full z-30 mt-2 w-56 rounded-lg border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-800">
+                      <PopoverSurface side="bottom" align="end" className="absolute right-0 top-full z-30 mt-2 w-56 rounded-lg border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-800">
                         <div className="p-2">
                           <button
                             onClick={() => {
@@ -216,7 +217,7 @@ export default function TaskBoardToolbar({
                             </button>
                           ))}
                         </div>
-                      </div>
+                      </PopoverSurface>
                     )}
                   </>
                 ) : (

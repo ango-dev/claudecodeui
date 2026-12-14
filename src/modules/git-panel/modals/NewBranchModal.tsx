@@ -2,6 +2,8 @@ import { Plus, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ModalOverlay } from '@/shared/ui';
+
 type NewBranchModalProps = {
   isOpen: boolean;
   currentBranch: string;
@@ -51,10 +53,10 @@ export default function NewBranchModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
+    <ModalOverlay backdrop="child" className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="motion-backdrop fixed inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
       <div
-        className="relative w-full max-w-md overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
+        className="motion-dialog relative w-full max-w-md overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-branch-title"
@@ -122,6 +124,6 @@ export default function NewBranchModal({
           </div>
         </div>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

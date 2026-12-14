@@ -11,6 +11,7 @@ import { useCodeEditorSettings } from '@/modules/code-editor/hooks/useCodeEditor
 import { useEditorKeyboardShortcuts } from '@/modules/code-editor/hooks/useEditorKeyboardShortcuts';
 import type { CodeEditorFile, CodeEditorGotoTarget } from '@/shared/types';
 import { formatShortcut } from '@/shared/utils';
+import { useExitMotion } from '@/shared/hooks/useExitMotion';
 import { createMinimapExtension, createScrollToFirstChunkExtension, getLanguageExtensions } from '@/modules/code-editor/utils/editorExtensions';
 import { getEditorStyles } from '@/modules/code-editor/utils/editorStyles';
 import { createEditorToolbarPanelExtension } from '@/modules/code-editor/utils/editorToolbarPanel';
@@ -51,6 +52,7 @@ export default function CodeEditor({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showDiff, setShowDiff] = useState(Boolean(file.diffInfo));
   const [markdownPreview, setMarkdownPreview] = useState(false);
+  const exitRef = useExitMotion<HTMLDivElement>();
 
   // The code editor follows the app-wide theme; it has no theme of its own.
   const { isDarkMode } = useTheme();
@@ -290,20 +292,22 @@ export default function CodeEditor({
     );
   }
 
+  // As a modal the editor fades in over its loading state and out on close;
+  // docked in the sidebar it is in the flow, where the exit does not apply.
   const outerContainerClassName = isSidebar
     ? 'w-full h-full flex flex-col'
-    : `fixed inset-0 z-[9999] md:bg-black/50 md:flex md:items-center md:justify-center md:p-4 ${isFullscreen ? 'md:p-0' : ''}`;
+    : `motion-exit-fade fixed inset-0 z-[9999] md:bg-black/50 md:flex md:items-center md:justify-center md:p-4 ${isFullscreen ? 'md:p-0' : ''}`;
 
   const innerContainerClassName = isSidebar
     ? 'bg-background flex flex-col w-full h-full'
-    : `bg-background shadow-2xl flex flex-col w-full h-full md:rounded-lg md:shadow-2xl${
+    : `motion-fade bg-background shadow-2xl flex flex-col w-full h-full md:rounded-lg md:shadow-2xl${
       isFullscreen ? ' md:w-full md:h-full md:rounded-none' : ' md:w-full md:max-w-6xl md:h-[80vh] md:max-h-[80vh]'
     }`;
 
   return (
     <>
       <style>{getEditorStyles(isDarkMode)}</style>
-      <div className={outerContainerClassName}>
+      <div ref={exitRef} className={outerContainerClassName}>
         <div className={innerContainerClassName}>
           <CodeEditorHeader
             file={file}

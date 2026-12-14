@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "@/shared/api";
 import type { ReleaseInfo,InstallMode } from "@/shared/types";
 import { copyTextToClipboard,IS_PLATFORM } from "@/shared/utils";
+import { ModalOverlay } from '@/shared/ui';
 
 type VersionUpgradeModalProps = {
     isOpen: boolean;
@@ -130,16 +131,16 @@ export function VersionUpgradeModal({
     if (!isOpen) return null;
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center">
+        <ModalOverlay backdrop="child" className="fixed inset-0 z-50 flex items-center justify-center">
             {/* Backdrop */}
             <button
-                className="fixed inset-0 bg-black/50 backdrop-blur-sm"
+                className="motion-backdrop fixed inset-0 bg-black/50 backdrop-blur-sm"
                 onClick={onClose}
                 aria-label={t('versionUpdate.ariaLabels.closeModal')}
             />
 
             {/* Modal */}
-            <div className="relative mx-4 max-h-[90vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-lg border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-700 dark:bg-gray-800">
+            <div className="motion-dialog relative mx-4 max-h-[90vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-lg border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-700 dark:bg-gray-800">
                 {/* Header */}
                 <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
@@ -277,7 +278,7 @@ export function VersionUpgradeModal({
                     )}
                 </div>
             </div>
-        </div>
+        </ModalOverlay>
     );
 };
 
