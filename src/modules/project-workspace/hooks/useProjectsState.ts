@@ -1065,9 +1065,11 @@ export function useProjectsState({
       clearSessionAttention(session.id);
       setSelectedSession(session);
 
-      if (activeTab === 'tasks' || activeTab === 'browser') {
-        setActiveTab('chat');
-      }
+      // Read through the updater rather than the closure: with `activeTab` as
+      // a dependency, every tab switch gave this callback, and with it the
+      // sidebar's shared props, a new identity and re-rendered the whole
+      // sidebar.
+      setActiveTab((currentTab) => (currentTab === 'tasks' || currentTab === 'browser' ? 'chat' : currentTab));
 
       // A slide-over sidebar covers the chat, so picking a session closes it.
       // It used to close only for a session of another project, which left it
@@ -1078,7 +1080,7 @@ export function useProjectsState({
 
       navigate(`/session/${session.id}`);
     },
-    [activeTab, clearSessionAttention, isMobile, navigate],
+    [clearSessionAttention, isMobile, navigate],
   );
 
   const handleNewSession = useCallback(
