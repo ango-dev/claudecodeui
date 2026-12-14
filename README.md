@@ -19,18 +19,19 @@
 
 ---
 
-> **About this fork:** a Claude Code-only build of CloudCLI. CloudCLI's name, license and credits are kept; the original project is [siteboon/claudecodeui](https://github.com/siteboon/claudecodeui).
+> **About this fork:** a build of CloudCLI for Claude Code, Codex and Google Antigravity. CloudCLI's name, license and credits are kept; the original project is [siteboon/claudecodeui](https://github.com/siteboon/claudecodeui).
 >
-> - **Claude Code only.** Cursor, Codex and OpenCode are hidden and were not tested with this fork's interface. They can be shown again under Settings → Agents → Advanced, but may not work properly.
-> - **English only.** Text added or changed in this fork was not translated; other languages show it in English.
+> - **Three agents.** Claude Code, Codex (run through `codex app-server`, with approvals, steering and its own model list) and Google Antigravity (through the official `agy` CLI's Agent Client Protocol mode, with your own Google sign-in) are always shown.
+> - **Cursor and OpenCode are turned off.** Their code is kept so upstream updates merge cleanly, but nothing in the app reaches them and their old sessions are hidden. To turn one back on, add it to `ENABLED_PROVIDERS` in `server/shared/utils.ts` and `LLM_PROVIDERS` in `src/shared/constants.ts`; it was not tested with this fork's interface.
+> - **Mostly English.** Text added or changed in this fork is in English and Simplified Chinese; other languages show it in English.
 > - **Made with AI.** Most of this fork's changes were written with an AI coding assistant (Claude Code). They are tested, but may still contain mistakes. Report problems with them to this fork, not to CloudCLI.
 >
-> **Companion plugins:** forks of existing CloudCLI plugins, restyled to match this fork's theme. Credit for each goes to its original author; see each repo.
+> **Companion plugins:** forks of existing CloudCLI plugins, restyled to match this fork's theme and kept up to date with it. Credit for each goes to its original author; see each repo.
 >
-> - [cloudcli-plugin-prism](https://github.com/ango-dev/cloudcli-plugin-prism)
-> - [cloudcli-plugin-claude-usage](https://github.com/ango-dev/cloudcli-plugin-claude-usage)
-> - [cloudcli-plugin-agent-monitor](https://github.com/ango-dev/cloudcli-plugin-agent-monitor)
-> - [cloudcli-plugin-terminal](https://github.com/ango-dev/cloudcli-plugin-terminal)
+> - [cloudcli-plugin-prism](https://github.com/ango-dev/cloudcli-plugin-prism): session health scores for Claude Code and Codex sessions.
+> - [cloudcli-plugin-claude-usage](https://github.com/ango-dev/cloudcli-plugin-claude-usage): plan limits and token history for Claude Code, Codex and Antigravity.
+> - [cloudcli-plugin-agent-monitor](https://github.com/ango-dev/cloudcli-plugin-agent-monitor): see and stop running agent work.
+> - [cloudcli-plugin-terminal](https://github.com/ango-dev/cloudcli-plugin-terminal): a multi-tab terminal.
 
 ## Screenshots
 
