@@ -665,23 +665,16 @@ export function handleShellConnection(
             existingSession.timeoutId = null;
           }
 
+          // The notice and the whole scrollback go out as one frame: up to
+          // 5000 buffered chunks sent one by one cost the page a message
+          // event and a terminal write each, which made a reattach visibly
+          // replay line by line on a phone.
           ws.send(
             JSON.stringify({
               type: 'output',
-              data: '\x1b[36m[Reconnected to existing session]\x1b[0m\r\n',
+              data: `\x1b[36m[Reconnected to existing session]\x1b[0m\r\n${existingSession.buffer.join('')}`,
             })
           );
-
-          if (existingSession.buffer.length > 0) {
-            existingSession.buffer.forEach((bufferedData) => {
-              ws.send(
-                JSON.stringify({
-                  type: 'output',
-                  data: bufferedData,
-                })
-              );
-            });
-          }
 
           existingSession.ws = ws;
           sendClaudeColorScheme(ws, existingSession.claudeColorScheme);

@@ -87,6 +87,49 @@ test('a stale socket close cannot detach the socket that replaced it', () => {
   pty.emitExit();
 });
 
+test('a reattaching socket gets the notice and the whole scrollback in one frame', () => {
+  const pty = createFakePty();
+  const dependencies = {
+    resolveProviderSessionId: () => null,
+    spawnPty: () => pty as never,
+  };
+  const initMessage = JSON.stringify({
+    type: 'init',
+    projectPath: process.cwd(),
+    sessionId: `reattach-${randomUUID()}`,
+    hasSession: false,
+    provider: 'plain-shell',
+    isPlainShell: true,
+    initialCommand: 'test-command',
+  });
+
+  const firstSocket = createFakeSocket();
+  handleShellConnection(firstSocket as never, dependencies);
+  firstSocket.emit('message', initMessage);
+  for (let index = 0; index < 200; index += 1) {
+    pty.emitData(`line ${index}\r\n`);
+  }
+  firstSocket.emit('close');
+
+  // The page reconnects (a phone woke up, the network came back).
+  const replacementSocket = createFakeSocket();
+  handleShellConnection(replacementSocket as never, dependencies);
+  replacementSocket.emit('message', initMessage);
+
+  const outputFrames = replacementSocket.frames
+    .map((frame) => JSON.parse(frame) as { type: string; data?: string })
+    .filter((frame) => frame.type === 'output');
+  assert.equal(outputFrames.length, 1);
+  const replayed = outputFrames[0].data ?? '';
+  assert.match(replayed, /^\x1b\[36m\[Reconnected to existing session\]/);
+  // Every chunk, once and in order.
+  const expected = Array.from({ length: 200 }, (_, index) => `line ${index}\r\n`).join('');
+  assert.ok(replayed.endsWith(expected));
+  assert.equal(replayed.split('line 0\r\n').length, 2);
+
+  pty.emitExit();
+});
+
 test('shell output detects and normalizes a wrapped authentication URL', () => {
   const pty = createFakePty();
   const socket = createFakeSocket();

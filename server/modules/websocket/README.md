@@ -194,7 +194,7 @@ Path must exist and be a directory; `sessionId` must match safe pattern.
 4. Command build:
 Provider-specific command construction with resume semantics.
 5. PTY output buffering:
-Stores up to 5000 chunks for replay on reconnect.
+Stores up to 5000 chunks for replay on reconnect, sent to the reattaching socket in one `output` frame together with the reconnect notice.
 6. URL detection:
 Strips ANSI, accumulates text buffer, extracts URLs, emits `auth_url` once per normalized URL, supports `autoOpen`.
 7. Close behavior:
