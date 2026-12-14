@@ -162,6 +162,8 @@ export function useSidebarController({
   const sessionIdsBeingDeletedRef = useRef<Set<string>>(new Set());
   const [showVersionModal, setShowVersionModal] = useState(false);
   const [searchMode, setSearchMode] = useState<SidebarSearchMode>('projects');
+  const searchModeRef = useRef(searchMode);
+  searchModeRef.current = searchMode;
   const [conversationResults, setConversationResults] = useState<ConversationSearchResults | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState<SearchProgress | null>(null);
@@ -914,22 +916,36 @@ export function useSidebarController({
 
   // Shared by archive and permanent delete: the server takes the same route for
   // both, and either way the session leaves the active lists.
+  //
+  // The row leaves at once rather than when the server answers: waiting left
+  // it sitting there for a round trip after the click, which on a phone read
+  // as the click not having worked. A refused or failed request reports why
+  // and reloads the lists, which puts the row back.
   const removeSession = useCallback(async (sessionId: string, hardDelete: boolean) => {
+    onSessionDelete?.(sessionId);
+    // Same gap as rename: nothing refetched the recents feed, so the row the
+    // user just archived stayed in the list. Archiving keeps the session, so
+    // only the non-archived total moves.
+    setRecentConversations((previous) => {
+      const remaining = previous.filter((conversation) => conversation.sessionId !== sessionId);
+      if (remaining.length !== previous.length) {
+        setRecentConversationsTotal((total) => Math.max(0, total - 1));
+      }
+      return remaining;
+    });
+    // Read through refs: this callback reaches every memoized session row, so
+    // its identity must not follow the project list or the sidebar's mode.
+    const restoreLists = () => {
+      void onRefreshRef.current();
+      if (searchModeRef.current === 'conversations') {
+        void fetchRecentConversationsPage(0, false);
+      }
+    };
+
     try {
       const response = await api.deleteSession(sessionId, hardDelete);
 
       if (response.ok) {
-        onSessionDelete?.(sessionId);
-        // Same gap as rename: nothing refetched the recents feed, so the row the
-        // user just archived stayed in the list. Archiving keeps the session, so
-        // only the non-archived total moves.
-        setRecentConversations((previous) => {
-          const remaining = previous.filter((conversation) => conversation.sessionId !== sessionId);
-          if (remaining.length !== previous.length) {
-            setRecentConversationsTotal((total) => Math.max(0, total - 1));
-          }
-          return remaining;
-        });
         await fetchArchivedSessions();
       } else {
         const errorText = await response.text();
@@ -937,17 +953,19 @@ export function useSidebarController({
           status: response.status,
           error: errorText,
         });
+        restoreLists();
         void alertDialog(hardDelete
           ? t('messages.deleteSessionFailed')
           : t('messages.archiveSessionFailed', 'Failed to archive session. Please try again.'));
       }
     } catch (error) {
       console.error(`[Sidebar] Error ${hardDelete ? 'deleting' : 'archiving'} session:`, error);
+      restoreLists();
       void alertDialog(hardDelete
         ? t('messages.deleteSessionError')
         : t('messages.archiveSessionError', 'Error archiving session. Please try again.'));
     }
-  }, [fetchArchivedSessions, onSessionDelete, t]);
+  }, [fetchArchivedSessions, fetchRecentConversationsPage, onSessionDelete, t]);
 
   // Archiving is reversible from the archive list, so it skips the confirmation
   // that guards a permanent delete.
