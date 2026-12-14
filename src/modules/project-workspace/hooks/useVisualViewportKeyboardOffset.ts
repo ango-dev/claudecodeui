@@ -16,6 +16,15 @@ const isIosHomeScreenApp = (): boolean =>
   (navigator as Navigator & { standalone?: boolean }).standalone === true;
 
 /**
+ * Whether the home-screen app draws under a translucent status bar. index.html
+ * picks a solid one (`black` or `default`), which starts the app below the bar,
+ * so the viewport is already the full height on offer.
+ */
+const hasTranslucentStatusBar = (): boolean =>
+  document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
+    ?.getAttribute('content') === 'black-translucent';
+
+/**
  * The height a full-screen iOS home-screen app should fill: the screen's.
  *
  * With the translucent status bar, iOS reports a viewport shorter than the
@@ -23,9 +32,14 @@ const isIosHomeScreenApp = (): boolean =>
  * stops short of the real bottom. Only used when the window spans (nearly) the
  * whole screen width, so Split View, Slide Over and Stage Manager windows keep
  * the viewport's height.
+ *
+ * Not with a solid status bar: the app then starts below the bar, the viewport
+ * is shorter than the screen by exactly the bar, and sizing the shell to the
+ * screen pushed its bottom that far past the screen's edge, under the home
+ * indicator (the composer's toolbar on an iPad).
  */
 const getStandaloneScreenHeight = (): number | null => {
-  if (!isIosHomeScreenApp() || !window.screen) {
+  if (!isIosHomeScreenApp() || !window.screen || !hasTranslucentStatusBar()) {
     return null;
   }
   const isLandscape = window.innerWidth > window.innerHeight;
