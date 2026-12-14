@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 
 import type { BackgroundTaskSummary,
@@ -35,6 +35,19 @@ const INITIAL_MOUNTED_TAIL_ROWS = 30;
  * that was rendered once collapses to its measured height and moves nothing.
  */
 const MAX_ROWS_RENDERED_BEFORE_MEASURING = 300;
+/**
+ * A live turn adds a row or two per update (the prompt, then the reply or a
+ * tool row). More rows than this arriving at once is history being loaded,
+ * which must appear in place without animating.
+ */
+const MAX_ROWS_ENTERING_TOGETHER = 2;
+/**
+ * How long after it arrived a remounted row still picks its enter animation
+ * back up; a little under the animation's own length (`--motion-base`).
+ */
+const ROW_ENTER_WINDOW_MS = 200;
+/** Length of the fade when another conversation's transcript appears. */
+const TRANSCRIPT_FADE_MS = 180;
 
 type ChatMessagesPaneProps = {
   scrollContainerRef: RefObject<HTMLDivElement>;
@@ -179,6 +192,84 @@ function ChatMessagesPane({
   if (rowCounts.current !== groupedVisibleMessages.length) {
     setRowCounts({ current: groupedVisibleMessages.length, previous: rowCounts.current });
   }
+
+  // Which rows are new arrivals in the conversation being read, and so enter
+  // with a short settle (LazyMessageRow's getArrivalElapsedMs): only the one
+  // or two rows a turn appends to a transcript that was already on screen. A
+  // row asks as it mounts, and is answered against what the previous commit
+  // showed (that ref is written after every row of a commit has mounted), so
+  // history, older pages and the commit that changes session, replacing the
+  // whole list, animate nothing.
+  //
+  // A row is often remounted moments after it arrives, under a new key: the
+  // prompt when the server echoes it, the reply when its stream is finalized.
+  // The arrival time is remembered per position, so the replacement carries
+  // on from where the animation had got to instead of cutting it short, and a
+  // remount after it has finished does not enter again.
+  const transcriptSessionKey = selectedSession?.id ?? currentSessionId ?? null;
+  const transcriptRowCount = groupedVisibleMessages.length;
+  const lastCommitRef = useRef({ sessionKey: transcriptSessionKey, rowCount: transcriptRowCount });
+  const arrivalsRef = useRef({ sessionKey: transcriptSessionKey, startedAt: new Map<number, number>() });
+  useEffect(() => {
+    lastCommitRef.current = { sessionKey: transcriptSessionKey, rowCount: transcriptRowCount };
+  }, [transcriptSessionKey, transcriptRowCount]);
+  const isLoadingHistory = isLoadingSessionMessages || isLoadingMoreMessages || isLoadingAllMessages;
+  const getArrivalElapsedMs = useCallback((rowIndex: number): number | null => {
+    const lastCommit = lastCommitRef.current;
+    // A new conversation gets its id while its first rows are on screen.
+    const isSameSession = lastCommit.sessionKey === transcriptSessionKey || lastCommit.sessionKey === null;
+    if (!isSameSession || isLoadingHistory) {
+      arrivalsRef.current = { sessionKey: transcriptSessionKey, startedAt: new Map() };
+      return null;
+    }
+    const arrivals = arrivalsRef.current.startedAt;
+    const now = performance.now();
+    const appendedRowCount = transcriptRowCount - lastCommit.rowCount;
+    const hasJustArrived = appendedRowCount > 0
+      && appendedRowCount <= MAX_ROWS_ENTERING_TOGETHER
+      && rowIndex >= lastCommit.rowCount
+      // An empty transcript filling up is history unless a turn is running.
+      && (lastCommit.rowCount > 0 || isProcessing);
+    if (hasJustArrived) {
+      arrivals.set(rowIndex, now);
+      return 0;
+    }
+    const startedAt = arrivals.get(rowIndex);
+    if (startedAt === undefined) return null;
+    const elapsedMs = now - startedAt;
+    if (elapsedMs < ROW_ENTER_WINDOW_MS) return elapsedMs;
+    arrivals.delete(rowIndex);
+    return null;
+  }, [isLoadingHistory, isProcessing, transcriptRowCount, transcriptSessionKey]);
+
+  // Going to another conversation: its transcript fades in once its rows are
+  // there, so the switch reads as a change of page rather than a jump cut.
+  // Opacity only, on the scroll viewport (not the full-height list), run by the
+  // compositor; nothing is laid out or scrolled differently. Not on the first
+  // transcript shown after the page loads, and not for a conversation that is
+  // just being started, whose rows enter on their own.
+  const hasTranscriptRows = transcriptRowCount > 0;
+  // The conversation whose transcript was last shown: `undefined` until the
+  // first one is, which appears without a fade.
+  const shownSessionKeyRef = useRef<string | null | undefined>(undefined);
+  const transcriptFadeRef = useRef<Animation | null>(null);
+  useEffect(() => {
+    if (!hasTranscriptRows || shownSessionKeyRef.current === transcriptSessionKey) return;
+    const isFirstTranscript = shownSessionKeyRef.current === undefined;
+    shownSessionKeyRef.current = transcriptSessionKey;
+    // Switching again before the last fade finished starts over from it.
+    transcriptFadeRef.current?.cancel();
+    transcriptFadeRef.current = null;
+    const viewport = scrollContainerRef.current;
+    // A turn's first rows are a conversation being started, not one being opened.
+    const isBeingStarted = isProcessing || transcriptRowCount <= MAX_ROWS_ENTERING_TOGETHER;
+    if (isFirstTranscript || isBeingStarted || !viewport || typeof viewport.animate !== 'function') return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    transcriptFadeRef.current = viewport.animate(
+      [{ opacity: 0 }, { opacity: 1 }],
+      { duration: TRANSCRIPT_FADE_MS, easing: 'ease-out' },
+    );
+  }, [transcriptSessionKey, hasTranscriptRows, transcriptRowCount, isProcessing, scrollContainerRef]);
 
   // Stable, deterministic keys for the messages rendered this pass.
   //
@@ -341,6 +432,9 @@ function ChatMessagesPane({
                     lazyRows={lazyRows}
                     timestamp={item.timestamp}
                     initiallyNearViewport={initiallyNearViewport}
+                    // Only the tail can be a new arrival; older rows are not asked.
+                    getArrivalElapsedMs={index >= rowCount - MAX_ROWS_ENTERING_TOGETHER ? getArrivalElapsedMs : undefined}
+                    rowIndex={index >= rowCount - MAX_ROWS_ENTERING_TOGETHER ? index : undefined}
                   >
                     <ToolGroupContainer
                       group={item}
@@ -368,6 +462,8 @@ function ChatMessagesPane({
                   lazyRows={lazyRows}
                   timestamp={item.timestamp}
                   initiallyNearViewport={initiallyNearViewport}
+                  getArrivalElapsedMs={index >= rowCount - MAX_ROWS_ENTERING_TOGETHER ? getArrivalElapsedMs : undefined}
+                  rowIndex={index >= rowCount - MAX_ROWS_ENTERING_TOGETHER ? index : undefined}
                   // A side question's answer is the bottom half of the aside
                   // its question row starts, so the list's gap goes.
                   className={item.sideQuestion && item.type === 'assistant' ? '!mt-0' : undefined}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { ChatMessage } from '@/shared/types';
@@ -36,14 +36,29 @@ type LazyMessageRowProps = {
   initiallyNearViewport: boolean;
   /** Extra classes on the row's own box, which is what the list spaces. */
   className?: string;
+  /**
+   * Asked once, as the row mounts, with `rowIndex`: how long ago this row
+   * arrived in the open conversation, in which case it settles into place
+   * (from that point on, for a row remounted mid-animation), or null for a row
+   * that is not a new arrival. History, older pages and another session's rows
+   * never animate. Absent for rows that cannot be arrivals.
+   */
+  getArrivalElapsedMs?: (rowIndex: number) => number | null;
+  /** The row's position in the list when it mounted; only read with `getArrivalElapsedMs`. */
+  rowIndex?: number;
   children: ReactNode;
 };
+
+/** The enter animation of a newly arrived row; see `.motion-rise` in index.css. */
+const ROW_ENTER_CLASS = 'motion-rise';
 
 export default function LazyMessageRow({
   lazyRows,
   timestamp,
   initiallyNearViewport,
   className,
+  getArrivalElapsedMs,
+  rowIndex = 0,
   children,
 }: LazyMessageRowProps) {
   const [isNearViewport, setIsNearViewport] = useState(initiallyNearViewport);
@@ -74,6 +89,38 @@ export default function LazyMessageRow({
     if (!lazyRows || !element) return undefined;
     return lazyRows.observe(element, handleNearViewportChange);
   }, [lazyRows, handleNearViewportChange]);
+
+  // The enter class is put on the element directly and taken off when the
+  // animation ends, rather than kept in the row's className: a finished CSS
+  // animation runs again whenever its element is displayed again (the chat tab
+  // being hidden and shown), which would replay every row that ever arrived.
+  // It moves transform and opacity only, so the row's box, and with it the
+  // transcript's scroll height and anchoring, are those of a settled row
+  // from the first frame.
+  const arrivalRef = useRef({ getArrivalElapsedMs, rowIndex });
+  useLayoutEffect(() => {
+    const element = elementRef.current;
+    const arrival = arrivalRef.current;
+    const elapsedMs = element ? arrival.getArrivalElapsedMs?.(arrival.rowIndex) ?? null : null;
+    if (!element || elapsedMs === null) return undefined;
+    const clear = (event: AnimationEvent) => {
+      // Animations inside the row (a spinner, a shimmer) bubble up here too.
+      if (event.target !== element) return;
+      element.classList.remove(ROW_ENTER_CLASS);
+      element.style.animationDelay = '';
+      element.removeEventListener('animationend', clear);
+      element.removeEventListener('animationcancel', clear);
+    };
+    // A negative delay starts the animation part-way through.
+    element.style.animationDelay = elapsedMs > 0 ? `-${Math.round(elapsedMs)}ms` : '';
+    element.classList.add(ROW_ENTER_CLASS);
+    element.addEventListener('animationend', clear);
+    element.addEventListener('animationcancel', clear);
+    // No cleanup: the listeners remove themselves when the animation ends, and
+    // an unmounted row's element is discarded with them. Removing them here
+    // would strand the class when React re-runs mount effects in development.
+    return undefined;
+  }, []);
 
   const isMounted = lazyRows === null || isNearViewport;
 
