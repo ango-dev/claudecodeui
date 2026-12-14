@@ -57,7 +57,7 @@ import type {
   SideQuestionSink,
 } from '@/shared/types.js';
 import { normalizeAttachmentDescriptors } from '@/shared/image-attachments.js';
-import { readObjectRecord, readOptionalString, readQuestionAnswers } from '@/shared/utils.js';
+import { applySkipPermissionsSetting, readObjectRecord, readOptionalString, readQuestionAnswers } from '@/shared/utils.js';
 
 import { codexAppServer } from './codex-app-server.client.js';
 
@@ -527,8 +527,11 @@ async function queryCodex(
     effort,
     images,
     files,
-    permissionMode = 'default'
+    toolsSettings,
   } = options;
+  // Settings -> Agents -> Codex -> "Skip permission prompts" runs every turn
+  // but a plan-mode one with Codex's bypass policy, as Claude Code's switch does.
+  const permissionMode = applySkipPermissionsSetting(options.permissionMode ?? 'default', toolsSettings);
 
   // Callers pass the stable app session id; the thread is resumed by the
   // provider-native id recorded on the session row.

@@ -63,3 +63,41 @@ test('the capability matrix lists only the enabled agents', () => {
     ['claude', 'codex', 'antigravity'],
   );
 });
+
+test('every enabled agent offers the same Settings tabs, and each disabled control says why', () => {
+  const rows = providerCapabilitiesService.listAllProviderCapabilities();
+  assert.deepEqual(rows.map((row) => row.provider), ['claude', 'codex', 'antigravity']);
+  for (const row of rows) {
+    const settings = row.settings;
+    assert.ok(settings, `${row.provider}: has settings capabilities`);
+    assert.deepEqual(settings.tabs, ['account', 'permissions', 'mcp', 'skills', 'sessions'], row.provider);
+
+    const supports = [
+      settings.permissions.skipPrompts,
+      settings.permissions.externalRules,
+      settings.skills.support,
+      ...Object.values(settings.permissions.ruleLists),
+      ...Object.values(settings.mcp.scopes),
+      ...Object.values(settings.mcp.transports),
+      ...Object.values(settings.mcp.fields),
+    ];
+    for (const support of supports) {
+      if (!support.supported) {
+        assert.match(support.reason, /^[a-zA-Z]+$/, `${row.provider}: a disabled control carries a translation key`);
+      }
+    }
+    // Every supported MCP scope says which file it is stored in.
+    for (const [scope, support] of Object.entries(settings.mcp.scopes)) {
+      assert.equal(Boolean(settings.mcp.configPaths[scope as keyof typeof settings.mcp.configPaths]), support.supported, `${row.provider}: ${scope} path`);
+    }
+    if (settings.sessions.ideListing.mode !== 'configurable') {
+      assert.ok(settings.sessions.ideListing.reason, `${row.provider}: a fixed IDE listing says why`);
+    }
+  }
+});
+
+test('IDE listing: Claude is configurable, Codex always lists, Antigravity cannot', () => {
+  const modes = Object.fromEntries(providerCapabilitiesService.listAllProviderCapabilities()
+    .map((row) => [row.provider, row.settings?.sessions.ideListing.mode]));
+  assert.deepEqual(modes, { claude: 'configurable', codex: 'always', antigravity: 'unsupported' });
+});

@@ -1,4 +1,6 @@
 import type {
+  AgentPermissionSettings,
+  AgentPermissionSettingsUpdate,
   AnyRecord,
   BackgroundTaskSummary,
   CliVersionProbe,
@@ -146,6 +148,27 @@ export interface IProvider {
    * its own title, so a rename in CloudCLI reaches the provider's other tools.
    */
   readonly rename?: IProviderRename;
+  /**
+   * The permission settings the agent keeps in its own config files (rule
+   * lists, approval defaults). Present for Claude Code, Codex and Antigravity;
+   * the Permissions tab's file-backed controls read and write through it.
+   */
+  readonly permissions?: IProviderPermissions;
+}
+
+// ---------------------------
+//----------------- PROVIDER PERMISSIONS INTERFACE ------------
+/**
+ * Reads and writes one agent's permission settings in that agent's own config
+ * files, for Settings -> Agents -> Permissions.
+ *
+ * Implementations validate every value before writing, write atomically,
+ * preserve whatever else the files hold, and never write outside the agent's
+ * config folder.
+ */
+export interface IProviderPermissions {
+  read(): Promise<AgentPermissionSettings>;
+  write(update: AgentPermissionSettingsUpdate): Promise<AgentPermissionSettings>;
 }
 
 // ---------------------------

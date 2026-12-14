@@ -1,11 +1,11 @@
 import express, { type Request, type Response } from 'express';
 
 import { providerAuthService } from '@/modules/providers/services/provider-auth.service.js';
-import { claudeSettingsPermissionsService } from '@/modules/providers/services/claude-settings-permissions.service.js';
 import { providerCapabilitiesService } from '@/modules/providers/services/provider-capabilities.service.js';
 import { providerCliService } from '@/modules/providers/services/provider-cli.service.js';
 import { providerMcpService } from '@/modules/providers/services/mcp.service.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
+import { providerPermissionsService } from '@/modules/providers/services/provider-permissions.service.js';
 import { providerRuntimeService } from '@/modules/providers/services/provider-runtime.service.js';
 import { providerTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
 import { providerSkillsService } from '@/modules/providers/services/skills.service.js';
@@ -14,6 +14,7 @@ import { sideQuestionsService } from '@/modules/providers/services/side-question
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import { checkSendStopsBackgroundWork, stopSessionBackgroundTask, stopSessionTurn } from '@/modules/websocket/index.js';
 import type {
+  AgentPermissionSettingsUpdate,
   CustomProviderModelEffort,
   CustomProviderModelInput,
   LLMProvider,
@@ -251,6 +252,52 @@ const parseMcpUpsertPayload = (payload: unknown): UpsertProviderMcpServerInput =
       )
       : undefined,
   };
+};
+
+const PERMISSION_RULE_LISTS = ['allow', 'ask', 'deny'] as const;
+
+// The Permissions tab's PUT body: `rules` lists replace stored lists whole,
+// `defaults` values are strings or null (remove the key). Values are checked
+// against the agent's own grammar by its permissions provider.
+const parsePermissionSettingsUpdate = (payload: unknown): AgentPermissionSettingsUpdate => {
+  const invalid = (message: string) => new AppError(message, { code: 'INVALID_PERMISSION_SETTINGS', statusCode: 400 });
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw invalid('Body must be an object.');
+  }
+  const body = payload as Record<string, unknown>;
+  const update: AgentPermissionSettingsUpdate = {};
+
+  if (body.rules !== undefined) {
+    if (!body.rules || typeof body.rules !== 'object' || Array.isArray(body.rules)) {
+      throw invalid('rules must be an object of rule lists.');
+    }
+    const rules = body.rules as Record<string, unknown>;
+    update.rules = {};
+    for (const [list, value] of Object.entries(rules)) {
+      if (!(PERMISSION_RULE_LISTS as readonly string[]).includes(list)) {
+        throw invalid(`Unknown rule list "${list}".`);
+      }
+      if (!Array.isArray(value) || value.some((rule) => typeof rule !== 'string')) {
+        throw invalid(`rules.${list} must be an array of strings.`);
+      }
+      update.rules[list as (typeof PERMISSION_RULE_LISTS)[number]] = value as string[];
+    }
+  }
+
+  if (body.defaults !== undefined) {
+    if (!body.defaults || typeof body.defaults !== 'object' || Array.isArray(body.defaults)) {
+      throw invalid('defaults must be an object.');
+    }
+    update.defaults = {};
+    for (const [key, value] of Object.entries(body.defaults as Record<string, unknown>)) {
+      if (value !== null && typeof value !== 'string') {
+        throw invalid(`defaults.${key} must be a string or null.`);
+      }
+      update.defaults[key] = value;
+    }
+  }
+
+  return update;
 };
 
 const parseProviderSkillCreatePayload = (payload: unknown): ProviderSkillCreateInput => {
@@ -955,12 +1002,22 @@ router.get(
   }),
 );
 
-// Read-only: the rules Claude's own settings files add on top of the UI's lists.
+// ----------------- Permission settings routes -----------------
+// The permission settings an agent keeps in its own config files.
 router.get(
-  '/claude/settings-permissions',
-  asyncHandler(async (_req: Request, res: Response) => {
-    const sources = await claudeSettingsPermissionsService.listRuleSources();
-    res.json(createApiSuccessResponse({ sources }));
+  '/:provider/permissions',
+  asyncHandler(async (req: Request, res: Response) => {
+    const provider = parseProvider(req.params.provider);
+    res.json(createApiSuccessResponse(await providerPermissionsService.readPermissionSettings(provider)));
+  }),
+);
+
+router.put(
+  '/:provider/permissions',
+  asyncHandler(async (req: Request, res: Response) => {
+    const provider = parseProvider(req.params.provider);
+    const update = parsePermissionSettingsUpdate(req.body);
+    res.json(createApiSuccessResponse(await providerPermissionsService.writePermissionSettings(provider, update)));
   }),
 );
 

@@ -5,7 +5,7 @@ export type { AnyRecord, ProviderRuntimeContext, ProviderRuntimeWriter } from '.
 // Database and Providers share the persisted session-pin summary contract.
 export type { SessionPinRecord } from './types.js';
 // Providers uses these shared request payloads, validators and response helpers.
-export type { CustomProviderModelEffort, CustomProviderModelInput, LLMProvider, McpScope, McpTransport, ProviderSkillCreateFile, ProviderSkillCreateInput, UpsertProviderMcpServerInput } from './types.js';
+export type { AgentPermissionSettingsUpdate, CustomProviderModelEffort, CustomProviderModelInput, LLMProvider, McpScope, McpTransport, ProviderSkillCreateFile, ProviderSkillCreateInput, UpsertProviderMcpServerInput } from './types.js';
 export { AppError, asyncHandler, createApiSuccessResponse, SIDE_QUESTION_ID_PATTERN } from './utils.js';
 // Database keeps rows of turned-off agents (Cursor, OpenCode) out of session
 // lists; Providers refuses them on its `:provider` routes.

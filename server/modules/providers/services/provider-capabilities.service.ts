@@ -1,4 +1,7 @@
-import type { LLMProvider } from '@/shared/types.js';
+import { ANTIGRAVITY_TOOL_PERMISSION_OPTIONS } from '@/modules/providers/list/antigravity/antigravity-permissions.provider.js';
+import { CLAUDE_DEFAULT_MODE_OPTIONS } from '@/modules/providers/list/claude/claude-permissions.provider.js';
+import { CODEX_PERMISSION_DEFAULTS } from '@/modules/providers/list/codex/codex-permissions.provider.js';
+import type { AgentSettingsCapabilities, AgentSettingSupport, AgentSettingsTab, LLMProvider } from '@/shared/types.js';
 import { ENABLED_PROVIDERS } from '@/shared/utils.js';
 
 /**
@@ -62,6 +65,129 @@ type ProviderCapabilities = {
    * longer points at, and an indexer that leaves such a transcript alone.
    */
   supportsContextClearing: boolean;
+  /**
+   * What the agent's Settings -> Agents page can offer. Present for the
+   * enabled agents; Cursor's and OpenCode's rows stay as CloudCLI has them.
+   */
+  settings?: AgentSettingsCapabilities;
+};
+
+const SUPPORTED: AgentSettingSupport = { supported: true };
+const unsupported = (reason: string): AgentSettingSupport => ({ supported: false, reason });
+
+/** Every agent shows the same tabs, in this order; what a tab holds adapts to the agent. */
+const AGENT_SETTINGS_TABS: AgentSettingsTab[] = ['account', 'permissions', 'mcp', 'skills', 'sessions'];
+
+/**
+ * Settings -> Agents for Claude Code. Evidence for each cell is in
+ * server/modules/providers/README.md ("Agent settings capabilities").
+ */
+const CLAUDE_SETTINGS: AgentSettingsCapabilities = {
+  tabs: AGENT_SETTINGS_TABS,
+  permissions: {
+    skipPrompts: SUPPORTED,
+    // The allowed and blocked tools go to the SDK as allowedTools/disallowedTools
+    // with every run; the SDK has no list for "ask".
+    ruleStorage: { kind: 'preferences' },
+    ruleLists: { allow: SUPPORTED, ask: unsupported('claudeNoAskList'), deny: SUPPORTED },
+    ruleSyntax: 'claude-tool',
+    quickAddRules: [
+      'Bash(git log:*)', 'Bash(git diff:*)', 'Bash(git status:*)', 'Write', 'Read', 'Edit', 'Glob', 'Grep',
+      'MultiEdit', 'Task', 'TodoWrite', 'TodoRead', 'WebFetch', 'WebSearch',
+    ],
+    defaults: [{ key: 'defaultMode', file: '~/.claude/settings.json', options: CLAUDE_DEFAULT_MODE_OPTIONS }],
+    externalRules: SUPPORTED,
+  },
+  mcp: {
+    scopes: { user: SUPPORTED, project: SUPPORTED, local: SUPPORTED },
+    transports: { stdio: SUPPORTED, http: SUPPORTED, sse: SUPPORTED },
+    fields: {
+      cwd: unsupported('claudeNoMcpCwd'),
+      env: SUPPORTED,
+      headers: SUPPORTED,
+      envVarNames: unsupported('mcpNoEnvVarNames'),
+      bearerTokenEnvVar: unsupported('mcpNoBearerTokenEnvVar'),
+    },
+    configPaths: { user: '~/.claude.json', project: '<project>/.mcp.json', local: '~/.claude.json (projects.<project>)' },
+  },
+  skills: { support: SUPPORTED, installPath: '~/.claude/skills', commandPrefix: '/' },
+  sessions: { ideListing: { mode: 'configurable', ide: 'VS Code' } },
+};
+
+/** Settings -> Agents for Codex. */
+const CODEX_SETTINGS: AgentSettingsCapabilities = {
+  tabs: AGENT_SETTINGS_TABS,
+  permissions: {
+    skipPrompts: SUPPORTED,
+    // Command prefix rules (`prefix_rule`), which Codex applies to every thread.
+    ruleStorage: { kind: 'file', path: '~/.codex/rules/cloudcli.rules' },
+    ruleLists: { allow: SUPPORTED, ask: SUPPORTED, deny: SUPPORTED },
+    ruleSyntax: 'codex-prefix',
+    quickAddRules: ['git status', 'git diff', 'git log', 'ls', 'cat', 'rg', 'npm test', 'npm run lint'],
+    defaults: Object.entries(CODEX_PERMISSION_DEFAULTS).map(([key, options]) => ({
+      key,
+      file: '~/.codex/config.toml',
+      options,
+    })),
+    // `default.rules`, where Codex records "always allow" answers, and any other `.rules` file.
+    externalRules: SUPPORTED,
+  },
+  mcp: {
+    scopes: { user: SUPPORTED, project: SUPPORTED, local: unsupported('mcpNoLocalScope') },
+    // Codex speaks stdio and Streamable HTTP only.
+    transports: { stdio: SUPPORTED, http: SUPPORTED, sse: unsupported('codexNoSse') },
+    fields: {
+      cwd: SUPPORTED,
+      env: SUPPORTED,
+      headers: SUPPORTED,
+      envVarNames: SUPPORTED,
+      bearerTokenEnvVar: SUPPORTED,
+    },
+    configPaths: { user: '~/.codex/config.toml', project: '<project>/.codex/config.toml' },
+  },
+  skills: { support: SUPPORTED, installPath: '~/.agents/skills', commandPrefix: '$' },
+  // `codex app-server` records every thread it starts with `source: "vscode"`,
+  // one of the "interactive" sources `thread/list` returns by default, and has
+  // no flag or `thread/start` parameter to record another (0.177.4).
+  sessions: { ideListing: { mode: 'always', ide: 'VS Code', reason: 'codexIdeListingAlways' } },
+};
+
+/** Settings -> Agents for Antigravity. */
+const ANTIGRAVITY_SETTINGS: AgentSettingsCapabilities = {
+  tabs: AGENT_SETTINGS_TABS,
+  permissions: {
+    skipPrompts: SUPPORTED,
+    ruleStorage: { kind: 'file', path: '~/.gemini/antigravity-cli/settings.json' },
+    ruleLists: { allow: SUPPORTED, ask: SUPPORTED, deny: SUPPORTED },
+    ruleSyntax: 'antigravity-grant',
+    quickAddRules: [
+      'command(git status)', 'command(git diff)', 'command(git log)', 'command(ls)', 'command(npm test)',
+      'read_url(github.com)',
+    ],
+    defaults: [{
+      key: 'toolPermission',
+      file: '~/.gemini/antigravity-cli/settings.json',
+      options: ANTIGRAVITY_TOOL_PERMISSION_OPTIONS,
+    }],
+    // agy reads its rules from the settings.json the lists above edit.
+    externalRules: unsupported('antigravityNoOtherRuleFiles'),
+  },
+  mcp: {
+    scopes: { user: SUPPORTED, project: SUPPORTED, local: unsupported('mcpNoLocalScope') },
+    transports: { stdio: SUPPORTED, http: SUPPORTED, sse: unsupported('antigravityNoSse') },
+    fields: {
+      cwd: SUPPORTED,
+      env: SUPPORTED,
+      headers: SUPPORTED,
+      envVarNames: unsupported('mcpNoEnvVarNames'),
+      bearerTokenEnvVar: unsupported('mcpNoBearerTokenEnvVar'),
+    },
+    configPaths: { user: '~/.gemini/config/mcp_config.json', project: '<project>/.agents/mcp_config.json' },
+  },
+  skills: { support: SUPPORTED, installPath: '~/.gemini/config/skills', commandPrefix: '/' },
+  // agy keeps its conversations in its own app-data folder, and `session/list`
+  // hides other apps' conversations; the Antigravity app lists only its own.
+  sessions: { ideListing: { mode: 'unsupported', ide: 'Antigravity', reason: 'antigravityIdeListingUnsupported' } },
 };
 
 /**
@@ -94,6 +220,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     // to it with priority `next` joins the running turn.
     supportsSteering: true,
     supportsContextClearing: true,
+    settings: CLAUDE_SETTINGS,
   },
   cursor: {
     provider: 'cursor',
@@ -145,6 +272,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     // The next message starts a new thread; the history reader reads each
     // earlier thread from its own rollout file.
     supportsContextClearing: true,
+    settings: CODEX_SETTINGS,
   },
   opencode: {
     provider: 'opencode',
@@ -197,13 +325,16 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     // against agy 1.5.19).
     supportsSteering: true,
     supportsContextClearing: false,
+    settings: ANTIGRAVITY_SETTINGS,
   },
 };
 
 /**
  * Application service exposing the provider capability matrix. Used by the
- * Providers routes (the capabilities endpoints) and by the Providers model
- * service, which reads `effortLevels` to validate custom-model effort.
+ * Providers routes (the capabilities endpoints), by the Providers model
+ * service, which reads `effortLevels` to validate custom-model effort, and by
+ * the Providers permissions service, which reads `settings` to refuse writes
+ * an agent does not support.
  */
 export const providerCapabilitiesService = {
   getProviderCapabilities(provider: LLMProvider): ProviderCapabilities {

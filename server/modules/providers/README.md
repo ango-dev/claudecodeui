@@ -121,11 +121,54 @@ import the service from `server/modules/providers/index.ts`.
 | `skills` | Discover provider-native skill markdown files | `SkillsProvider` -> `providerSkillsService` |
 | `sessions` | Normalize live events and fetch session history | `IProviderSessions` -> `sessionsService` |
 | `sessionSynchronizer` | Scan transcript artifacts and upsert session metadata | `IProviderSessionSynchronizer` -> `sessionSynchronizerService` |
+| `permissions` (optional) | Read and write the permission settings an agent keeps in its own config files | `IProviderPermissions` -> `providerPermissionsService` |
 
 `sessions` and `sessionSynchronizer` are separate concerns:
 
 - `sessions` handles runtime event normalization and history fetches.
 - `sessionSynchronizer` handles file-backed session indexing into `sessionsDb`.
+
+## Agent Settings Capabilities
+
+Settings -> Agents draws the same five tabs for every enabled agent
+(Account, Permissions, MCP Servers, Skills, Sessions) and the same controls in
+each. What an agent cannot do is drawn disabled with a one-line reason, never
+left out. The client reads all of this from `settings` on each row of the
+capability matrix (`provider-capabilities.service.ts`, type
+`AgentSettingsCapabilities`); an unsupported cell carries a translation key
+under `settings:agents.unsupported`. Add a control there, not as an
+`agent === '...'` branch in React.
+
+| Control | Claude Code | Codex | Antigravity |
+| --- | --- | --- | --- |
+| Skip permission prompts | yes (`bypassPermissions` via the SDK) | yes (bypass policy: no sandbox, `approval_policy=never`) | yes (`--dangerously-skip-permissions`) |
+| Allow / Ask / Deny rules | allow + deny as CloudCLI preferences (SDK `allowedTools` / `disallowedTools`); ask disabled: the SDK has no list | all three, `prefix_rule` in `$CODEX_HOME/rules/cloudcli.rules` (allow / prompt / forbidden) | all three, `permissions.allow/ask/deny` in `~/.gemini/antigravity-cli/settings.json` |
+| Config defaults | `permissions.defaultMode` in `~/.claude/settings.json` | `approval_policy`, `sandbox_mode` in `config.toml` (used outside CloudCLI; CloudCLI's chats pass both per turn) | `toolPermission` in `settings.json` |
+| Read-only rule files | user + managed settings files | every other `.rules` file (e.g. `default.rules`) | disabled: agy has no other rule files |
+| MCP scopes | user, project, local | user, project; local disabled | user, project; local disabled |
+| MCP transports | stdio, http, sse | stdio, http; sse disabled | stdio, http; sse disabled |
+| MCP fields | env, headers; cwd, env var names, bearer variable disabled | all | cwd, env, headers; env var names, bearer variable disabled |
+| Skills | `~/.claude/skills`, `/name` | `~/.agents/skills`, `$name` | `~/.gemini/config/skills`, `/name` |
+| Show sessions in the IDE | configurable (`showSessionsInVsCode` -> `CLAUDE_CODE_ENTRYPOINT`) | always: `codex app-server` records every thread as `source: "vscode"`, which `thread/list` returns by default, and has no flag or `thread/start` parameter to record another (0.177.4 schema) | unsupported: agy keeps its conversations in its own app-data folder and hides other apps' (`session/list`, 1.5.x changelog); the Antigravity app lists only its own |
+
+Evidence: Codex from `codex app-server generate-json-schema` (`SessionSource`,
+`ThreadListParams.sourceKinds`, `AskForApproval`, `SandboxMode`) and
+`codex execpolicy check` for the rules file; agy from `agy --help`,
+`agy mcp add --help`, `agy changelog` and its built-in Antigravity guide
+(grant kinds `command()`, `read_file()`, `write_file()`, `mcp()`,
+`read_url()`, `execute_url()`; `toolPermission` values); Claude from
+`PermissionMode` in `@anthropic-ai/claude-agent-sdk`.
+
+Config writers (`writeConfigFileAtomically`, `writeJsoncConfigEdits` in
+`server/shared/utils.ts`, `codex-config.ts`) write through a temp file and a
+rename, keep the file's mode and symlinks, refuse a target that resolves
+outside the agent's folder or the workspace, refuse to overwrite a file the
+agent could not parse either, and edit only the keys or tables they own, so
+comments and unknown keys survive.
+
+`GET/PUT /api/providers/:provider/permissions` serve the file-backed part of
+the Permissions tab through `providerPermissionsService`, which first checks
+the request against the capability matrix.
 
 ## How To Add A Provider
 

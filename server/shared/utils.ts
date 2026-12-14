@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 import spawn from 'cross-spawn';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import { applyEdits as applyJsoncEdits, modify as modifyJsonc, parse as parseJsonc, type ParseError } from 'jsonc-parser';
 
 import { parseFrontMatter } from '@/shared/frontmatter.js';
 import type {
@@ -1036,9 +1037,239 @@ export const readJsonConfig = async (filePath: string): Promise<Record<string, u
  * ends with a trailing newline to keep the file diff-friendly.
  */
 export const writeJsonConfig = async (filePath: string, data: Record<string, unknown>): Promise<void> => {
-  await mkdir(path.dirname(filePath), { recursive: true });
-  await writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  await writeConfigFileAtomically(filePath, `${JSON.stringify(data, null, 2)}\n`);
 };
+
+// ---------------------------
+//----------------- AGENT CONFIG FILE WRITING UTILITIES ------------
+/**
+ * Resolves where a write to `filePath` would really land: through a symlinked
+ * file to its target, and through symlinked parent folders that already exist.
+ * Folders that do not exist yet are appended as they are, since the write
+ * creates them as plain folders.
+ */
+async function resolveRealWriteTarget(filePath: string): Promise<string> {
+  const absolutePath = path.resolve(filePath);
+  try {
+    return await realpath(absolutePath);
+  } catch {
+    // The file does not exist yet (or is a dangling link): resolve its folders.
+  }
+
+  const missingSegments: string[] = [path.basename(absolutePath)];
+  let existingAncestor = path.dirname(absolutePath);
+  for (;;) {
+    try {
+      const realAncestor = await realpath(existingAncestor);
+      return path.join(realAncestor, ...missingSegments.reverse());
+    } catch {
+      const parent = path.dirname(existingAncestor);
+      if (parent === existingAncestor) {
+        return absolutePath;
+      }
+      missingSegments.push(path.basename(existingAncestor));
+      existingAncestor = parent;
+    }
+  }
+}
+
+/**
+ * Writes an agent's config file without ever leaving it half-written: the
+ * content goes to a temporary file next to it, which then replaces the file in
+ * one rename. The CLIs re-read these files while they run, and a crash or a
+ * full disk mid-write must not hand them a truncated config.
+ *
+ * - A symlinked file is written through to its target, so a dotfiles checkout
+ *   keeps its link.
+ * - An existing file keeps its permission bits (agy writes `mcp_config.json`
+ *   owner-only, and it holds secrets); a new one gets `mode` (default 0644).
+ * - With `allowedRoot`, the real target (after every symlink) must lie inside
+ *   that folder, or nothing is written and a 400 `CONFIG_PATH_OUTSIDE_ROOT` is
+ *   thrown. The check runs before any folder is created, so a symlinked
+ *   `.agents` pointing elsewhere cannot make CloudCLI create folders there.
+ *
+ * Used by `writeJsonConfig` and by the Claude, Codex and Antigravity config
+ * writers in the providers module.
+ */
+export async function writeConfigFileAtomically(
+  filePath: string,
+  content: string,
+  options: { allowedRoot?: string; mode?: number } = {},
+): Promise<void> {
+  const target = await resolveRealWriteTarget(filePath);
+
+  if (options.allowedRoot) {
+    const root = await resolveRealWriteTarget(options.allowedRoot);
+    const relative = path.relative(root, target);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+      throw new AppError(`Refusing to write ${filePath}: it resolves outside ${options.allowedRoot}.`, {
+        code: 'CONFIG_PATH_OUTSIDE_ROOT',
+        statusCode: 400,
+      });
+    }
+  }
+
+  let mode = options.mode ?? 0o644;
+  try {
+    mode = (await stat(target)).mode & 0o777;
+  } catch {
+    // A new file: the default mode applies.
+  }
+
+  await mkdir(path.dirname(target), { recursive: true });
+  const temporaryPath = path.join(
+    path.dirname(target),
+    `.${path.basename(target)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`,
+  );
+  try {
+    await writeFile(temporaryPath, content, { encoding: 'utf8', mode });
+    await fs.promises.rename(temporaryPath, target);
+  } catch (error) {
+    await fs.promises.rm(temporaryPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Compares two JSON-like values by content, ignoring object key order. */
+export function isDeepEqualJson(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left instanceof Date && right instanceof Date) {
+    return left.getTime() === right.getTime();
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right)
+      && left.length === right.length
+      && left.every((entry, index) => isDeepEqualJson(entry, right[index]));
+  }
+  if (left && right && typeof left === 'object' && typeof right === 'object') {
+    const leftRecord = left as Record<string, unknown>;
+    const rightRecord = right as Record<string, unknown>;
+    // `undefined` entries count as absent, as they do once serialized.
+    const leftKeys = Object.keys(leftRecord).filter((key) => leftRecord[key] !== undefined);
+    const rightKeys = Object.keys(rightRecord).filter((key) => rightRecord[key] !== undefined);
+    return leftKeys.length === rightKeys.length
+      && leftKeys.every((key) => isDeepEqualJson(leftRecord[key], rightRecord[key]));
+  }
+  return false;
+}
+
+/**
+ * A JSON(C) config file as read for an edit: its text (without a leading byte
+ * order mark), whether it had one, and the parsed object. Missing files read as
+ * `{}` with empty text.
+ */
+export type JsoncConfigDocument = {
+  text: string;
+  hadBom: boolean;
+  data: Record<string, unknown>;
+};
+
+/**
+ * Reads a JSON config file the way agy and Claude Code do: comments, trailing
+ * commas and a UTF-8 byte order mark are allowed. A file that is not a JSON
+ * object even then throws a 409 `CONFIG_FILE_INVALID`, so the caller refuses to
+ * write over a file the user has to repair by hand (agy refuses the same way).
+ *
+ * Used with `writeJsoncConfigEdits` by the Claude and Antigravity settings
+ * writers and the Antigravity MCP config writer.
+ */
+export async function readJsoncConfig(filePath: string): Promise<JsoncConfigDocument> {
+  let raw: string;
+  try {
+    raw = await readFile(filePath, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { text: '', hadBom: false, data: {} };
+    }
+    throw error;
+  }
+
+  const hadBom = raw.startsWith('﻿');
+  const text = hadBom ? raw.slice(1) : raw;
+  if (!text.trim()) {
+    return { text, hadBom, data: {} };
+  }
+
+  const errors: ParseError[] = [];
+  const parsed = parseJsonc(text, errors, { allowTrailingComma: true, disallowComments: false });
+  const data = readObjectRecord(parsed);
+  if (errors.length > 0 || !data) {
+    throw new AppError(`${filePath} is not valid JSON; fix it by hand before changing it here.`, {
+      code: 'CONFIG_FILE_INVALID',
+      statusCode: 409,
+    });
+  }
+  return { text, hadBom, data };
+}
+
+/**
+ * Applies edits to a JSON(C) config document and writes it atomically.
+ *
+ * Each edit sets the value at a key path (`undefined` removes it). Only the
+ * touched spans of the text change, so comments, key order, formatting and
+ * every key CloudCLI does not know survive. The result is parsed back and
+ * checked against the intended values before anything is written; a mismatch
+ * throws instead of writing a file that says something else.
+ */
+export async function writeJsoncConfigEdits(
+  filePath: string,
+  document: JsoncConfigDocument,
+  edits: Array<{ path: Array<string | number>; value: unknown }>,
+  options: { allowedRoot?: string; mode?: number } = {},
+): Promise<Record<string, unknown>> {
+  const indentation = /\n(\t| +)"/.exec(document.text)?.[1] ?? '  ';
+  const formattingOptions = {
+    insertSpaces: !indentation.startsWith('\t'),
+    tabSize: indentation.startsWith('\t') ? 1 : indentation.length,
+    eol: document.text.includes('\r\n') ? '\r\n' : '\n',
+  };
+
+  let text = document.text.trim() ? document.text : '{}\n';
+  for (const edit of edits) {
+    text = applyJsoncEdits(text, modifyJsonc(text, edit.path, edit.value, { formattingOptions }));
+  }
+  if (!text.endsWith('\n')) {
+    text += formattingOptions.eol;
+  }
+
+  const errors: ParseError[] = [];
+  const result = readObjectRecord(parseJsonc(text, errors, { allowTrailingComma: true }));
+  const matches = result !== null && errors.length === 0 && edits.every((edit) => {
+    let cursor: unknown = result;
+    for (const segment of edit.path) {
+      cursor = cursor && typeof cursor === 'object' ? (cursor as Record<string | number, unknown>)[segment] : undefined;
+    }
+    return isDeepEqualJson(cursor, edit.value);
+  });
+  if (!matches || !result) {
+    throw new AppError(`Could not update ${filePath} safely; it was left unchanged.`, {
+      code: 'CONFIG_EDIT_FAILED',
+      statusCode: 500,
+    });
+  }
+
+  await writeConfigFileAtomically(filePath, `${document.hadBom ? '﻿' : ''}${text}`, options);
+  return result;
+}
+
+/**
+ * Applies "Skip permission prompts" to a chat run's permission mode the way
+ * Claude Code's runtime does: when the run's `toolsSettings.skipPermissions`
+ * is on, every mode but plan becomes `bypassPermissions` (plan mode stays a
+ * read-only planning turn). Used by the Codex and Antigravity runtimes, whose
+ * settings pages offer the same switch.
+ */
+export function applySkipPermissionsSetting(permissionMode: unknown, toolsSettings: unknown): unknown {
+  const skipPermissions = Boolean(
+    toolsSettings
+    && typeof toolsSettings === 'object'
+    && (toolsSettings as Record<string, unknown>).skipPermissions === true,
+  );
+  return skipPermissions && permissionMode !== 'plan' ? 'bypassPermissions' : permissionMode;
+}
 
 // ---------------------------
 //----------------- PROVIDER SKILL FILE UTILITIES ------------

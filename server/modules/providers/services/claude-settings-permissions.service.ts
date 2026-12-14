@@ -96,10 +96,11 @@ async function readPermissionSource(
  * Read-only view of the permission rules the Claude CLI applies from its own
  * settings files, on top of the allowed/blocked lists CloudCLI passes it.
  *
- * Used by provider.routes.ts for the Claude permissions panel in Settings.
+ * Used by the Claude permissions provider (claude-permissions.provider.ts),
+ * which serves these as the read-only rule files of the Permissions tab.
  * Project-level files are left out on purpose: the panel has no project, and
- * those files only apply to chats started inside their project. CloudCLI never
- * writes to any of these files.
+ * those files only apply to chats started inside their project. CloudCLI's only
+ * write to the user's file is `permissions.defaultMode`, through that provider.
  */
 export const claudeSettingsPermissionsService = {
   /** `managedPath` is only overridden by tests, which cannot write to the system path. */

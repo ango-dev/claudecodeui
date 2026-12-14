@@ -43,6 +43,7 @@ type TurnOptions = {
   resumeSessionId?: string | null;
   command?: string;
   permissionMode?: string;
+  toolsSettings?: Record<string, unknown>;
   model?: string;
   effort?: string;
   onFrame?: (frame: Frame, frames: Frame[]) => ProviderPermissionDecision | void;
@@ -77,6 +78,7 @@ async function runTurn(options: TurnOptions) {
       projectPath: env.projectDir,
       cwd: env.projectDir,
       permissionMode: options.permissionMode,
+      toolsSettings: options.toolsSettings,
       model: options.model,
       effort: options.effort,
     }, writer, context);
@@ -187,6 +189,20 @@ test('permission modes map onto agy modes; bypass starts agy with --dangerously-
   assert.ok(bypass.log[0].argv.includes('--dangerously-skip-permissions'));
   assert.equal(bypass.frames.some((frame) => frame.kind === 'permission_request'), false);
   assert.equal(bypass.received('session/set_mode').length, 0);
+});
+
+test('"Skip permission prompts" starts agy with --dangerously-skip-permissions, except in plan mode', async () => {
+  // Settings -> Agents -> Antigravity -> Permissions; sent as toolsSettings like Claude Code's switch.
+  const skipped = await runTurn({ scenario: {}, permissionMode: 'default', toolsSettings: { skipPermissions: true } });
+  assert.ok(skipped.log[0].argv.includes('--dangerously-skip-permissions'));
+  assert.equal(skipped.received('session/set_mode').length, 0);
+
+  const plan = await runTurn({ scenario: {}, permissionMode: 'plan', toolsSettings: { skipPermissions: true } });
+  assert.ok(!plan.log[0].argv.includes('--dangerously-skip-permissions'));
+  assert.deepEqual(plan.received('session/set_mode').map((params) => params.modeId), ['plan']);
+
+  const off = await runTurn({ scenario: {}, permissionMode: 'default', toolsSettings: { skipPermissions: false } });
+  assert.ok(!off.log[0].argv.includes('--dangerously-skip-permissions'));
 });
 
 test('stop sends session/cancel, answers an open permission request cancelled, and leaves complete to the gateway', async () => {

@@ -1294,6 +1294,130 @@ export type UpsertProviderMcpServerInput = {
 };
 
 // ---------------------------
+//----------------- AGENT SETTINGS CAPABILITY TYPES ------------
+/**
+ * Whether one agent supports one control on its Settings -> Agents page.
+ *
+ * An unsupported control is still drawn, disabled, with the reason next to it,
+ * so every agent shows the same page. `reason` is a translation key under the
+ * client's `settings:agents.unsupported` namespace (for example `codexNoSse`),
+ * never prose, so the wording stays in the locale files.
+ */
+export type AgentSettingSupport = { supported: true } | { supported: false; reason: string };
+
+/** The tabs every agent's Settings -> Agents page has, in display order. */
+export type AgentSettingsTab = 'account' | 'permissions' | 'mcp' | 'skills' | 'sessions';
+
+/**
+ * The three permission rule lists the Permissions tab edits. They map onto each
+ * agent's own words: Claude's allow/deny tool lists, Codex's `allow`/`prompt`/
+ * `forbidden` prefix-rule decisions, agy's `permissions.allow/ask/deny`.
+ */
+export type AgentPermissionRuleList = 'allow' | 'ask' | 'deny';
+
+/**
+ * One editable default an agent keeps in its own config file (Claude's
+ * `permissions.defaultMode`, Codex's `approval_policy`/`sandbox_mode`, agy's
+ * `toolPermission`). `options` are the values the agent accepts; the client
+ * also offers "not set", which removes the key so the agent's default applies.
+ */
+export type AgentPermissionDefaultField = {
+  key: string;
+  file: string;
+  options: string[];
+};
+
+/**
+ * Static description of what one agent's Settings -> Agents page can offer,
+ * served inside the provider capability matrix. Used by the client to draw the
+ * same tabs and controls for every agent, enabling or disabling each one from
+ * here instead of branching on the agent id.
+ */
+export type AgentSettingsCapabilities = {
+  tabs: AgentSettingsTab[];
+  permissions: {
+    /** The "Skip permission prompts" switch, sent with each run as `toolsSettings.skipPermissions`. */
+    skipPrompts: AgentSettingSupport;
+    /**
+     * Where the rule lists live: CloudCLI's own preferences (passed with every
+     * run) or a file of the agent's that CloudCLI writes.
+     */
+    ruleStorage: { kind: 'preferences' } | { kind: 'file'; path: string };
+    ruleLists: Record<AgentPermissionRuleList, AgentSettingSupport>;
+    /** Which rule grammar the lists take; picks the client's placeholder and examples. */
+    ruleSyntax: 'claude-tool' | 'codex-prefix' | 'antigravity-grant';
+    /** Rules offered as one-click additions to the allow list. */
+    quickAddRules: string[];
+    defaults: AgentPermissionDefaultField[];
+    /** Read-only rules the agent also applies from files CloudCLI does not edit. */
+    externalRules: AgentSettingSupport;
+  };
+  mcp: {
+    scopes: Record<McpScope, AgentSettingSupport>;
+    transports: Record<McpTransport, AgentSettingSupport>;
+    fields: Record<'cwd' | 'env' | 'headers' | 'envVarNames' | 'bearerTokenEnvVar', AgentSettingSupport>;
+    /** Display paths of the files each supported scope is stored in. */
+    configPaths: Partial<Record<McpScope, string>>;
+  };
+  skills: {
+    support: AgentSettingSupport;
+    /** Display path of the folder "Add Skill" installs into. */
+    installPath: string;
+    /** How a skill is invoked in the composer (`/name` or `$name`). */
+    commandPrefix: string;
+  };
+  sessions: {
+    /**
+     * Listing CloudCLI's sessions in the agent's own IDE: `configurable` (the
+     * user's switch decides), `always` (the agent always lists them and offers
+     * no way out) or `unsupported` (the agent's IDE cannot list them).
+     */
+    ideListing: {
+      mode: 'configurable' | 'always' | 'unsupported';
+      ide: string;
+      reason?: string;
+    };
+  };
+};
+
+/**
+ * One file of rules an agent applies that CloudCLI shows but does not edit
+ * (Claude's user and managed settings files, Codex's other `.rules` files).
+ * `missing` and `invalid` files carry empty lists so one bad file never hides
+ * the rest.
+ */
+export type AgentExternalRuleSource = {
+  id: string;
+  path: string;
+  status: 'ok' | 'missing' | 'invalid';
+  allow: string[];
+  ask: string[];
+  deny: string[];
+};
+
+/**
+ * The permission settings an agent keeps in its own files, as the Permissions
+ * tab reads and writes them. `rules` is null for an agent whose rule lists live
+ * in CloudCLI's preferences instead (Claude). `defaults` holds each
+ * `AgentPermissionDefaultField.key`'s current value, null when unset, or
+ * `custom` when the file holds a value the select cannot show.
+ */
+export type AgentPermissionSettings = {
+  rules: Record<AgentPermissionRuleList, string[]> | null;
+  defaults: Record<string, string | null>;
+  externalSources: AgentExternalRuleSource[];
+};
+
+/**
+ * A change to `AgentPermissionSettings`: lists replace the stored lists whole,
+ * a default of null removes the key. Omitted parts stay as they are.
+ */
+export type AgentPermissionSettingsUpdate = {
+  rules?: Partial<Record<AgentPermissionRuleList, string[]>>;
+  defaults?: Record<string, string | null>;
+};
+
+// ---------------------------
 //----------------- PROVIDER AUTH TYPES ------------
 /**
  * Records that an API-key style credential is taking precedence over a

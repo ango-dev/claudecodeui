@@ -71,6 +71,7 @@ import type {
   ProviderRuntimeWriter,
 } from '@/shared/types.js';
 import {
+  applySkipPermissionsSetting,
   createCompleteMessage,
   createNormalizedMessage,
   errorMessage,
@@ -463,7 +464,11 @@ async function runAntigravityTurn(
   writer: ProviderRuntimeWriter,
   context: ProviderRuntimeContext,
 ): Promise<void> {
-  const { sessionId, projectPath, cwd, model, effort, sessionSummary, images, files, permissionMode } = options;
+  const { sessionId, projectPath, cwd, model, effort, sessionSummary, images, files, toolsSettings } = options;
+  // Settings -> Agents -> Antigravity -> "Skip permission prompts" starts every
+  // turn but a plan-mode one with --dangerously-skip-permissions, as Claude
+  // Code's switch does.
+  const permissionMode = applySkipPermissionsSetting(options.permissionMode, toolsSettings);
   const appSessionId = typeof sessionId === 'string' && sessionId ? sessionId : null;
   const resumeSessionId = context.resolveProviderSessionId(appSessionId);
   const workingDir: string = cwd || projectPath || process.cwd();

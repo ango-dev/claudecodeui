@@ -189,6 +189,41 @@ for (const resumed of [false, true]) {
   }
 }
 
+test('"Skip permission prompts" runs a Codex turn with the bypass policy, except in plan mode', async () => {
+  // Settings -> Agents -> Codex -> Permissions; sent as toolsSettings like Claude Code's switch.
+  for (const [permissionMode, expected] of [['default', 'bypassPermissions'], ['acceptEdits', 'bypassPermissions'], ['plan', 'plan']] as const) {
+    const logPath = useFakeAppServer({ threadId: 'thread-skip' });
+    const { writer } = createWriter();
+    await codexRuntime.run('go', {
+      permissionMode,
+      toolsSettings: { skipPermissions: true },
+      cwd: tempRoot,
+    }, writer, createContext());
+
+    const [threadStart] = requestsOf(await readLog(logPath), 'thread/start');
+    const policy = mapPermissionModeToCodexPolicy(expected);
+    assert.equal(threadStart.params.approvalPolicy, policy.approvalPolicy, permissionMode);
+    assert.equal(threadStart.params.sandbox, policy.sandbox, permissionMode);
+  }
+});
+
+test('Codex threads are left to the app-server\'s own session source, which the Codex IDE extension lists', async () => {
+  // `codex app-server` records every thread it starts as `source: "vscode"` and
+  // has no parameter to record another, so Settings shows the IDE listing as
+  // always on for Codex. The runtime must not try to pass one.
+  const logPath = useFakeAppServer({ threadId: 'thread-source' });
+  const { writer } = createWriter();
+  await codexRuntime.run('go', { cwd: tempRoot }, writer, createContext());
+
+  const log = await readLog(logPath);
+  const [initialize] = requestsOf(log, 'initialize');
+  const [threadStart] = requestsOf(log, 'thread/start');
+  assert.equal(initialize.params.clientInfo.name, 'cloudcli');
+  for (const key of ['threadSource', 'sessionSource', 'source']) {
+    assert.equal(threadStart.params[key], undefined, key);
+  }
+});
+
 test('the first turn after plan mode switches the thread back to Codex\'s default mode', async () => {
   const logPath = useFakeAppServer({ resumedCollaborationMode: 'plan' });
   await codexRuntime.run('now build it', { sessionId: 'app-after-plan', permissionMode: 'acceptEdits', cwd: tempRoot }, createWriter().writer,

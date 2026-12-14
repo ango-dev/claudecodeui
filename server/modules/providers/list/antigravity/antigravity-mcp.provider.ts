@@ -5,12 +5,13 @@ import { McpProvider } from '@/modules/providers/shared/mcp/mcp.provider.js';
 import type { McpScope, ProviderMcpServer, UpsertProviderMcpServerInput } from '@/shared/types.js';
 import {
   AppError,
-  readJsonConfig,
+  isDeepEqualJson,
+  readJsoncConfig,
   readObjectRecord,
   readOptionalString,
   readStringArray,
   readStringRecord,
-  writeJsonConfig,
+  writeJsoncConfigEdits,
 } from '@/shared/utils.js';
 
 /**
@@ -32,6 +33,10 @@ import {
  * transport, so only stdio and Streamable HTTP are offered. Keys CloudCLI does
  * not model (`disabled`, `variables`, ...) survive an edit of the entry.
  *
+ * Edits change only the entries they are about, through a comment-preserving
+ * JSONC edit and an atomic write that keeps the file owner-only, and never
+ * write outside `~/.gemini/config/` or the workspace.
+ *
  * The project-scope location follows agy's `.agents/` customization root; its
  * 1.5.19 docs only name the global and plugin `mcp_config.json` files, so a
  * project entry may need a newer agy to take effect.
@@ -41,15 +46,18 @@ export class AntigravityMcpProvider extends McpProvider {
     super('antigravity', ['user', 'project'], ['stdio', 'http']);
   }
 
-  private resolveConfigPath(scope: McpScope, workspacePath: string): string {
-    return scope === 'user'
-      ? path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json')
-      : path.join(workspacePath, '.agents', 'mcp_config.json');
+  private resolveConfig(scope: McpScope, workspacePath: string): { filePath: string; allowedRoot: string } {
+    if (scope === 'user') {
+      const configDirectory = path.join(os.homedir(), '.gemini', 'config');
+      return { filePath: path.join(configDirectory, 'mcp_config.json'), allowedRoot: configDirectory };
+    }
+    return { filePath: path.join(workspacePath, '.agents', 'mcp_config.json'), allowedRoot: workspacePath };
   }
 
   protected async readScopedServers(scope: McpScope, workspacePath: string): Promise<Record<string, unknown>> {
-    const config = await readJsonConfig(this.resolveConfigPath(scope, workspacePath));
-    return readObjectRecord(config.mcpServers) ?? {};
+    // agy accepts comments and trailing commas in this file (its 1.5.x changelog).
+    const { data } = await readJsoncConfig(this.resolveConfig(scope, workspacePath).filePath);
+    return readObjectRecord(data.mcpServers) ?? {};
   }
 
   protected async writeScopedServers(
@@ -57,19 +65,30 @@ export class AntigravityMcpProvider extends McpProvider {
     workspacePath: string,
     servers: Record<string, unknown>,
   ): Promise<void> {
-    const filePath = this.resolveConfigPath(scope, workspacePath);
-    const config = await readJsonConfig(filePath);
-    const previous = readObjectRecord(config.mcpServers) ?? {};
-    // The base class rebuilds an edited entry from the form; agy's own keys
-    // that the form does not show stay as they were.
-    const merged: Record<string, unknown> = {};
-    for (const [name, entry] of Object.entries(servers)) {
+    const { filePath, allowedRoot } = this.resolveConfig(scope, workspacePath);
+    const document = await readJsoncConfig(filePath);
+    const previous = readObjectRecord(document.data.mcpServers) ?? {};
+    // Only the servers that changed are edited in the text, so the rest of the
+    // file (comments, other servers, agy's own keys) stays exactly as it was.
+    const edits: Array<{ path: string[]; value: unknown }> = [];
+    for (const name of new Set([...Object.keys(previous), ...Object.keys(servers)])) {
       const before = readObjectRecord(previous[name]);
-      const next = readObjectRecord(entry);
-      if (!before || !next || before === next) {
-        merged[name] = entry;
+      const next = readObjectRecord(servers[name]);
+      if (!next) {
+        if (before) {
+          edits.push({ path: ['mcpServers', name], value: undefined });
+        }
         continue;
       }
+      if (before && isDeepEqualJson(before, next)) {
+        continue;
+      }
+      if (!before) {
+        edits.push({ path: ['mcpServers', name], value: next });
+        continue;
+      }
+      // The base class rebuilds an edited entry from the form; agy's own keys
+      // that the form does not show stay as they were.
       const kept = { ...before };
       // A server that changed transport drops the other transport's keys.
       for (const key of ['command', 'args', 'env', 'cwd', 'url', 'serverUrl', 'headers']) {
@@ -78,12 +97,16 @@ export class AntigravityMcpProvider extends McpProvider {
       const usesUrlKey = typeof before.url === 'string' && typeof next.serverUrl === 'string';
       // `agy mcp disable` is the user's switch; editing a server keeps it.
       const keptDisabled = typeof before.disabled === 'boolean' ? { disabled: before.disabled } : {};
-      merged[name] = usesUrlKey
+      const merged = usesUrlKey
         ? { ...kept, ...next, url: next.serverUrl, serverUrl: undefined, ...keptDisabled }
         : { ...kept, ...next, ...keptDisabled };
+      edits.push({ path: ['mcpServers', name], value: JSON.parse(JSON.stringify(merged)) });
     }
-    config.mcpServers = JSON.parse(JSON.stringify(merged));
-    await writeJsonConfig(filePath, config);
+
+    if (edits.length > 0) {
+      // agy writes this file owner-only: it holds secrets and Authorization headers.
+      await writeJsoncConfigEdits(filePath, document, edits, { allowedRoot, mode: 0o600 });
+    }
   }
 
   protected buildServerConfig(input: UpsertProviderMcpServerInput): Record<string, unknown> {

@@ -242,7 +242,7 @@ test('follows CLAUDE_CONFIG_DIR like the CLI does', async () => {
   });
 });
 
-test('GET /api/providers/claude/settings-permissions serves the sources and never writes the files', async () => {
+test('GET /api/providers/claude/permissions serves the sources as read-only rule files and never writes the files', async () => {
   await withHome(async (homeDir) => {
     const userFile = path.join(homeDir, '.claude', 'settings.json');
     const original = JSON.stringify({ permissions: { allow: ['Bash(git status)'] } });
@@ -253,12 +253,17 @@ test('GET /api/providers/claude/settings-permissions serves the sources and neve
     await once(server, 'listening');
     try {
       const { port } = server.address() as AddressInfo;
-      const response = await fetch(`http://127.0.0.1:${port}/api/providers/claude/settings-permissions`);
-      const payload = await response.json() as { success: boolean; data: { sources: Source[] } };
+      const response = await fetch(`http://127.0.0.1:${port}/api/providers/claude/permissions`);
+      const payload = await response.json() as {
+        success: boolean;
+        data: { rules: null; externalSources: Array<Omit<Source, 'scope'> & { id: Source['scope'] }> };
+      };
 
       assert.equal(response.status, 200);
       assert.equal(payload.success, true);
-      const user = bySource(payload.data.sources, 'user');
+      // Claude's tool lists are CloudCLI preferences, not file-backed.
+      assert.equal(payload.data.rules, null);
+      const user = payload.data.externalSources.find((source) => source.id === 'user')!;
       assert.equal(user.path, userFile);
       assert.deepEqual(user.allow, ['Bash(git status)']);
       assert.equal(await readFile(userFile, 'utf8'), original);

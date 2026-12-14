@@ -782,3 +782,40 @@ test('the workflow agent route reads an agent\'s timeline and status from its ru
     assert.equal(missing.error.code, 'WORKFLOW_AGENT_NOT_FOUND');
   });
 });
+
+test('the permissions routes parse their body and pass the update to the agent', async () => {
+  await withProviderServer(async (baseUrl) => {
+    const codex = providerRegistry.resolveProvider('codex');
+    const original = codex.permissions;
+    const written: unknown[] = [];
+    const settings = { rules: { allow: ['git status'], ask: [], deny: [] }, defaults: { approval_policy: null }, externalSources: [] };
+    (codex as { permissions?: unknown }).permissions = {
+      read: async () => settings,
+      write: async (update: unknown) => {
+        written.push(update);
+        return settings;
+      },
+    };
+    try {
+      const read = await fetch(`${baseUrl}/api/providers/codex/permissions`);
+      assert.equal(read.status, 200);
+      assert.deepEqual(((await read.json()) as { data: unknown }).data, settings);
+
+      const put = (body: unknown) => fetch(`${baseUrl}/api/providers/codex/permissions`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      assert.equal((await put({ rules: { allow: ['git status'] }, defaults: { approval_policy: null } })).status, 200);
+      assert.deepEqual(written, [{ rules: { allow: ['git status'] }, defaults: { approval_policy: null } }]);
+
+      for (const body of [[], { rules: { maybe: [] } }, { rules: { allow: 'ls' } }, { rules: { allow: [1] } }, { defaults: { approval_policy: 3 } }]) {
+        const response = await put(body);
+        assert.equal(response.status, 400, JSON.stringify(body));
+      }
+      assert.equal(written.length, 1, 'a rejected body reaches no agent');
+    } finally {
+      (codex as { permissions?: unknown }).permissions = original;
+    }
+  });
+});
