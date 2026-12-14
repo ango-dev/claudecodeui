@@ -10,6 +10,22 @@ import express from 'express';
 import { createAgentRouter } from '../agent.routes.js';
 
 type AgentDependencies = Parameters<typeof createAgentRouter>[0];
+type LoggedEntry = { level: 'log' | 'warn' | 'error'; values: unknown[] };
+
+/**
+ * A logger that records what the route reports instead of printing it. This
+ * process's stdout carries the test runner's v8-framed report, and Node 22
+ * fails the whole file when an emoji-led console line lands right after a frame.
+ */
+function createCapturingLogger(): AgentDependencies['logger'] & { entries: LoggedEntry[] } {
+  const entries: LoggedEntry[] = [];
+  return {
+    entries,
+    log: (...values) => { entries.push({ level: 'log', values }); },
+    warn: (...values) => { entries.push({ level: 'warn', values }); },
+    error: (...values) => { entries.push({ level: 'error', values }); },
+  };
+}
 
 function createDependencies(
   overrides: Partial<AgentDependencies> = {},
@@ -19,6 +35,7 @@ function createDependencies(
   };
 
   return {
+    logger: createCapturingLogger(),
     fileSystem: {} as AgentDependencies['fileSystem'],
     crypto: nodeCrypto,
     homeDirectory: () => '/home/test',
@@ -111,7 +128,8 @@ test('Agent route validates API keys through the injected repository', async () 
 });
 
 test('Agent route rejects GitHub lookalike hosts before cloning', async () => {
-  await withAgentServer(createDependencies(), async (baseUrl) => {
+  const logger = createCapturingLogger();
+  await withAgentServer(createDependencies({ logger }), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -126,6 +144,12 @@ test('Agent route rejects GitHub lookalike hosts before cloning', async () => {
     assert.equal(response.status, 500);
     assert.equal(body.error, 'Invalid GitHub URL');
   });
+
+  // The failure is reported through the injected logger, not the console.
+  assert.deepEqual(
+    logger.entries.map(({ level, values }) => [level, values[0], (values[1] as Error).message]),
+    [['error', '❌ External session error:', 'Invalid GitHub URL']],
+  );
 });
 
 test('GitHub cloning keeps credentials out of arguments and remote URL', async () => {
@@ -138,8 +162,10 @@ test('GitHub cloning keeps credentials out of arguments and remote URL', async (
   };
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
+  const logger = createCapturingLogger();
 
   await withAgentServer(createDependencies({
+    logger,
     fileSystem: {
       access: async () => { throw new Error('missing'); },
       mkdir: async () => undefined,
@@ -173,6 +199,12 @@ test('GitHub cloning keeps credentials out of arguments and remote URL', async (
   assert.equal(cloneEnvironment?.GIT_CONFIG_KEY_0, 'credential.helper');
   assert.equal(cloneEnvironment?.GIT_CONFIG_VALUE_0, '');
   assert.equal(cloneEnvironment?.GIT_CONFIG_KEY_1, 'credential.https://github.com.helper');
+  // Clone progress goes through the injected logger, and never carries the token.
+  assert.deepEqual(
+    logger.entries.filter(({ level }) => level === 'log').map(({ values }) => values[0]),
+    ['🔄 Cloning repository:', '📁 Destination:'],
+  );
+  assert.equal(JSON.stringify(logger.entries.map(({ values }) => values.map(String))).includes(token), false);
 });
 
 test('Agent route reuses a matching checkout without cloning or deleting it', async () => {

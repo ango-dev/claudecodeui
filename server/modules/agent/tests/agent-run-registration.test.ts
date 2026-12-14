@@ -52,6 +52,8 @@ async function withIsolatedDatabase(run: () => Promise<void>): Promise<void> {
 function createDependencies(queryClaude: RunFunction): AgentDependencies {
   const unexpected = async (): Promise<never> => { throw new Error('unexpected provider call'); };
   return {
+    // The route's diagnostics stay off this process's stdout, which carries the test runner's report stream.
+    logger: { log: () => undefined, warn: () => undefined, error: () => undefined },
     fileSystem: { access: async () => undefined } as unknown as AgentDependencies['fileSystem'],
     crypto: nodeCrypto,
     homeDirectory: () => '/home/test',

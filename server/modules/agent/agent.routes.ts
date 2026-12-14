@@ -41,7 +41,21 @@ type AgentSessionRow = {
   project_path: string | null;
 };
 
+/**
+ * Where the route's progress and error diagnostics go. Production passes the
+ * server console. Tests pass a no-op or capturing logger: a `node --test`
+ * child shares stdout with the runner's v8-framed report stream, and Node 22's
+ * parser misreads a stdout line that starts with a multi-byte character (these
+ * logs lead with emoji) when it lands right after a frame, failing the file.
+ */
+type AgentLogger = {
+  log(...values: unknown[]): void;
+  warn(...values: unknown[]): void;
+  error(...values: unknown[]): void;
+};
+
 type AgentRouterDependencies = {
+  logger: AgentLogger;
   fileSystem: typeof import('node:fs/promises');
   crypto: typeof import('node:crypto');
   homeDirectory(): string;
@@ -70,9 +84,12 @@ type AgentRouterDependencies = {
 
 /**
  * Creates Agent routes around explicit authentication, repository, provider,
- * filesystem, subprocess, runtime, and GitHub dependencies.
+ * filesystem, subprocess, runtime, GitHub, and logging dependencies.
+ * Used by agent.module.ts to assemble the production router, and by this
+ * module's tests with stub dependencies.
  */
 export function createAgentRouter(dependencies: AgentRouterDependencies): express.Router {
+  const logger = dependencies.logger;
   const fs = dependencies.fileSystem;
   const crypto = dependencies.crypto;
   const os = { homedir: dependencies.homeDirectory };
@@ -116,7 +133,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
         req.user = user;
         return next();
       } catch (error) {
-        console.error('Platform mode error:', error);
+        logger.error('Platform mode error:', error);
         return res.status(500).json({ error: 'Platform mode: Failed to fetch user' });
       }
     }
@@ -365,7 +382,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       body
     });
 
-    console.log(`✅ Created pull request #${pr.number}: ${pr.html_url}`);
+    logger.log(`✅ Created pull request #${pr.number}: ${pr.html_url}`);
 
     return {
       number: pr.number,
@@ -412,7 +429,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
             const normalizedRequested = normalizeGitHubUrl(cloneUrl);
 
             if (normalizedExisting === normalizedRequested) {
-              console.log('✅ Repository already exists at path with correct URL');
+              logger.log('✅ Repository already exists at path with correct URL');
               return resolve({ path: cloneDir, created: false });
             } else {
               throw new Error(`Directory ${cloneDir} already exists with a different repository (${existingUrl}). Expected: ${githubUrl}`);
@@ -427,8 +444,8 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
         // Ensure parent directory exists
         await fs.mkdir(path.dirname(cloneDir), { recursive: true });
 
-        console.log('🔄 Cloning repository:', githubUrl);
-        console.log('📁 Destination:', cloneDir);
+        logger.log('🔄 Cloning repository:', githubUrl);
+        logger.log('📁 Destination:', cloneDir);
 
         // Execute git clone. The host was validated above; the helper is
         // still scoped to github.com over https so the token can answer no
@@ -457,15 +474,15 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
 
         gitProcess.stderr.on('data', (data) => {
           stderr += data.toString();
-          console.log('Git stderr:', data.toString());
+          logger.log('Git stderr:', data.toString());
         });
 
         gitProcess.on('close', (code) => {
           if (code === 0) {
-            console.log('✅ Repository cloned successfully');
+            logger.log('✅ Repository cloned successfully');
             resolve({ path: cloneDir, created: true });
           } else {
-            console.error('❌ Git clone failed:', stderr);
+            logger.error('❌ Git clone failed:', stderr);
             reject(new Error(`Git clone failed: ${stderr}`));
           }
         });
@@ -497,27 +514,27 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
         && !path.isAbsolute(relativeProjectPath);
 
       if (!isContained) {
-        console.warn('⚠️ Refusing to clean up non-external project:', projectPath);
+        logger.warn('⚠️ Refusing to clean up non-external project:', projectPath);
         return;
       }
 
-      console.log('🧹 Cleaning up project:', projectPath);
+      logger.log('🧹 Cleaning up project:', projectPath);
       await fs.rm(canonicalProjectPath, { recursive: true, force: true });
-      console.log('✅ Project cleaned up');
+      logger.log('✅ Project cleaned up');
 
       // Also clean up the Claude session directory if sessionId provided
       if (sessionId) {
         try {
           const sessionPath = path.join(os.homedir(), '.claude', 'sessions', sessionId);
-          console.log('🧹 Cleaning up session directory:', sessionPath);
+          logger.log('🧹 Cleaning up session directory:', sessionPath);
           await fs.rm(sessionPath, { recursive: true, force: true });
-          console.log('✅ Session directory cleaned up');
+          logger.log('✅ Session directory cleaned up');
         } catch (error) {
-          console.error('⚠️ Failed to clean up session directory:', error.message);
+          logger.error('⚠️ Failed to clean up session directory:', error.message);
         }
       }
     } catch (error) {
-      console.error('❌ Failed to clean up project:', error);
+      logger.error('❌ Failed to clean up project:', error);
     }
   }
 
@@ -1053,9 +1070,9 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       // Register project path in DB (or reuse existing active registration)
       const registrationResult = projectsDb.createProjectPath(finalProjectPath, null);
       if (registrationResult.outcome === 'active_conflict') {
-        console.log('Project registration already exists for:', finalProjectPath);
+        logger.log('Project registration already exists for:', finalProjectPath);
       } else {
-        console.log('Project registered:', registrationResult.project);
+        logger.log('Project registered:', registrationResult.project);
       }
 
       // A brand-new run gets its app session row first, as a chat send does:
@@ -1120,7 +1137,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
 
       // Start the appropriate session
       if (provider === 'claude') {
-        console.log('🤖 Starting Claude SDK session');
+        logger.log('🤖 Starting Claude SDK session');
 
         await queryClaudeSDK(message.trim(), {
           projectPath: finalProjectPath,
@@ -1137,7 +1154,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
         }, run.writer);
 
       } else if (provider === 'cursor') {
-        console.log('🖱️ Starting Cursor CLI session');
+        logger.log('🖱️ Starting Cursor CLI session');
 
         await spawnCursor(message.trim(), {
           projectPath: finalProjectPath,
@@ -1147,7 +1164,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
           skipPermissions: permissionMode === 'bypassPermissions'
         }, run.writer);
       } else if (provider === 'codex') {
-        console.log('🤖 Starting Codex SDK session');
+        logger.log('🤖 Starting Codex SDK session');
 
         await queryCodex(message.trim(), {
           projectPath: finalProjectPath,
@@ -1158,7 +1175,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
           permissionMode
         }, run.writer);
       } else if (provider === 'opencode') {
-        console.log('Starting OpenCode CLI session');
+        logger.log('Starting OpenCode CLI session');
 
         await spawnOpenCode(message.trim(), {
           projectPath: finalProjectPath,
@@ -1169,7 +1186,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
           permissionMode
         }, run.writer);
       } else if (provider === 'antigravity') {
-        console.log('Starting Antigravity (agy acp) session');
+        logger.log('Starting Antigravity (agy acp) session');
 
         await queryAntigravity(message.trim(), {
           projectPath: finalProjectPath,
@@ -1195,7 +1212,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
 
       if (!aborted && (createBranch || createPR)) {
         try {
-          console.log('🔄 Starting GitHub branch/PR creation workflow...');
+          logger.log('🔄 Starting GitHub branch/PR creation workflow...');
 
           // Get GitHub token
           const tokenToUse = githubToken || githubTokensDb.getActiveGithubToken(req.user.id);
@@ -1210,13 +1227,13 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
           // Get GitHub URL - either from parameter or from git remote
           let repoUrl = githubUrl;
           if (!repoUrl) {
-            console.log('🔍 Getting GitHub URL from git remote...');
+            logger.log('🔍 Getting GitHub URL from git remote...');
             try {
               repoUrl = await getGitRemoteUrl(finalProjectPath);
               if (!repoUrl.includes('github.com')) {
                 throw new Error('Project does not have a GitHub remote configured');
               }
-              console.log(`✅ Found GitHub remote: ${repoUrl}`);
+              logger.log(`✅ Found GitHub remote: ${repoUrl}`);
             } catch (error) {
               throw new Error(`Failed to get GitHub remote URL: ${error.message}`);
             }
@@ -1224,12 +1241,12 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
 
           // Parse GitHub URL to get owner and repo
           const { owner, repo } = parseGitHubUrl(repoUrl);
-          console.log(`📦 Repository: ${owner}/${repo}`);
+          logger.log(`📦 Repository: ${owner}/${repo}`);
 
           // Use provided branch name or auto-generate from message
           const finalBranchName = branchName || autogenerateBranchName(message);
           if (branchName) {
-            console.log(`🌿 Using provided branch name: ${finalBranchName}`);
+            logger.log(`🌿 Using provided branch name: ${finalBranchName}`);
 
             // Validate custom branch name
             const validation = validateBranchName(finalBranchName);
@@ -1237,12 +1254,12 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
               throw new Error(`Invalid branch name: ${validation.error}`);
             }
           } else {
-            console.log(`🌿 Auto-generated branch name: ${finalBranchName}`);
+            logger.log(`🌿 Auto-generated branch name: ${finalBranchName}`);
           }
 
           if (createBranch) {
             // Create and checkout the new branch locally
-            console.log('🔄 Creating local branch...');
+            logger.log('🔄 Creating local branch...');
             const checkoutProcess = spawn('git', ['checkout', '-b', finalBranchName], {
               cwd: finalProjectPath,
               stdio: 'pipe'
@@ -1253,19 +1270,19 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
               checkoutProcess.stderr.on('data', (data) => { stderr += data.toString(); });
               checkoutProcess.on('close', (code) => {
                 if (code === 0) {
-                  console.log(`✅ Created and checked out local branch '${finalBranchName}'`);
+                  logger.log(`✅ Created and checked out local branch '${finalBranchName}'`);
                   resolve();
                 } else {
                   // Branch might already exist locally, try to checkout
                   if (stderr.includes('already exists')) {
-                    console.log(`ℹ️ Branch '${finalBranchName}' already exists locally, checking out...`);
+                    logger.log(`ℹ️ Branch '${finalBranchName}' already exists locally, checking out...`);
                     const checkoutExisting = spawn('git', ['checkout', finalBranchName], {
                       cwd: finalProjectPath,
                       stdio: 'pipe'
                     });
                     checkoutExisting.on('close', (checkoutCode) => {
                       if (checkoutCode === 0) {
-                        console.log(`✅ Checked out existing branch '${finalBranchName}'`);
+                        logger.log(`✅ Checked out existing branch '${finalBranchName}'`);
                         resolve();
                       } else {
                         reject(new Error(`Failed to checkout existing branch: ${stderr}`));
@@ -1279,7 +1296,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
             });
 
             // Push the branch to remote
-            console.log('🔄 Pushing branch to remote...');
+            logger.log('🔄 Pushing branch to remote...');
             const pushProcess = spawn('git', ['push', '-u', 'origin', finalBranchName], {
               cwd: finalProjectPath,
               stdio: 'pipe'
@@ -1292,12 +1309,12 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
               pushProcess.stderr.on('data', (data) => { stderr += data.toString(); });
               pushProcess.on('close', (code) => {
                 if (code === 0) {
-                  console.log(`✅ Pushed branch '${finalBranchName}' to remote`);
+                  logger.log(`✅ Pushed branch '${finalBranchName}' to remote`);
                   resolve();
                 } else {
                   // Check if branch exists on remote but has different commits
                   if (stderr.includes('already exists') || stderr.includes('up-to-date')) {
-                    console.log(`ℹ️ Branch '${finalBranchName}' already exists on remote, using existing branch`);
+                    logger.log(`ℹ️ Branch '${finalBranchName}' already exists on remote, using existing branch`);
                     resolve();
                   } else {
                     reject(new Error(`Failed to push branch: ${stderr}`));
@@ -1314,7 +1331,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
 
           if (createPR) {
             // Get commit messages to generate PR description
-            console.log('🔄 Generating PR title and description...');
+            logger.log('🔄 Generating PR title and description...');
             const commitMessages = await getCommitMessages(finalProjectPath, 5);
 
             // Use the first commit message as the PR title, or fallback to the agent message
@@ -1329,10 +1346,10 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
             }
             prBody += '\n\n---\n*This pull request was automatically created by CloudCLI.ai Agent.*';
 
-            console.log(`📝 PR Title: ${prTitle}`);
+            logger.log(`📝 PR Title: ${prTitle}`);
 
             // Create the pull request
-            console.log('🔄 Creating pull request...');
+            logger.log('🔄 Creating pull request...');
             prInfo = await createGitHubPR(octokit, owner, repo, finalBranchName, prTitle, prBody, 'main');
           }
 
@@ -1353,7 +1370,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
           }
 
         } catch (error) {
-          console.error('❌ GitHub branch/PR creation error:', error);
+          logger.error('❌ GitHub branch/PR creation error:', error);
 
           // Send error but don't fail the entire request
           if (stream) {
@@ -1412,7 +1429,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       }
 
     } catch (error) {
-      console.error('❌ External session error:', error);
+      logger.error('❌ External session error:', error);
 
       // Clean up on error
       if (finalProjectPath && cleanup && githubUrl && clonedProjectCreated) {

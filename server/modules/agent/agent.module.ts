@@ -30,6 +30,7 @@ type AgentExternalDependencies = Pick<
  */
 export function createAgentModule(externalDependencies: AgentExternalDependencies) {
   return createAgentRouter({
+    logger: console,
     fileSystem: fs,
     crypto,
     homeDirectory: os.homedir,
