@@ -43,6 +43,8 @@ const MAX_ROWS_ENTERING_TOGETHER = 2;
 const ROW_ENTER_WINDOW_MS = 200;
 /** Length of the fade when another conversation's transcript appears. */
 const TRANSCRIPT_FADE_MS = 180;
+/** How long a session's history may take to load before the loading line shows. */
+const LOADING_INDICATOR_DELAY_MS = 200;
 
 type ChatMessagesPaneProps = {
   scrollContainerRef: RefObject<HTMLDivElement>;
@@ -326,7 +328,12 @@ function ChatMessagesPane({
       {usesScrollAnchorFallback() && <div ref={olderSpacerRef} aria-hidden="true" />}
       <div ref={transcriptContentRef} className="chat-content-width mx-auto w-full space-y-3 px-4 sm:space-y-4">
       {(isLoadingSessionMessages || isProcessing) && chatMessages.length === 0 ? (
-        <div className="mt-8 text-center text-gray-500 dark:text-gray-400">
+        // Fades in only after a moment: a session that loads quickly (most do,
+        // on a local network) used to flash the spinner for a frame or two.
+        <div
+          className="motion-fade mt-8 text-center text-gray-500 dark:text-gray-400"
+          style={{ animationDelay: `${LOADING_INDICATOR_DELAY_MS}ms` }}
+        >
           <div className="flex items-center justify-center space-x-2">
             <div className="h-4 w-4 animate-spin rounded-full border-b-2 border-gray-400" />
             <p>{t('session.loading.sessionMessages')}</p>
