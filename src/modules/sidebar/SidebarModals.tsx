@@ -7,10 +7,14 @@ import { Button, LazyPanel } from '@/shared/ui';
 import { VersionUpgradeModal } from '@/modules/version-upgrade';
 import type { InstallMode, PendingSidebarDeletion, Project, ReleaseInfo, SettingsProject } from '@/shared/types';
 import { normalizeProjectForSettings } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import { useIdlePrefetch } from '@/shared/hooks/useIdlePrefetch';
 
 // Settings (with its MCP, skills and plugin tabs) and the new-project wizard
 // load the first time they are opened rather than with the app shell.
-const Settings = lazy(() => import('@/modules/settings').then((module) => ({ default: module.Settings })));
+const loadSettings = () => import('@/modules/settings');
+const Settings = lazy(() => loadSettings().then((module) => ({ default: module.Settings })));
+/** Fetched once the page has settled, so opening Settings does not wait on the network. */
+const PREFETCHED_MODALS = [loadSettings];
 const ProjectCreationWizard = lazy(() => import('@/modules/project-creation-wizard').then((module) => ({ default: module.ProjectCreationWizard })));
 
 type SidebarModalsProps = {
@@ -72,6 +76,7 @@ export default function SidebarModals({
   installMode,
   t,
 }: SidebarModalsProps) {
+  useIdlePrefetch(PREFETCHED_MODALS);
   // Settings expects project identity/path fields to be present for dropdown labels and local-scope MCP config.
   const settingsProjects = useMemo(
     () => projects.map(normalizeProjectForSettings),
