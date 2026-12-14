@@ -20,7 +20,7 @@ import {
 } from '@/shared/constants';
 import { readUserPreference } from '@/shared/userSettings';
 import { createLocalMessageId, createPastedTextFiles, isPromptCommand, withPastedTexts } from '@/shared/utils';
-import type { AttachmentRejection, BackgroundStopReason, CommandModalPayload, CostCommandData, HelpCommandData, MarkSessionProcessing, ModelCommandData, PastedText, PendingSteer, QueuedDraft, SessionActivityMap, StatusCommandData, SteerOutcome,QueuedSendOptions,ChatAttachment,ChatMessage,PendingPermissionRequest,PermissionMode,SessionEstablishedContext,Project,ProjectSession,LLMProvider,SlashCommand } from '@/shared/types';
+import type { AttachmentRejection, AttachmentUploadState, BackgroundStopReason, CommandModalPayload, CostCommandData, HelpCommandData, MarkSessionProcessing, ModelCommandData, PastedText, PendingSteer, QueuedDraft, SessionActivityMap, StatusCommandData, SteerOutcome,QueuedSendOptions,ChatAttachment,ChatMessage,PendingPermissionRequest,PermissionMode,SessionEstablishedContext,Project,ProjectSession,LLMProvider,SlashCommand } from '@/shared/types';
 import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions';
 import { uploadAttachmentFiles } from '@/modules/chat/utils/uploadAttachmentFiles';
 import {
@@ -169,6 +169,19 @@ const createSteerMessageId = (): string => {
   const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
+
+/** Whether an upload failed because it was aborted on purpose (its attachment was removed). */
+const isUploadCanceled = (error: unknown): boolean => (
+  error instanceof DOMException && error.name === 'AbortError'
+);
+
+/** An attachment as the composer tracks its upload: its File, or a pasted card's id. */
+type AttachmentUploadKey = File | string;
+
+/** An upload a send is running, with what aborts it and the attachments it carries. */
+type ActiveAttachmentUpload = { controller: AbortController; keys: AttachmentUploadKey[] };
+
+const NO_ATTACHMENT_UPLOADS: ReadonlyMap<AttachmentUploadKey, AttachmentUploadState> = new Map();
 
 /** Whether a live user message is the echo of the steered message with this id. */
 const isEchoOfSteer = (echoId: string, messageId: string): boolean => (
@@ -417,6 +430,16 @@ export function useChatComposerState({
   // go out as a file), so the composer names them in their own notice; without
   // it a refused file just vanishes from a multi-file pick.
   const [attachmentRejections, setAttachmentRejections] = useState<AttachmentRejection[]>([]);
+  // Each attachment's place in the upload a send is running, keyed by its
+  // File or its pasted card's id, which the chips draw as a progress ring. A
+  // failed upload stays `failed` (the chip offers retry and remove); every
+  // entry goes as its attachment leaves the composer.
+  const [attachmentUploads, setAttachmentUploads] = useState(NO_ATTACHMENT_UPLOADS);
+  // The uploads in flight, so removing one of their attachments can abort them.
+  const activeUploadsRef = useRef(new Set<ActiveAttachmentUpload>());
+  // The send menu choice (steer, queue, ...) of the composer send whose upload
+  // failed last, so a chip's retry sends the message the same way again.
+  const failedUploadSubmitOptionsRef = useRef<SubmitOptions | undefined>(undefined);
   const [isTextareaExpanded, setIsTextareaExpanded] = useState(false);
   // The session whose composer holds a message pulled back out of the queue
   // that had been queued separately, so Enter queues it separately again
@@ -1052,6 +1075,93 @@ export function useChatComposerState({
     clearPastedTextRejections();
   }, [clearPastedTextRejections]);
 
+  // Uploads a send's attachments and reports each one's progress to its chip,
+  // named by `keys` (index for index with `files`; empty for attachments that
+  // have no chip, such as a plan follow-up's). Progress is passed on in whole
+  // percents only, so a fast connection does not re-render the composer on
+  // every progress event.
+  const uploadComposerAttachments = useCallback(
+    async (files: File[], keys: AttachmentUploadKey[]): Promise<unknown[]> => {
+      if (files.length === 0) {
+        return [];
+      }
+      const upload: ActiveAttachmentUpload = { controller: new AbortController(), keys };
+      const setStates = (stateOf: (index: number) => AttachmentUploadState | null) => {
+        if (keys.length === 0) {
+          return;
+        }
+        setAttachmentUploads((current) => {
+          const next = new Map(current);
+          keys.forEach((key, index) => {
+            const state = stateOf(index);
+            if (state) {
+              next.set(key, state);
+            } else {
+              next.delete(key);
+            }
+          });
+          return next;
+        });
+      };
+      const percents = keys.map(() => -1);
+      activeUploadsRef.current.add(upload);
+      setStates(() => ({ status: 'uploading', progress: null }));
+      try {
+        const uploaded = await uploadAttachmentFiles(files, createSteerMessageId(), {
+          signal: upload.controller.signal,
+          onProgress: (fileProgress) => {
+            const next = fileProgress.map((share) => Math.round(share * 100));
+            if (next.every((percent, index) => percent === percents[index])) {
+              return;
+            }
+            next.forEach((percent, index) => { percents[index] = percent; });
+            setStates((index) => ({ status: 'uploading', progress: percents[index] ?? null }));
+          },
+        });
+        setStates(() => ({ status: 'done' }));
+        return uploaded;
+      } catch (error) {
+        // Canceled by removing an attachment: the others are simply idle again.
+        setStates(() => (isUploadCanceled(error)
+          ? null
+          : { status: 'failed', message: error instanceof Error ? error.message : 'Upload failed.' }));
+        throw error;
+      } finally {
+        // Before the caller clears the chips, so that clearing aborts nothing.
+        activeUploadsRef.current.delete(upload);
+      }
+    },
+    [],
+  );
+
+  // An attachment leaving the composer takes its upload state with it. One
+  // removed while a send uploads it cancels that send (the send is no longer
+  // what the user means to send); the rest of the message stays in the
+  // composer to send again. Sent attachments leave only after their upload
+  // settled, so this never aborts a send that is going out.
+  const composerAttachmentKeysRef = useRef(new Set<AttachmentUploadKey>());
+  useEffect(() => {
+    const present = new Set<AttachmentUploadKey>([...attachedFiles, ...pastedTexts.map((pasted) => pasted.id)]);
+    const removed = [...composerAttachmentKeysRef.current].filter((key) => !present.has(key));
+    composerAttachmentKeysRef.current = present;
+    if (removed.length === 0) {
+      return;
+    }
+    for (const upload of activeUploadsRef.current) {
+      if (upload.keys.some((key) => removed.includes(key))) {
+        upload.controller.abort();
+      }
+    }
+    setAttachmentUploads((current) => {
+      if (!removed.some((key) => current.has(key))) {
+        return current;
+      }
+      const next = new Map(current);
+      removed.forEach((key) => next.delete(key));
+      return next;
+    });
+  }, [attachedFiles, pastedTexts]);
+
   // No `maxSize` / `maxFiles` here: react-dropzone would set those files aside
   // before `onDrop` (and `maxFiles` refuses the whole drop, not just the extra
   // files), so `handleAttachmentFiles` applies both limits itself and reports them.
@@ -1525,6 +1635,11 @@ export function useChatComposerState({
       const summaryInput = typedInput.trim() ? typedInput : withPastedTexts(sentPastedTexts, typedInput);
       // Pasted files go first, in paste order, ahead of the user's own files.
       const currentAttachments = queuedSubmission?.attachments ?? [...pastedFiles, ...attachedFiles];
+      // The chips the upload's progress shows on, file for file: a pasted
+      // file's card by its id, an attached file by itself. A follow-up has none.
+      const uploadKeys: AttachmentUploadKey[] = queuedSubmission
+        ? []
+        : [...(inlinesPastedTexts ? [] : sentPastedTexts.map((pasted) => pasted.id)), ...attachedFiles];
       const previouslyUploadedAttachments = queuedSubmission?.uploadedAttachments ?? [];
       if (
         (
@@ -1650,9 +1765,15 @@ export function useChatComposerState({
         try {
           uploadedAttachments = [
             ...previouslyUploadedAttachments,
-            ...await uploadAttachmentFiles(currentAttachments, createSteerMessageId()),
+            ...await uploadComposerAttachments(currentAttachments, uploadKeys),
           ];
         } catch (error) {
+          if (isUploadCanceled(error)) {
+            return;
+          }
+          if (!queuedSubmission) {
+            failedUploadSubmitOptionsRef.current = submitOptions;
+          }
           const message = error instanceof Error ? error.message : 'Unknown error';
           console.error('Queued file upload failed:', error);
           addMessage({
@@ -1709,8 +1830,14 @@ export function useChatComposerState({
       let uploadedAttachments = previouslyUploadedAttachments;
       if (uploadedAttachments.length === 0 && currentAttachments.length > 0) {
         try {
-          uploadedAttachments = await uploadAttachmentFiles(currentAttachments, createSteerMessageId());
+          uploadedAttachments = await uploadComposerAttachments(currentAttachments, uploadKeys);
         } catch (error) {
+          if (isUploadCanceled(error)) {
+            return;
+          }
+          if (!queuedSubmission) {
+            failedUploadSubmitOptionsRef.current = submitOptions;
+          }
           const message = error instanceof Error ? error.message : 'Unknown error';
           console.error('File upload failed:', error);
           addMessage({
@@ -1927,6 +2054,7 @@ export function useChatComposerState({
       supportsSteering,
       refuseUnresolvedRouteSession,
       t,
+      uploadComposerAttachments,
     ],
   );
 
@@ -1992,6 +2120,13 @@ export function useChatComposerState({
   useEffect(() => {
     handleSubmitRef.current = handleSubmit;
   }, [handleSubmit]);
+
+  // A failed chip's retry: sends what the composer holds now, the way the
+  // failed send was made (steered, queued, ...). Through the ref, so the
+  // chips keep one callback while the composer's contents change.
+  const retryAttachmentUpload = useCallback(() => {
+    void handleSubmitRef.current?.(createFakeSubmitEvent(), undefined, failedUploadSubmitOptionsRef.current);
+  }, []);
 
   // The server owns sending. While cards are showing, re-read the drafts
   // now and then so a message the server has sent drops off its card.
@@ -2437,6 +2572,8 @@ export function useChatComposerState({
     removePastedText,
     attachmentRejections,
     dismissAttachmentRejections,
+    attachmentUploads,
+    retryAttachmentUpload,
     getRootProps,
     getInputProps,
     isDragActive,

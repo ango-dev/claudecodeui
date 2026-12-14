@@ -5,6 +5,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
+import { FetchBackedXhr } from '@/modules/chat/tests/uploadXhrFakes';
 import type { PermissionMode, Project, ProjectSession, SessionEstablishedContext } from '@/shared/types';
 
 /**
@@ -89,6 +90,8 @@ const uploadRequests = () => fetchMock.mock.calls
   .filter(([url, init]) => String(url) === '/api/assets/files' && (init as RequestInit | undefined)?.method === 'POST');
 
 beforeEach(() => {
+  // Attachments upload through XMLHttpRequest; it goes to the fetch handler below.
+  vi.stubGlobal('XMLHttpRequest', FetchBackedXhr);
   pendingCreates = [];
   pendingUploads = [];
   createdCount = 0;

@@ -17,7 +17,7 @@ import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import { isPhoneSizedScreen } from '@/shared/hooks/useDeviceSettings';
 import { PopoverSurface } from '@/shared/ui';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
-import type { AttachmentRejection, BackgroundStopReason, PastedText, PendingSteer, QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption, LLMProvider } from '@/shared/types';
+import type { AttachmentRejection, AttachmentUploadState, BackgroundStopReason, PastedText, PendingSteer, QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption, LLMProvider } from '@/shared/types';
 import { formatShortcut, isQueuedDraftSentAlone, pastedTextFileName } from '@/shared/utils';
 import {
   PromptInput,
@@ -122,6 +122,10 @@ type ChatComposerProps = {
   pastedTexts: PastedText[];
   onChangePastedText: (id: string, text: string) => void;
   onRemovePastedText: (id: string) => void;
+  /** Each attachment's upload while a send uploads it, keyed by its File (attached files) or the pasted card's id; drawn as a ring on its chip. */
+  attachmentUploads?: ReadonlyMap<File | string, AttachmentUploadState>;
+  /** Sends the message again after an attachment upload failed (the failed chip's retry button). */
+  onRetryAttachmentUpload?: () => void;
   /** Files the latest attach or send attempt refused (too large, or past the count limit, pasted texts included), listed in a notice above the chips. */
   attachmentRejections: AttachmentRejection[];
   onDismissAttachmentRejections: () => void;
@@ -215,6 +219,8 @@ export default function ChatComposer({
   onChangePastedText,
   onRemovePastedText,
   onRemoveAttachment,
+  attachmentUploads,
+  onRetryAttachmentUpload,
   attachmentRejections,
   onDismissAttachmentRejections,
   showFileDropdown,
@@ -622,6 +628,8 @@ export default function ChatComposer({
                         fileName={pastedTextFileName(index)}
                         onChange={(text) => onChangePastedText(pasted.id, text)}
                         onRemove={() => onRemovePastedText(pasted.id)}
+                        upload={attachmentUploads?.get(pasted.id)}
+                        onRetryUpload={onRetryAttachmentUpload}
                       />
                     ))}
                     {attachedFiles.map((file, index) => (
@@ -629,6 +637,8 @@ export default function ChatComposer({
                         key={`${file.name}-${file.lastModified}-${index}`}
                         file={file}
                         onRemove={() => onRemoveAttachment(index)}
+                        upload={attachmentUploads?.get(file)}
+                        onRetryUpload={onRetryAttachmentUpload}
                       />
                     ))}
                   </div>

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
+import { FetchBackedXhr } from '@/modules/chat/tests/uploadXhrFakes';
 import { readDraftText, resetChatDrafts, writeDraftText } from '@/shared/chatDrafts';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
@@ -37,6 +38,8 @@ const renderComposer = (steering = false) => {
 };
 
 beforeEach(() => {
+  // Attachments upload through XMLHttpRequest; it goes to the fetch handler below.
+  vi.stubGlobal('XMLHttpRequest', FetchBackedXhr);
   resetChatDrafts(); localStorage.clear();
   fetchMock = vi.fn(async () => json([]));
   vi.stubGlobal('fetch', fetchMock);

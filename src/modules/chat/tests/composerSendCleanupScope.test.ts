@@ -5,6 +5,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
+import { FetchBackedXhr } from '@/modules/chat/tests/uploadXhrFakes';
 import { readDraftText, resetChatDrafts } from '@/shared/chatDrafts';
 import type { PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
 
@@ -90,6 +91,8 @@ const submit = (view: ReturnType<typeof renderComposer>['view']) =>
   view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
 
 beforeEach(() => {
+  // Attachments upload through XMLHttpRequest; it goes to the fetch handler below.
+  vi.stubGlobal('XMLHttpRequest', FetchBackedXhr);
   pendingUploads = [];
   pendingCreates = [];
   vi.stubGlobal('fetch', vi.fn((url: RequestInfo | URL, init?: RequestInit) => {

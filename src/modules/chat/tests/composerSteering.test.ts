@@ -5,6 +5,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import { i18n } from '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
+import { FetchBackedXhr } from '@/modules/chat/tests/uploadXhrFakes';
 import { resetChatDrafts } from '@/shared/chatDrafts';
 import type { PermissionMode, Project, ProjectSession } from '@/shared/types';
 
@@ -109,6 +110,8 @@ const submit = async (view: View, text: string) => {
 const steerFrames = (sent: Array<Record<string, unknown>>) => sent.filter((frame) => frame.type === 'chat.steer');
 
 beforeEach(async () => {
+  // Attachments upload through XMLHttpRequest; it goes to the fetch handler below.
+  vi.stubGlobal('XMLHttpRequest', FetchBackedXhr);
   queued = new Map();
   resetChatDrafts();
   localStorage.clear();

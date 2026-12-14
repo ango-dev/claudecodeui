@@ -5,6 +5,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
+import { FetchBackedXhr } from '@/modules/chat/tests/uploadXhrFakes';
 import { MAX_CHAT_ATTACHMENT_SIZE_BYTES } from '@/shared/constants';
 import type { ChatMessage, PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
 
@@ -149,6 +150,8 @@ const submit = async (view: ComposerView) => {
 };
 
 beforeEach(() => {
+  // Attachments upload through XMLHttpRequest; it goes to the fetch handler below.
+  vi.stubGlobal('XMLHttpRequest', FetchBackedXhr);
   queuedMessages.length = 0;
   uploads = [];
   uploadFails = false;

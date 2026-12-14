@@ -59,6 +59,39 @@ export const authenticatedFetch = (
   });
 };
 
+/**
+ * The XMLHttpRequest counterpart of `authenticatedFetch`, for uploads that
+ * report their progress (fetch cannot): opens `xhr` with the same bearer token
+ * and, once it loads, applies the same refreshed-token and expired-session
+ * headers. Registered before the caller's own `load` listener, so the token
+ * is stored before the caller reads the response. Used by the chat module's
+ * attachment uploader.
+ */
+export const openAuthenticatedXhr = (
+  xhr: XMLHttpRequest,
+  method: string,
+  url: string,
+  headers: Record<string, string> = {},
+): void => {
+  xhr.open(method, url);
+  const token = getStoredAuthToken();
+  if (!IS_PLATFORM && token) {
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+  }
+  for (const [name, value] of Object.entries(headers)) {
+    xhr.setRequestHeader(name, value);
+  }
+  xhr.addEventListener('load', () => {
+    const refreshedToken = xhr.getResponseHeader('X-Refreshed-Token');
+    if (refreshedToken) {
+      storeAuthToken(refreshedToken);
+    }
+    if (xhr.status === 401 && xhr.getResponseHeader('X-Auth-Error')) {
+      expireAuthSession();
+    }
+  });
+};
+
 // ─── Request helpers ────────────────────────────────────────────────────────
 // Every endpoint below goes through these so verb, JSON encoding and query
 // serialization stay consistent across the whole frontend.
@@ -614,12 +647,9 @@ export const api = {
 
   // Chat attachments, stored globally under ~/.cloudcli/assets
   assets: {
-    uploadFiles: (formData: FormData, requestId?: string) =>
-      authenticatedFetch('/api/assets/files', {
-        method: 'POST',
-        headers: requestId ? { 'X-Upload-Request-ID': requestId } : {},
-        body: formData,
-      }),
+    // Multipart `files` field; the chat composer posts it through
+    // `openAuthenticatedXhr` to show each file's upload progress.
+    uploadFilesUrl: '/api/assets/files',
     file: (storedName: string) => get(`/api/assets/files/${encodeURIComponent(storedName)}`),
     image: (filename: string, options: ApiRequestOptions = {}) =>
       get(`/api/assets/images/${encodeURIComponent(filename)}`, options),

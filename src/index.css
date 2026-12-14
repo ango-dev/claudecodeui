@@ -1441,6 +1441,12 @@
     animation: motion-chip var(--motion-base) var(--motion-spring) backwards;
   }
 
+  /* An attachment's finished upload ring: the check is held for a beat, so it
+     registers, then fades. `forwards` keeps it gone while the chip stays. */
+  .motion-upload-done {
+    animation: motion-fade-out var(--motion-base) var(--motion-ease) var(--motion-fast) forwards;
+  }
+
   /* Children arrive one after another; used for short, fixed sets only. */
   .motion-stagger > * {
     animation: motion-rise var(--motion-slow) var(--motion-ease) backwards;

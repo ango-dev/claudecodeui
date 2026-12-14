@@ -245,6 +245,10 @@
       "size_one": "{{count}} line · {{characters}} characters",
       "size_other": "{{count}} lines · {{characters}} characters",
       "sentAs": "Sent as {{fileName}}"
+    },
+    "upload": {
+      "uploading": "Uploading {{fileName}}",
+      "retry": "Retry uploading {{fileName}}"
     }
   },
   "composer": {

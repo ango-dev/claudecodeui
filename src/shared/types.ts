@@ -952,6 +952,19 @@ export type PastedText = {
   text: string;
 };
 
+/**
+ * Where one chat composer attachment (a file, or a pasted-text card sent as a `.txt` file) is in
+ * the upload a send started: `uploading` with `progress` 0-100 once the browser reports any (null
+ * before, shown as an indeterminate ring; 100 once its bytes are out while the server has yet to
+ * answer), `done` once the server stored it, or `failed` with the
+ * readable reason. The composer hook produces these, keyed by the attachment's File or the card's
+ * id, and the composer's chips draw them as a progress ring.
+ */
+export type AttachmentUploadState =
+  | { status: 'uploading'; progress: number | null }
+  | { status: 'done' }
+  | { status: 'failed'; message: string };
+
 /** Viewport-relative placement box (a left or right offset, bottom, max height and width) computed for a composer popover so the model and permission menus stay inside the window. */
 export type ComposerMenuAnchor = {
   /** Set for a trigger in the left half of the window: the menu opens rightward from it. */

@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PencilIcon, XIcon } from 'lucide-react';
 
+import AttachmentUploadRing from '@/modules/chat/composer/AttachmentUploadRing';
 import { Dialog, DialogContent, DialogTitle } from '@/shared/ui';
+import type { AttachmentUploadState } from '@/shared/types';
 
 type PastedTextAttachmentProps = {
   text: string;
@@ -10,6 +12,10 @@ type PastedTextAttachmentProps = {
   fileName: string;
   onChange: (text: string) => void;
   onRemove: () => void;
+  /** Where a send's upload of the card's `.txt` file is; none while it is not being sent. */
+  upload?: AttachmentUploadState;
+  /** Sends the message again after its upload failed. */
+  onRetryUpload?: () => void;
 };
 
 /**
@@ -18,7 +24,14 @@ type PastedTextAttachmentProps = {
  * The card opens the text in an editor; it is sent as a `.txt` file named
  * `fileName`, alongside the message's other attachments.
  */
-export default function PastedTextAttachment({ text, fileName, onChange, onRemove }: PastedTextAttachmentProps) {
+export default function PastedTextAttachment({
+  text,
+  fileName,
+  onChange,
+  onRemove,
+  upload,
+  onRetryUpload,
+}: PastedTextAttachmentProps) {
   const { t } = useTranslation('chat');
   // The editor's working copy while it is open; saved to the card only on Save.
   const [editing, setEditing] = useState<string | null>(null);
@@ -67,24 +80,26 @@ export default function PastedTextAttachment({ text, fileName, onChange, onRemov
 
   return (
     <div className="motion-chip group relative max-w-full">
-      <button
-        type="button"
-        onClick={() => setEditing(text)}
-        title={`${t('input.pasted.sentAs', { fileName, defaultValue: 'Sent as {{fileName}}' })} · ${describeSize(text)}`}
-        aria-label={editLabel}
-        className="flex h-20 w-40 max-w-full flex-col justify-between overflow-hidden rounded-xl border border-border/50 bg-background/80 px-2.5 py-1.5 text-left shadow-sm transition-colors hover:border-border focus:outline-none focus:ring-2 focus:ring-primary/60"
-      >
-        {/* Leading blank lines would leave the preview empty; words wrap whole. */}
-        <span className="line-clamp-3 w-full whitespace-pre-wrap break-words text-[10px] leading-[13px] text-muted-foreground">
-          {text.trimStart().slice(0, 400)}
-        </span>
-        <span className="flex w-full items-center justify-between">
-          <span className="rounded border border-border/70 px-1 text-[9px] font-semibold uppercase leading-[14px] tracking-wide text-foreground/80">
-            {label}
+      <AttachmentUploadRing upload={upload} fileName={fileName} variant="badge" onRetry={onRetryUpload}>
+        <button
+          type="button"
+          onClick={() => setEditing(text)}
+          title={`${t('input.pasted.sentAs', { fileName, defaultValue: 'Sent as {{fileName}}' })} · ${describeSize(text)}`}
+          aria-label={editLabel}
+          className="flex h-20 w-40 max-w-full flex-col justify-between overflow-hidden rounded-xl border border-border/50 bg-background/80 px-2.5 py-1.5 text-left shadow-sm transition-colors hover:border-border focus:outline-none focus:ring-2 focus:ring-primary/60"
+        >
+          {/* Leading blank lines would leave the preview empty; words wrap whole. */}
+          <span className="line-clamp-3 w-full whitespace-pre-wrap break-words text-[10px] leading-[13px] text-muted-foreground">
+            {text.trimStart().slice(0, 400)}
           </span>
-          <PencilIcon className="h-3 w-3 text-muted-foreground group-hover:text-foreground" aria-hidden />
-        </span>
-      </button>
+          <span className="flex w-full items-center justify-between">
+            <span className="rounded border border-border/70 px-1 text-[9px] font-semibold uppercase leading-[14px] tracking-wide text-foreground/80">
+              {label}
+            </span>
+            <PencilIcon className="h-3 w-3 text-muted-foreground group-hover:text-foreground" aria-hidden />
+          </span>
+        </button>
+      </AttachmentUploadRing>
       <button
         type="button"
         onClick={onRemove}
