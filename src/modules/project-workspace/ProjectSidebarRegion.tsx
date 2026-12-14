@@ -148,8 +148,10 @@ function ProjectSidebarRegion() {
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex transition-all duration-150 ease-out ${
-        sidebarOpen ? 'visible opacity-100' : 'invisible opacity-0'
+      // The drawer slides in like a sheet and leaves faster than it came, so
+      // picking a session is not held up by the way out.
+      className={`fixed inset-0 z-50 flex transition-all ease-out ${
+        sidebarOpen ? 'visible opacity-100 duration-300' : 'invisible opacity-0 duration-200'
       }`}
       // Up to the top edge, without the PWA border the stylesheet gives fixed
       // overlays: the panel runs behind the iOS status bar and starts its content below it.
@@ -163,8 +165,10 @@ function ProjectSidebarRegion() {
         aria-label={t('versionUpdate.ariaLabels.closeSidebar')}
       />
       <div
-        className={`relative h-full w-[85vw] max-w-sm transform border-r border-border/40 bg-sidebar transition-transform duration-150 ease-out sm:w-80 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        className={`relative h-full w-[85vw] max-w-sm transform border-r border-border/40 bg-sidebar transition-transform sm:w-80 ${
+          sidebarOpen
+            ? 'translate-x-0 duration-300 ease-[var(--motion-ease)]'
+            : '-translate-x-full duration-200 ease-[var(--motion-ease-exit)]'
         }`}
         style={{ paddingTop: 'var(--shell-top-inset, 0px)' }}
         onClick={(event) => event.stopPropagation()}

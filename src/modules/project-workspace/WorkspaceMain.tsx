@@ -198,8 +198,10 @@ function WorkspaceMain({
             </WorkspaceErrorBoundary>
           </div>
 
+          {/* Each of these mounts when its tab is chosen and fades in; the chat
+              stays mounted (and still) underneath. */}
           {activeTab === 'files' && (
-            <div className="h-full overflow-hidden">
+            <div className="motion-fade h-full overflow-hidden">
               <FileTree
                 selectedProject={selectedProject}
                 onFileOpen={handleFileOpen}
@@ -209,7 +211,7 @@ function WorkspaceMain({
           )}
 
           {activeTab === 'shell' && (
-            <div className="h-full w-full overflow-hidden">
+            <div className="motion-fade h-full w-full overflow-hidden">
               <StandaloneShell
                 project={selectedProject}
                 session={selectedSession}
@@ -220,7 +222,7 @@ function WorkspaceMain({
           )}
 
           {activeTab === 'git' && (
-            <div className="h-full overflow-hidden">
+            <div className="motion-fade h-full overflow-hidden">
               <GitPanel
                 selectedProject={selectedProject}
                 isMobile={isMobile}
@@ -234,13 +236,13 @@ function WorkspaceMain({
           {shouldShowTasksTab && <TaskMasterPanel isVisible={activeTab === 'tasks'} />}
 
           {shouldShowBrowserTab && activeTab === 'browser' && (
-            <div className="h-full overflow-hidden">
+            <div className="motion-fade h-full overflow-hidden">
               <BrowserUsePanel isVisible={activeTab === 'browser'} onShowSettings={onShowSettings} />
             </div>
           )}
 
           {activeTab.startsWith('plugin:') && (
-            <div className="h-full overflow-hidden">
+            <div className="motion-fade h-full overflow-hidden">
               <PluginTabContent
                 pluginName={activeTab.replace('plugin:', '')}
                 selectedProject={selectedProject}

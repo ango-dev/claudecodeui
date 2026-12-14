@@ -44,7 +44,7 @@ export default function WorkspaceStateView({ mode, isMobile, showMenuButton, onM
         </div>
       ) : (
         <div className="flex flex-1 items-center justify-center">
-          <div className="mx-auto max-w-md px-6 text-center">
+          <div className="motion-stagger mx-auto max-w-md px-6 text-center">
             <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-muted/50">
               <Folder className="h-7 w-7 text-muted-foreground" />
             </div>

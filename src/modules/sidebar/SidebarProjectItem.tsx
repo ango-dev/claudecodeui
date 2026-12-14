@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, MoreHorizontal, Star, X } from 'lucide-react';
+import { Check, ChevronRight, MoreHorizontal, Star, X } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { ActionMenu, Button } from '@/shared/ui';
@@ -176,11 +176,13 @@ function SidebarProjectItem({
           title={isEditing ? undefined : project.fullPath}
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            {isExpanded ? (
-              <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
-            )}
+            {/* One chevron that turns, rather than two swapped icons. */}
+            <ChevronRight
+              className={cn(
+                'h-3.5 w-3.5 flex-shrink-0 text-muted-foreground transition-transform duration-200 ease-[var(--motion-ease)]',
+                isExpanded && 'rotate-90',
+              )}
+            />
             <div className="min-w-0 flex-1 text-left">
               {isEditing ? (
                 <div className="space-y-1">
