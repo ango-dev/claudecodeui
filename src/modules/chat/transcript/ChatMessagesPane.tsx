@@ -12,6 +12,7 @@ import type { BackgroundTaskSummary,
   QuoteReference } from '@/shared/types';
 import { getIntrinsicMessageKey } from '@/modules/chat/utils/messageKeys';
 import { groupConsecutiveTools, isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
+import { countInitiallyMountedTailRows } from '@/modules/chat/utils/initialTailRows';
 import { useLazyRowObserver } from '@/modules/chat/hooks/useLazyRowObserver';
 import { useScrollAnchorFallback, usesScrollAnchorFallback } from '@/modules/chat/hooks/useScrollAnchorFallback';
 import LazyMessageRow from '@/modules/chat/transcript/LazyMessageRow';
@@ -22,12 +23,6 @@ import LoadAllMessagesOverlay from '@/modules/chat/transcript/LoadAllMessagesOve
 import { BackgroundTasksStrip } from '@/modules/chat/transcript/BackgroundTasksStrip';
 import QuoteSelectionMenu from '@/modules/chat/transcript/QuoteSelectionMenu';
 
-/**
- * How many of the newest rows mount with real content on the first commit,
- * before the lazy-row observer has had a chance to report what is actually
- * near the viewport. Covers a bit more than one screen of typical rows.
- */
-const INITIAL_MOUNTED_TAIL_ROWS = 30;
 /**
  * Up to this many rows, Safari renders every row on first commit instead of
  * starting older ones as estimated placeholders: an estimate that turns out
@@ -407,6 +402,11 @@ function ChatMessagesPane({
           {(() => {
             let prevMessage: ChatMessage | null = null;
             const rowCount = groupedVisibleMessages.length;
+            const initiallyMountedTailRows = countInitiallyMountedTailRows(
+              groupedVisibleMessages,
+              Boolean(showThinking),
+              window.innerHeight,
+            );
             // Safari draws every row as it arrives, so none holds an estimate
             // that is corrected (moving the transcript) when scrolled to. Only a
             // mass arrival (a search jump opening a wide window) starts most as
@@ -420,7 +420,7 @@ function ChatMessagesPane({
               // Rows near the tail mount their content on first commit so the
               // initial scroll-to-bottom measures real heights; older rows
               // start as placeholders and mount when scrolled toward.
-              const initiallyNearViewport = renderEveryRowFirst || index >= rowCount - INITIAL_MOUNTED_TAIL_ROWS;
+              const initiallyNearViewport = renderEveryRowFirst || index >= rowCount - initiallyMountedTailRows;
 
               if (isToolGroupItem(item)) {
                 const groupPrevMessage = prevMessage;
