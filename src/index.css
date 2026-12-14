@@ -1294,8 +1294,13 @@
   /* Leaving the screen: quick to get going, nothing to settle. */
   --motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
   /* A critically-ish damped spring (2% overshoot) for things that land:
-     dialogs, menus. Browsers without linear() get the plain curve. */
-  --motion-spring: var(--motion-ease);
+     dialogs, menus. One cubic-bezier fitted to that spring, and on purpose
+     not a `linear()` list of its samples: WebKit hands an animation to the
+     compositor only when Core Animation can express its easing, which it
+     cannot for `linear()`, so the spring ran on the main thread there: capped
+     at 60 Hz on a 120 Hz iPad and held up by whatever React was rendering,
+     beside fades and slides that were not. */
+  --motion-spring: cubic-bezier(0.35, 0.7, 0.05, 1.13);
   --motion-fast: 160ms;
   --motion-base: 240ms;
   --motion-slow: 340ms;
@@ -1306,16 +1311,6 @@
      sine), so a word is seen brightening rather than switching on. */
   --motion-text-reveal: 500ms;
   --motion-ease-text-reveal: cubic-bezier(0.39, 0.575, 0.565, 1);
-}
-
-@supports (transition-timing-function: linear(0, 1)) {
-  :root {
-    --motion-spring: linear(
-      0, 0.054, 0.178, 0.33, 0.483, 0.621, 0.737, 0.829, 0.898, 0.948, 0.981,
-      1.002, 1.013, 1.019, 1.02, 1.019, 1.016, 1.013, 1.01, 1.007, 1.005, 1.003,
-      1.002, 1.001, 1
-    );
-  }
 }
 
 @layer components {
@@ -1337,7 +1332,15 @@
      the edge it shares with it, so the origin is the corner nearest the anchor. */
   .motion-popover {
     transform-origin: var(--motion-origin-x, center) var(--motion-origin-y, center);
-    animation: motion-popover-in var(--motion-base) var(--motion-spring) backwards;
+    /* Two animations, because an easing applies between each pair of
+       keyframes: with the fade written as a keyframe inside the scale's
+       animation it was eased by the spring too, and a menu went from
+       invisible to opaque in three frames, which read as a stutter. The fade
+       takes half the time: it ends as the spring lands, so the menu is not
+       left translucent over the page behind it. */
+    animation:
+      motion-popover-in var(--motion-base) var(--motion-spring) backwards,
+      motion-fade calc(var(--motion-base) / 2) ease-out backwards;
   }
   .motion-popover[data-side="bottom"] { --motion-origin-y: top; }
   .motion-popover[data-side="top"] { --motion-origin-y: bottom; }
@@ -1522,9 +1525,9 @@
     from { color: transparent; }
   }
 
+  /* The growth only; `.motion-popover` fades with `motion-fade` beside it. */
   @keyframes motion-popover-in {
-    from { opacity: 0; scale: 0.96; }
-    40% { opacity: 1; }
+    from { scale: 0.96; }
   }
 
   @keyframes motion-popover-out {
