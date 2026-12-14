@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 
 import { render } from '@testing-library/react';
 import { beforeEach, test, vi } from 'vitest';
+import type * as ReactMarkdownModule from 'react-markdown';
 
 /**
  * A reply's markdown is parsed once for as long as it stays in the cache:
@@ -15,7 +16,7 @@ import { beforeEach, test, vi } from 'vitest';
 const parses = vi.hoisted(() => ({ count: 0 }));
 
 vi.mock('react-markdown', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('react-markdown')>();
+  const actual = await importOriginal<typeof ReactMarkdownModule>();
   return {
     ...actual,
     default: (options: Parameters<typeof actual.default>[0]) => {

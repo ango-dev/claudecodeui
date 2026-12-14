@@ -629,7 +629,9 @@ function MarkdownBodyRenderer({ children, breaks = false, onQuoteClick }: Omit<M
   );
   // Kept as the row unmounts, with the text it ended on.
   const latestRenderRef = useRef({ cacheKey, rendered });
-  latestRenderRef.current = { cacheKey, rendered };
+  useEffect(() => {
+    latestRenderRef.current = { cacheKey, rendered };
+  }, [cacheKey, rendered]);
   useEffect(() => () => {
     const { cacheKey: finalKey, rendered: finalRender } = latestRenderRef.current;
     if (finalKey !== null) {

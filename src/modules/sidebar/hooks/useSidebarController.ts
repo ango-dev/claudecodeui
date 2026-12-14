@@ -163,7 +163,9 @@ export function useSidebarController({
   const [showVersionModal, setShowVersionModal] = useState(false);
   const [searchMode, setSearchMode] = useState<SidebarSearchMode>('projects');
   const searchModeRef = useRef(searchMode);
-  searchModeRef.current = searchMode;
+  useEffect(() => {
+    searchModeRef.current = searchMode;
+  }, [searchMode]);
   const [conversationResults, setConversationResults] = useState<ConversationSearchResults | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState<SearchProgress | null>(null);

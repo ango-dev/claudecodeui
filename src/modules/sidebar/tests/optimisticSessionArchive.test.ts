@@ -24,7 +24,7 @@ vi.mock('@/shared/api', () => ({
 }));
 
 vi.mock('@/shared/ui', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/shared/ui')>()),
+  ...(await importOriginal<Record<string, unknown>>()),
   alertDialog: (...args: unknown[]) => alertDialog(...(args as [])),
 }));
 

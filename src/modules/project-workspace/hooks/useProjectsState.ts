@@ -410,7 +410,10 @@ export function useProjectsState({
   const [attentionSessionIds, setAttentionSessionIds] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<AppTab>(readPersistedTab);
 
+  // Read by handleSessionSelect, which must not change identity with the tab.
+  const activeTabRef = useRef(activeTab);
   useEffect(() => {
+    activeTabRef.current = activeTab;
     try {
       localStorage.setItem('activeTab', activeTab);
     } catch {
@@ -467,8 +470,6 @@ export function useProjectsState({
    */
   const selectedSessionRef = useRef(selectedSession);
   selectedSessionRef.current = selectedSession;
-  const activeTabRef = useRef(activeTab);
-  activeTabRef.current = activeTab;
   const selectedProjectRef = useRef(selectedProject);
   selectedProjectRef.current = selectedProject;
   const projectsRef = useRef(projects);
