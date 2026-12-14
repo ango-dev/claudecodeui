@@ -44,6 +44,11 @@ import {
   parseAntigravitySessionState,
 } from '@/modules/providers/list/antigravity/antigravity-acp.client.js';
 import {
+  recordAntigravityLivePrompt,
+  recordAntigravityLiveTool,
+  recordAntigravityLiveTurnEnd,
+} from '@/modules/providers/list/antigravity/antigravity-history-times.store.js';
+import {
   AntigravityUpdateNormalizer,
   describeAntigravityToolCall,
   invalidateAntigravityHistory,
@@ -585,6 +590,10 @@ async function runAntigravityTurn(
       idPrefix: `agy_${crypto.randomUUID().slice(0, 8)}`,
     });
     for (const message of normalizer.push(update)) {
+      if (message.kind === 'tool_use' && message.toolId && turn.providerSessionId) {
+        // History rows of this tool call keep the time it was seen live.
+        recordAntigravityLiveTool(turn.providerSessionId, message.toolId);
+      }
       send(message);
     }
     if (update?.sessionUpdate === 'current_mode_update') {
@@ -818,6 +827,7 @@ async function runAntigravityTurn(
     const activeConnection = connection;
     turn.sendPrompt = (blocks) => {
       turn.outstandingPrompts += 1;
+      recordAntigravityLivePrompt(turn.providerSessionId!, blocks);
       activeConnection.request('session/prompt', { sessionId: turn.providerSessionId, prompt: blocks }, { timeoutMs: 0 })
         .then((result) => {
           lastStopReason = readStopReason(result);
@@ -872,6 +882,7 @@ async function runAntigravityTurn(
       activeTurns.delete(turn.key);
     }
     if (turn.providerSessionId) {
+      recordAntigravityLiveTurnEnd(turn.providerSessionId);
       setAntigravitySessionBusy(turn.providerSessionId, false);
       invalidateAntigravityHistory(turn.providerSessionId);
     }
@@ -1005,10 +1016,23 @@ function listPendingAntigravityPrompts(sessionId: string) {
  * routes the chat's permission answers. No side questions: ACP has no way to
  * fork a session, and agy's own `/btw` is not exposed over ACP.
  */
+/** The agy process each running turn talks to, by the session id the chat knows. */
+function listAntigravityProcesses(): Array<{ sessionId: string; processIds: number[] }> {
+  const processes: Array<{ sessionId: string; processIds: number[] }> = [];
+  for (const turn of activeTurns.values()) {
+    const pid = turn.connection?.pid;
+    if (pid && !turn.ended) {
+      processes.push({ sessionId: turn.sessionIdForChat(), processIds: [pid] });
+    }
+  }
+  return processes;
+}
+
 export const antigravityRuntime = {
   run: runAntigravityTurn,
   abort: abortAntigravityTurn,
   steer: steerAntigravityTurn,
+  listProcesses: listAntigravityProcesses,
   permissions: {
     resolve: resolveAntigravityPrompt,
     listPending: listPendingAntigravityPrompts,

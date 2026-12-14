@@ -479,6 +479,37 @@ export function buildClaudeSdkEnv(
   };
 }
 
+/**
+ * Why Claude Code would refuse this run's Bypass Permissions, or null.
+ *
+ * The CLI exits ("--dangerously-skip-permissions cannot be used with
+ * root/sudo privileges") when it runs as root, unless IS_SANDBOX=1 or its own
+ * bubblewrap sandbox says the machine is isolated. The run is refused here
+ * first, with the way out, instead of surfacing "exited with code 1".
+ * IS_SANDBOX is never set by CloudCLI: it asserts that the host is a
+ * throwaway sandbox, which only the operator can know. A value the operator
+ * set reaches the CLI through `buildClaudeSdkEnv`.
+ *
+ * Exported for the runtime tests.
+ */
+export function readClaudeBypassRootRefusal(sdkOptions: AnyRecord): string | null {
+  if (sdkOptions.permissionMode !== 'bypassPermissions') {
+    return null;
+  }
+  if (process.platform === 'win32' || typeof process.getuid !== 'function' || process.getuid() !== 0) {
+    return null;
+  }
+  const env: NodeJS.ProcessEnv = sdkOptions.env ?? process.env;
+  const bubblewrap = env.CLAUDE_CODE_BUBBLEWRAP?.trim().toLowerCase();
+  if (env.IS_SANDBOX === '1' || (bubblewrap && !['0', 'false', 'no', 'off'].includes(bubblewrap))) {
+    return null;
+  }
+  return 'Bypass Permissions is not available because CloudCLI is running as root, and Claude Code '
+    + 'refuses to skip permission checks with root privileges. Choose another permission mode, or: '
+    + 'run CloudCLI as a normal user; or, only if CloudCLI runs in an isolated container or sandbox, '
+    + 'set IS_SANDBOX=1 in CloudCLI\'s environment and restart it.';
+}
+
 export function mapCliOptionsToSDK(options: AnyRecord = {}) {
   const {
     providerSessionId, cwd, toolsSettings, permissionMode, effort, resumeAnchorId, resumeFromScratch, enforcePermissionMode,
@@ -1600,6 +1631,10 @@ async function queryClaudeSDK(
       effortModels,
       listInVsCode,
     });
+    const bypassRefusal = readClaudeBypassRootRefusal(sdkOptions);
+    if (bypassRefusal) {
+      throw new Error(bypassRefusal);
+    }
 
     const mcpServers = await loadMcpConfig(options.cwd);
     if (mcpServers) {
@@ -1876,6 +1911,10 @@ async function queryClaudeSDK(
       });
       if (resolveClaudeEffort(nextSdkOptions.model, nextOptions.effort, effortModels) !== spawnEffort) {
         return { ok: false, reason: 'effort' };
+      }
+      // A fresh run refuses it with the explanation.
+      if (readClaudeBypassRootRefusal(nextSdkOptions)) {
+        return { ok: false, reason: 'unavailable' };
       }
       return { ok: true, nextSdkOptions };
     };

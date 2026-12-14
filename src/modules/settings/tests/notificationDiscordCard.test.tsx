@@ -128,7 +128,7 @@ describe('NotificationDiscordCard', () => {
     expect(checkbox('Run finished').checked).toBe(true);
     expect(checkbox('Run stopped').checked).toBe(false);
     expect(checkbox('Include project and session names').checked).toBe(true);
-    expect(screen.getByText(/Project and session names will be posted to Discord/)).toBeTruthy();
+    expect(screen.getByText(/session names you typed yourself, will be posted to Discord/)).toBeTruthy();
     // The mention choices wait for a user ID.
     expect(checkbox('When a decision is waiting').disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Send test message' })).toBeNull();

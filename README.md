@@ -206,6 +206,16 @@ CloudCLI has a plugin system that lets you add custom tabs with their own fronte
 
 **[Plugin Documentation →](https://cloudcli.ai/docs/plugin-overview)** — full guide to the plugin API, manifest format, security model, and more.
 
+### Plugin Server Environment
+
+A plugin's backend server does not inherit CloudCLI's environment: it gets `PATH`, `HOME`, `NODE_ENV` and `PLUGIN_NAME` (plus the system variables Windows needs), and the standard network, locale and time-zone settings when they are set for CloudCLI:
+
+- **Proxy:** `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and `ALL_PROXY`, in upper or lower case. While a proxy is set, `NODE_USE_ENV_PROXY` defaults to `1` so Node's built-in `fetch()` uses it (Node 22.21+ or 24.5+); set `NODE_USE_ENV_PROXY=0` for CloudCLI to turn that off.
+- **Custom CA:** `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `REQUESTS_CA_BUNDLE`.
+- **Locale and time zone:** `LANG` and `TZ`.
+
+API keys, tokens and every other variable stay out. A proxy URL is passed as set, including any user name and password in it. A plugin that needs a credential reads it from its own configuration.
+
 ### Private Repositories
 
 The server installs and updates plugins with `git clone` and `git pull`, using the git credentials of the operating-system user it runs as (for a systemd service, the unit's `User=`). The server cannot answer a password or passphrase prompt during an install, so set up credentials for that user before installing from a private repository:
@@ -253,6 +263,16 @@ Yes. For self-hosted, run the server on your machine and open `[yourip]:port` in
 <summary>Will changes I make in the UI affect my local Claude Code setup?</summary>
 
 Yes, for self-hosted. CloudCLI UI reads from and writes to the same `~/.claude` config that Claude Code uses natively. MCP servers you add via the UI show up in Claude Code immediately and vice versa.
+
+</details>
+
+<details>
+<summary>Claude's Bypass Permissions mode says CloudCLI is running as root</summary>
+
+Claude Code will not skip permission checks with root privileges, so when CloudCLI runs as root (for example in a Docker container without a `USER`, or as a systemd service without `User=`), a Claude turn in **Bypass Permissions** is refused with this explanation instead of starting. Other modes and other agents work as usual. To use Bypass with Claude, either:
+
+- **run CloudCLI as a normal user** (recommended), or
+- **only if CloudCLI runs in an isolated container or sandbox** that holds nothing you would mind an agent changing, set `IS_SANDBOX=1` in CloudCLI's environment (for example `docker run -e IS_SANDBOX=1 ...` or `Environment=IS_SANDBOX=1` in the systemd unit) and restart it. CloudCLI passes the variable on to Claude Code. It tells Claude Code that the machine is a throwaway sandbox, so CloudCLI never sets it for you.
 
 </details>
 

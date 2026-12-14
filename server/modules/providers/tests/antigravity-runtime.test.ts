@@ -423,3 +423,27 @@ test('mode, model and permission-outcome planning', () => {
   assert.deepEqual(selectAntigravityPermissionOutcome(options, { allow: false }), { outcome: { outcome: 'selected', optionId: 'deny' } });
   assert.deepEqual(selectAntigravityPermissionOutcome([], { allow: true }), { outcome: { outcome: 'cancelled' } });
 });
+
+// The Agents plugin finds agy by pid; this is how it learns which chat a
+// running agy belongs to, so it can stop the turn through CloudCLI.
+test('a running turn lists its agy process under the chat\'s session id, and drops it when the turn ends', async () => {
+  let listedWhileRunning: Array<{ sessionId: string; processIds: number[] }> = [];
+  let stopping: Promise<boolean> | null = null;
+  const turn = await runTurn({
+    scenario: { prompts: [[{ type: 'text', chunks: ['working'] }, { type: 'hang' }]] },
+    onFrame: (frame) => {
+      if (frame.kind === 'stream_delta' && !stopping) {
+        listedWhileRunning = antigravityRuntime.listProcesses();
+        stopping = antigravityRuntime.abort(`app-${appCounter}`);
+      }
+    },
+  });
+  assert.equal(await stopping, true);
+  assert.equal(listedWhileRunning.length, 1);
+  assert.equal(listedWhileRunning[0].sessionId, turn.appSessionId);
+  const [pid] = listedWhileRunning[0].processIds;
+  assert.ok(Number.isInteger(pid) && pid > 0);
+  const started = turn.log.find((entry) => entry.started);
+  assert.ok(started, 'the fake agy logged its start');
+  assert.deepEqual(antigravityRuntime.listProcesses(), []);
+});

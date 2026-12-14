@@ -1,11 +1,13 @@
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
+import { sessionsDb } from '@/modules/database/index.js';
 import {
   isAntigravityAuthRequiredError,
   withAntigravityAcp,
 } from '@/modules/providers/list/antigravity/antigravity-acp.client.js';
 import { resolveAntigravityCli } from '@/modules/providers/list/antigravity/antigravity-cli.js';
+import { stampAntigravityHistory } from '@/modules/providers/list/antigravity/antigravity-history-times.store.js';
 import { antigravityUsageStore } from '@/modules/providers/list/antigravity/antigravity-usage.store.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
 import type {
@@ -576,6 +578,26 @@ const busySessions = new Set<string>();
  * another agy on the same conversation.
  */
 const historyLoadsInFlight = new Map<string, Promise<NormalizedMessage[]>>();
+/** When each session's last history load ended, to recognise its echo in the watcher. */
+const historyLoadEndedAt = new Map<string, number>();
+/** How long after a load the store's file events are taken as that load's own. */
+const HISTORY_LOAD_ECHO_MS = 10_000;
+
+/**
+ * Whether a change to a session's store is most likely CloudCLI's own history
+ * load: `session/load` opens the conversation's SQLite store, which creates
+ * and touches its -shm/-wal files. Treating that as a change dropped the
+ * cached history and started another agy for a listing, and clients that
+ * refetched on it started yet another load. Used by the Antigravity session
+ * synchronizer.
+ */
+export function isAntigravityHistoryLoadEcho(providerSessionId: string): boolean {
+  if (historyLoadsInFlight.has(providerSessionId)) {
+    return true;
+  }
+  const endedAt = historyLoadEndedAt.get(providerSessionId);
+  return endedAt !== undefined && Date.now() - endedAt < HISTORY_LOAD_ECHO_MS;
+}
 
 /**
  * Drops a session's cached history, or all of them. Used by the Antigravity
@@ -607,8 +629,8 @@ export function setAntigravitySessionBusy(providerSessionId: string, busy: boole
 /**
  * Replays a session's history through `session/load` (agy sends the whole
  * conversation as `session/update` notifications before answering) in a
- * short-lived agy process. agy's replay carries no timestamps, so rows get
- * one-millisecond steps ending now, which keeps them in transcript order.
+ * short-lived agy process. agy's replay carries no timestamps; each row keeps
+ * the time it was first given (see antigravity-history-times.store).
  */
 async function loadHistory(providerSessionId: string, cwd: string): Promise<NormalizedMessage[]> {
   const normalizer = new AntigravityUpdateNormalizer({
@@ -636,9 +658,8 @@ async function loadHistory(providerSessionId: string, cwd: string): Promise<Norm
     antigravityUsageStore.recordContext(providerSessionId, normalizer.usage.used, normalizer.usage.size);
   }
 
-  const end = Date.now();
-  messages.forEach((message, index) => {
-    message.timestamp = new Date(end - (messages.length - index)).toISOString();
+  stampAntigravityHistory(providerSessionId, messages, {
+    updatedAt: sessionsDb.getSessionByProviderSessionId(providerSessionId)?.updated_at ?? null,
   });
   return messages;
 }
@@ -664,6 +685,15 @@ function loadHistoryOnce(providerSessionId: string, cwd: string): Promise<Normal
     })
     .finally(() => {
       historyLoadsInFlight.delete(providerSessionId);
+      historyLoadEndedAt.delete(providerSessionId);
+      historyLoadEndedAt.set(providerSessionId, Date.now());
+      while (historyLoadEndedAt.size > MAX_CACHED_HISTORIES * 4) {
+        const oldest = historyLoadEndedAt.keys().next().value;
+        if (oldest === undefined) {
+          break;
+        }
+        historyLoadEndedAt.delete(oldest);
+      }
     });
   historyLoadsInFlight.set(providerSessionId, load);
   return load;

@@ -34,6 +34,11 @@ import type { IProvider } from '@/shared/interfaces.js';
  * terminal the user opened themselves — is listed the same way, with
  * `canInterrupt: false` because there is no run here to abort, and a
  * `statusText` saying where the work is happening.
+ *
+ * `providerSessionId` (the agent's own id, once known) and `processIds` (the
+ * agent processes CloudCLI started for the session and has running) let a
+ * tool that sees processes on the machine, such as the Agents plugin, tell
+ * which session a process belongs to and stop it through CloudCLI.
  */
 type RunningSessionEntry = {
   sessionId: string;
@@ -44,6 +49,8 @@ type RunningSessionEntry = {
   canInterrupt?: false;
   statusText?: string;
   tasks?: BackgroundTaskSummary[];
+  providerSessionId?: string;
+  processIds?: number[];
 };
 
 type CreateAppSessionResult = {
@@ -309,6 +316,35 @@ async function stopSessionWork(sessionId: string, provider: LLMProvider): Promis
   }
 }
 
+/**
+ * Adds each listed session's agent session id and the processes its runtime
+ * started. A runtime may key a session by the agent's own id (a run that had
+ * no app session); that is resolved to the listed app session.
+ */
+function addSessionProcesses(entries: RunningSessionEntry[]): void {
+  const processIdsBySession = new Map<string, number[]>();
+  for (const provider of providerRegistry.listProviders()) {
+    for (const { sessionId, processIds } of provider.runtime.listProcesses?.() ?? []) {
+      const appSessionId = sessionsDb.getSessionById(sessionId)?.session_id
+        ?? sessionsDb.getSessionByProviderSessionId(sessionId)?.session_id
+        ?? sessionId;
+      const known = processIdsBySession.get(appSessionId) ?? [];
+      processIdsBySession.set(appSessionId, [...known, ...processIds.filter((pid) => Number.isInteger(pid) && pid > 0)]);
+    }
+  }
+
+  for (const entry of entries) {
+    const providerSessionId = sessionsDb.getSessionById(entry.sessionId)?.provider_session_id;
+    if (providerSessionId) {
+      entry.providerSessionId = providerSessionId;
+    }
+    const processIds = processIdsBySession.get(entry.sessionId);
+    if (processIds?.length) {
+      entry.processIds = [...new Set(processIds)];
+    }
+  }
+}
+
 export const sessionsService = {
   /**
    * Lists provider ids that can load session history and normalize live messages.
@@ -394,6 +430,7 @@ export const sessionsService = {
       runningById.set(session.session_id, entries[entries.length - 1]);
     }
 
+    addSessionProcesses(entries);
     return entries;
   },
 

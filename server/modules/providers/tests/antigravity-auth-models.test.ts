@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 
@@ -156,17 +156,56 @@ test('`agy models` output is parsed, its banner and errors skipped', () => {
   assert.deepEqual(parseAgyModelsOutput('Fetching available models...\nError: Please sign in to view available models.\n'), []);
 });
 
-test('models: discovered from an unprompted, closed session/new', async () => {
+test('models: discovered from an unprompted session/new', async () => {
   await useFreshHome();
   const logPath = env.useScenario({});
   const catalog = await new AntigravityProviderModels().getSupportedModels();
   assert.equal(catalog.DEFAULT, 'gemini-4-neon');
   assert.ok(catalog.OPTIONS.some((option) => option.value === 'gemini-3.8-flash'));
   const methods = (await env.readLog(logPath)).map((entry) => entry.received?.method).filter(Boolean);
-  assert.deepEqual(methods, ['initialize', 'session/new', 'session/close']);
+  // agy 1.5.30 has no session/close (or delete): the session is kept for the next probe.
+  assert.deepEqual(methods, ['initialize', 'session/new']);
   // The auth label reuses the plan agy reported with it.
   const status = await new AntigravityProviderAuth().getStatus();
   assert.equal(status.email, 'Google AI Pro');
+});
+
+// agy keeps every session it creates, prompted or not ("(untitled)" in
+// `agy conversations list`), so each model lookup used to leave one behind.
+test('models: every lookup reuses the one probe session, and the catalog is kept for hours', async () => {
+  await useFreshHome();
+  const logPath = env.useScenario({});
+  const models = new AntigravityProviderModels();
+  await models.getSupportedModels();
+  // Cached: no agy at all.
+  await models.getSupportedModels();
+  // An explicit refresh asks agy again, through the same session.
+  const refreshed = await models.refreshSupportedModels();
+  assert.equal(refreshed.DEFAULT, 'gemini-4-neon');
+  assert.ok(refreshed.OPTIONS.some((option) => option.value === 'gemini-3.8-flash'));
+  await models.refreshSupportedModels();
+
+  const received = (await env.readLog(logPath)).map((entry) => entry.received).filter(Boolean);
+  assert.equal(received.filter((message: any) => message.method === 'session/new').length, 1, 'one probe session in total');
+  const resumedIds = received.filter((message: any) => message.method === 'session/resume').map((message: any) => message.params.sessionId);
+  assert.equal(resumedIds.length, 2);
+  assert.equal(new Set(resumedIds).size, 1);
+  const state = JSON.parse(await readFile(path.join(env.root, 'state.json'), 'utf8'));
+  assert.ok(state.sessions[resumedIds[0]], 'the session resumed is the one created');
+});
+
+test('models: a probe session agy no longer has is replaced once', async () => {
+  await useFreshHome();
+  const logPath = env.useScenario({});
+  const models = new AntigravityProviderModels();
+  await models.getSupportedModels();
+  // agy's conversations were cleaned meanwhile.
+  await rm(path.join(env.root, 'state.json'), { force: true });
+  await models.refreshSupportedModels();
+  await models.refreshSupportedModels();
+  const methods = (await env.readLog(logPath)).map((entry) => entry.received?.method).filter(Boolean);
+  assert.equal(methods.filter((method) => method === 'session/new').length, 2);
+  assert.equal(methods.filter((method) => method === 'session/resume').length, 2);
 });
 
 test('models: signed out falls back to the built-in list', async () => {

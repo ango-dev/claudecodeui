@@ -5,7 +5,7 @@ import { useTheme } from '@/shared/context/ThemeContext';
 import { api } from '@/shared/api';
 import { usePlugins } from '@/modules/plugins/context/PluginsContext';
 import { usePluginProjectActions, usePluginSessionActions } from '@/modules/plugins/usePluginProjectActions';
-import { stopPluginBackgroundTask, stopPluginSession } from '@/modules/plugins/utils/pluginSessionStops';
+import { listPluginRunningSessions, stopPluginBackgroundTask, stopPluginSession } from '@/modules/plugins/utils/pluginSessionStops';
 import type { PluginSessionStopOptions, Project, ProjectSession } from '@/shared/types';
 
 type PluginTabContentProps = {
@@ -146,6 +146,9 @@ export default function PluginTabContent({
           stopSession: (sessionId: string, options?: PluginSessionStopOptions) => stopPluginSession(sessionId, options),
           stopBackgroundTask: (sessionId: string, taskId: string, options?: PluginSessionStopOptions) =>
             stopPluginBackgroundTask(sessionId, taskId, options),
+          // The sessions working now, each with its agent session id and the pids of the agent processes CloudCLI
+          // started for it (PluginRunningSession), so a plugin can tie a process it sees to its session.
+          listRunningSessions: () => listPluginRunningSessions(),
         };
 
         await mod.mount?.(container, pluginHostApi);

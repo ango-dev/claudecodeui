@@ -39,14 +39,64 @@ function isNotificationEventEnabled(preferences, event) {
   return eventEnabled;
 }
 
-function isDuplicate(event) {
-  cleanupOldEventKeys();
-  const key = event.dedupeKey || `${event.provider}:${event.kind || 'info'}:${event.code || 'generic'}:${event.sessionId || 'none'}`;
+/** Records `key` and answers whether it was already seen inside the dedupe window. */
+function isRecentKey(key) {
   if (recentEventKeys.has(key)) {
     return true;
   }
   recentEventKeys.set(key, Date.now());
   return false;
+}
+
+function isDuplicate(event) {
+  cleanupOldEventKeys();
+  return isRecentKey(event.dedupeKey || `${event.provider}:${event.kind || 'info'}:${event.code || 'generic'}:${event.sessionId || 'none'}`);
+}
+
+/**
+ * Whether a run lifecycle event of a known run was already delivered inside
+ * the window: `null` when the run is unknown. Keyed by the run, so the next
+ * turn of the same session is never collapsed into the previous one.
+ */
+function isDuplicateOfRun(event) {
+  if (!event.runDedupeKey) {
+    return null;
+  }
+  cleanupOldEventKeys();
+  return isRecentKey(event.runDedupeKey);
+}
+
+/**
+ * Finds the chat run an app session is on (or has just finished). Installed
+ * by the composition root from the chat run registry; the runtimes that
+ * report run ends do not know the registry's run ids.
+ */
+let resolveRunId = null;
+
+/**
+ * Installs (or, with `null`, removes) the lookup from app session id to the
+ * id of its current or just-finished chat run. Used by the server
+ * composition root (wired to the chat run registry) and by tests.
+ */
+function setNotificationRunResolver(resolver) {
+  resolveRunId = typeof resolver === 'function' ? resolver : null;
+}
+
+/** The run a lifecycle event belongs to: an explicit id, else the registry's. */
+function readRunId({ provider, sessionId, runId }) {
+  if (typeof runId === 'string' && runId) {
+    return runId;
+  }
+  if (!resolveRunId || !sessionId) {
+    return null;
+  }
+  const appSessionId = resolveSessionRow(sessionId, provider)?.session_id ?? sessionId;
+  try {
+    const resolved = resolveRunId(appSessionId);
+    return typeof resolved === 'string' && resolved ? resolved : null;
+  } catch {
+    return null;
+  }
 }
 
 function createNotificationEvent({
@@ -57,6 +107,7 @@ function createNotificationEvent({
   meta = {},
   severity = 'info',
   dedupeKey = null,
+  runDedupeKey = /** @type {string | null} */ (null),
   requiresUserAction = false
 }) {
   return {
@@ -68,6 +119,8 @@ function createNotificationEvent({
     severity,
     requiresUserAction,
     dedupeKey,
+    // Set on run lifecycle events whose run is known; see `isDuplicateOfRun`.
+    runDedupeKey,
     createdAt: new Date().toISOString()
   };
 }
@@ -152,6 +205,20 @@ function resolveSessionName(event) {
   return normalizeSessionName(sessionsDb.getSessionName(event.sessionId, event.provider));
 }
 
+/**
+ * The session name a channel that posts outside CloudCLI may carry: only a
+ * name the user typed. Every automatic name (CloudCLI's placeholder from the
+ * first message, a provider's title, the runtime's `meta.sessionName`
+ * summary) is derived from what was said, so it is never sent off-device.
+ */
+function resolveUserSetSessionName(event) {
+  if (!event.sessionId || !event.provider || event.provider === 'system') {
+    return null;
+  }
+
+  return normalizeSessionName(sessionsDb.getUserSetSessionName(event.sessionId));
+}
+
 function buildNotificationPayload(event) {
   const normalizedEvent = normalizeNotificationSession(event);
   const CODE_MAP = {
@@ -230,11 +297,11 @@ const notificationChannels = [
     // preferences.channels, which the Settings client rewrites with only its
     // known keys. The channel sends run lifecycle events only.
     isEnabled: () => true,
-    // The dedupe window keeps a person from being pinged twice, but it also
-    // swallows a second run of the same session that ends the same way within
-    // 20 s. Each run reports its end once at the source, and receivers dedupe
-    // on the event id, so every run is sent.
-    bypassesDedupe: true,
+    // The per-session window would swallow a second run of the same session
+    // that ends the same way within 20 s, so the webhook only collapses one
+    // run reported twice; a run it cannot identify is always sent (receivers
+    // dedupe on the event id).
+    isDuplicate: ({ runDuplicate }) => runDuplicate === true,
     send: ({ userId, event }) => webhookNotificationsService.sendForEvent({ userId, event })
   },
   {
@@ -244,16 +311,19 @@ const notificationChannels = [
     // The Discord card has its own event choices (including every pending
     // decision), so the Event Types checkboxes above it do not filter it.
     ownsEventSelection: true,
-    // A person reads Discord, so it keeps the 20 s window that stops one
-    // event from pinging twice, as Web Push and desktop do. Pending decisions
-    // carry their request id in the dedupe key, so two different prompts are
-    // never collapsed.
-    bypassesDedupe: false,
+    // A person reads Discord, so one event never pings twice: a run's end is
+    // collapsed per run (back-to-back turns of one session each post), other
+    // events keep the 20 s window, as Web Push and desktop do. Pending
+    // decisions carry their request id in the dedupe key, so two different
+    // prompts are never collapsed.
+    isDuplicate: ({ duplicate, runDuplicate }) => runDuplicate ?? duplicate,
     send: ({ userId, event, payload }) => discordNotificationsService.sendForEvent({
       userId,
       event,
       agentName: PROVIDER_LABELS[event.provider] || null,
-      sessionName: payload.data.sessionName
+      // Not `payload.data.sessionName`: Web Push and desktop stay on the
+      // user's own devices, Discord does not.
+      sessionName: resolveUserSetSessionName(event)
     })
   }
 ];
@@ -274,11 +344,12 @@ function notifyUserIfEnabled({ userId, event }) {
   if (channels.length === 0) {
     return;
   }
-  const duplicate = isDuplicate(normalizedEvent);
+  const dedupe = { duplicate: isDuplicate(normalizedEvent), runDuplicate: isDuplicateOfRun(normalizedEvent) };
 
   const payload = buildNotificationPayload(normalizedEvent);
   for (const channel of channels) {
-    if (duplicate && !channel.bypassesDedupe) {
+    // Web Push and desktop keep the per-session 20 s window.
+    if (channel.isDuplicate ? channel.isDuplicate(dedupe) : dedupe.duplicate) {
       continue;
     }
     Promise.resolve(channel.send({ userId, event: normalizedEvent, payload })).catch((err) => {
@@ -295,7 +366,17 @@ function readDurationMeta(durationMs) {
   return typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {};
 }
 
-function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'completed', sessionName = null, durationMs = /** @type {number | undefined} */ (undefined) }) {
+/**
+ * The per-run dedupe key of a run lifecycle event, or null when its run is
+ * unknown. `runId` is optional: runtimes that do not know it leave it to the
+ * chat run registry lookup.
+ */
+function buildRunDedupeKey({ provider, sessionId, runId, suffix }) {
+  const resolvedRunId = readRunId({ provider, sessionId, runId });
+  return resolvedRunId ? `${provider}:run:${resolvedRunId}:${suffix}` : null;
+}
+
+function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'completed', sessionName = null, durationMs = /** @type {number | undefined} */ (undefined), runId = /** @type {string | null} */ (null) }) {
   notifyUserIfEnabled({
     userId,
     event: createNotificationEvent({
@@ -305,7 +386,8 @@ function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'co
       code: 'run.stopped',
       meta: { stopReason, sessionName, ...readDurationMeta(durationMs) },
       severity: 'info',
-      dedupeKey: `${provider}:run:stop:${sessionId || 'none'}:${stopReason}`
+      dedupeKey: `${provider}:run:stop:${sessionId || 'none'}:${stopReason}`,
+      runDedupeKey: buildRunDedupeKey({ provider, sessionId, runId, suffix: `stop:${stopReason}` })
     })
   });
 }
@@ -315,10 +397,10 @@ function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'co
  *
  * Uses the `stop` kind so it rides the existing "run stopped" preference rather
  * than needing a new opt-in that would default to off. No explicit dedupeKey, so
- * the default composite key collapses repeats inside the dedupe window (on the
- * channels that dedupe; the webhook sends each).
+ * the default composite key collapses repeats inside the dedupe window on Web
+ * Push and desktop; Discord and the webhook collapse per run.
  */
-function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, sessionName = null }) {
+function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, sessionName = null, runId = /** @type {string | null} */ (null) }) {
   notifyUserIfEnabled({
     userId,
     event: createNotificationEvent({
@@ -327,12 +409,13 @@ function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, ses
       kind: 'stop',
       code: 'run.background_completed',
       meta: { sessionName },
-      severity: 'info'
+      severity: 'info',
+      runDedupeKey: buildRunDedupeKey({ provider, sessionId, runId, suffix: 'background' })
     })
   });
 }
 
-function notifyRunFailed({ userId, provider, sessionId = null, error, sessionName = null, durationMs = /** @type {number | undefined} */ (undefined) }) {
+function notifyRunFailed({ userId, provider, sessionId = null, error, sessionName = null, durationMs = /** @type {number | undefined} */ (undefined), runId = /** @type {string | null} */ (null) }) {
   const errorMessage = normalizeErrorMessage(error);
 
   notifyUserIfEnabled({
@@ -344,7 +427,8 @@ function notifyRunFailed({ userId, provider, sessionId = null, error, sessionNam
       code: 'run.failed',
       meta: { error: errorMessage, sessionName, ...readDurationMeta(durationMs) },
       severity: 'error',
-      dedupeKey: `${provider}:run:error:${sessionId || 'none'}:${errorMessage}`
+      dedupeKey: `${provider}:run:error:${sessionId || 'none'}:${errorMessage}`,
+      runDedupeKey: buildRunDedupeKey({ provider, sessionId, runId, suffix: 'error' })
     })
   });
 }
@@ -355,5 +439,6 @@ export {
   notifyUserIfEnabled,
   notifyRunStopped,
   notifyRunFailed,
-  notifyBackgroundWorkCompleted
+  notifyBackgroundWorkCompleted,
+  setNotificationRunResolver
 };

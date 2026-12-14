@@ -240,3 +240,34 @@ test('a fork keeps the permission mode of the session it was branched from', asy
     assert.equal(sessionsDb.getSessionById('fork')?.permission_mode, 'plan');
   });
 });
+
+test('a session name counts as user-set only while it is the name the user typed', async () => {
+  await withIsolatedDatabase(async () => {
+    sessionsDb.createAppSession('named', 'claude', '/workspace/names', 'First words of the prompt');
+    assert.equal(sessionsDb.getUserSetSessionName('named'), null);
+
+    sessionsDb.updateSessionNameState('named', 'My refactor', false);
+    assert.equal(sessionsDb.getUserSetSessionName('named'), 'My refactor');
+    // The rename recorded in the transcript comes back from sync unchanged but automatic.
+    sessionsDb.updateSessionNameState('named', 'My refactor', true);
+    assert.equal(sessionsDb.getUserSetSessionName('named'), 'My refactor');
+    // Any other automatic name replaces it.
+    sessionsDb.updateSessionNameState('named', 'Provider summary', true);
+    assert.equal(sessionsDb.getUserSetSessionName('named'), null);
+    sessionsDb.updateSessionCustomName('named', 'Synced title');
+    assert.equal(sessionsDb.getUserSetSessionName('named'), null);
+    assert.equal(sessionsDb.getUserSetSessionName('missing'), null);
+
+    // Upgraded installs: names already known to be typed by the user are backfilled.
+    const { getConnection } = await import('@/modules/database/connection.js');
+    const { runMigrations } = await import('@/modules/database/migrations.js');
+    const db = getConnection();
+    sessionsDb.createAppSession('legacy-typed', 'codex', '/workspace/names', 'placeholder');
+    sessionsDb.updateSessionNameState('legacy-typed', 'Typed long ago', false);
+    sessionsDb.createAppSession('legacy-auto', 'codex', '/workspace/names', 'Prompt words');
+    db.exec('ALTER TABLE sessions DROP COLUMN user_custom_name');
+    runMigrations(db);
+    assert.equal(sessionsDb.getUserSetSessionName('legacy-typed'), 'Typed long ago');
+    assert.equal(sessionsDb.getUserSetSessionName('legacy-auto'), null);
+  });
+});

@@ -584,14 +584,42 @@ export const sessionsDb = {
    * Sets a session's name and whether session sync may replace it later.
    * `isAutomatic` is false for a name the user typed, true for CloudCLI's
    * placeholder or the provider's own title.
+   *
+   * A typed name is also kept in `user_custom_name`, which an automatic write
+   * leaves alone: renaming retitles the transcript and then records the same
+   * name as automatic, and that name is still the user's.
    */
   updateSessionNameState(sessionId: string, customName: string, isAutomatic: boolean): void {
     const db = getConnection();
     db.prepare(
       `UPDATE sessions
-       SET custom_name = ?, custom_name_auto = ?
+       SET custom_name = ?,
+           custom_name_auto = ?,
+           user_custom_name = CASE WHEN ? = 1 THEN user_custom_name ELSE ? END
        WHERE session_id = ?`
-    ).run(customName, isAutomatic ? 1 : 0, sessionId);
+    ).run(customName, isAutomatic ? 1 : 0, isAutomatic ? 1 : 0, customName, sessionId);
+  },
+
+  /**
+   * The session's current name when the user typed it, else null.
+   *
+   * Automatic names (CloudCLI's placeholder from the first message, a
+   * provider's title, a name sync replaced the user's with) are derived from
+   * the conversation, so channels that post outside CloudCLI must not send
+   * them. Used by the notification orchestrator for the Discord channel.
+   */
+  getUserSetSessionName(sessionId: string): string | null {
+    const db = getConnection();
+    const row = db
+      .prepare(
+        `SELECT custom_name, user_custom_name
+         FROM sessions
+         WHERE session_id = ?`
+      )
+      .get(sessionId) as { custom_name: string | null; user_custom_name: string | null } | undefined;
+
+    const name = row?.custom_name?.trim();
+    return name && row?.user_custom_name === row?.custom_name ? name : null;
   },
 
   /** Records the permission mode one session runs with, like `setSessionEffort`. */

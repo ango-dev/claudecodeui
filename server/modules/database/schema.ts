@@ -140,6 +140,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- user typed a name sync must keep; NULL for rows from before this column,
     -- which sync decides from the transcript the first time it sees them.
     custom_name_auto INTEGER,
+    -- The last name the user typed for this session, or NULL. Outbound
+    -- channels (Discord) show a session name only while \`custom_name\` still
+    -- equals it, because every automatic name is derived from what was said.
+    user_custom_name TEXT,
     project_path TEXT,
     jsonl_path TEXT,
     -- Model and reasoning effort this session runs with. Written when the user
@@ -176,6 +180,23 @@ CREATE TABLE IF NOT EXISTS app_config (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+`;
+
+/**
+ * The time each Antigravity history row was first given, per agy session.
+ *
+ * agy's `session/load` replay carries no timestamps, so the Antigravity
+ * sessions provider stamps each row once (from what the runtime saw live, or
+ * a plausible time) and serves the same time on every later load. `row_key`
+ * names a row by its content, not its position (see antigravity-history-times).
+ */
+export const ANTIGRAVITY_HISTORY_TIMES_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS antigravity_history_times (
+    provider_session_id TEXT NOT NULL,
+    row_key TEXT NOT NULL,
+    stamped_at TEXT NOT NULL,
+    PRIMARY KEY (provider_session_id, row_key)
 );
 `;
 
@@ -370,4 +391,6 @@ ${USER_PREFERENCES_TABLE_SCHEMA_SQL}
 ${SESSION_DRAFTS_TABLE_SCHEMA_SQL}
 
 ${SUPERSEDED_PROVIDER_SESSIONS_TABLE_SCHEMA_SQL}
+
+${ANTIGRAVITY_HISTORY_TIMES_TABLE_SCHEMA_SQL}
 `;

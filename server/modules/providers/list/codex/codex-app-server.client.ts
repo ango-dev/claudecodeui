@@ -93,6 +93,8 @@ type AppServerConnection = {
    * otherwise only learn the child is gone once its own timeout fires.
    */
   onExit: (handler: (reason: string) => void) => () => void;
+  /** The app-server's process id, null when the spawn failed. */
+  pid: number | null;
 };
 
 /**
@@ -290,7 +292,7 @@ async function withAppServer<T>(
     });
     child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} })}\n`);
 
-    return await run({ call, onNotification, onExit });
+    return await run({ call, onNotification, onExit, pid: child.pid ?? null });
   } catch (error) {
     if (error instanceof AppError && exitReason) {
       throw new AppError(`${error.message}${stderr ? ` — ${stderr.trim().split('\n').slice(-1)[0]}` : ''}`, {

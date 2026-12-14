@@ -255,7 +255,7 @@
         "cancelled": "Run stopped"
       },
       "includeNames": "Include project and session names",
-      "includeNamesNote": "Project and session names will be posted to Discord. Prompts, replies, tool input and output, and file contents are never sent.",
+      "includeNamesNote": "Project names, and session names you typed yourself, will be posted to Discord. Automatic session names come from your first message, so they are never sent. Prompts, replies, tool input and output, and file contents are never sent.",
       "excludeNamesNote": "Messages name only the agent and the event. Prompts, replies, tool input and output, and file contents are never sent.",
       "mentionLabel": "Mention me (optional)",
       "mentionPlaceholder": "Your Discord user ID",

@@ -26,6 +26,7 @@ import {
   notifyRunStopped as notifyRunStoppedJs,
   notifyUserIfEnabled,
   registerDesktopNotificationClient,
+  setNotificationRunResolver,
   unregisterDesktopNotificationClient,
 } from '@/modules/notifications/index.js';
 import {
@@ -286,6 +287,38 @@ test('runs of one session that end the same way inside the dedupe window each re
       assert.deepEqual(desktopCodes, ['run.stopped', 'run.stopped', 'run.failed']);
     } finally {
       unregisterDesktopNotificationClient(desktopSocket);
+      await receiver.close();
+    }
+  });
+});
+
+test('run events dedupe per run: back-to-back runs each reach the webhook, a run reported twice goes once', async () => {
+  await withDatabase(async (userId) => {
+    const receiver = await startReceiver();
+    let currentRunId = 'run-a';
+    setNotificationRunResolver((appSessionId: string) => (appSessionId === 'app-run-1' ? currentRunId : null));
+    try {
+      sessionsDb.createAppSession('app-run-1', 'claude', '/workspace/demo');
+      sessionsDb.assignProviderSessionId('app-run-1', 'claude-native-run-1');
+      webhookNotificationsService.saveConfig(userId, { url: receiver.url, allowHttp: true });
+
+      // The same end delivered twice (a runtime and its fallback both report it).
+      notifyRunStopped({ userId, provider: 'claude', sessionId: 'claude-native-run-1', stopReason: 'completed' });
+      notifyRunStopped({ userId, provider: 'claude', sessionId: 'app-run-1', stopReason: 'completed' });
+      // The next turn of the same session, seconds later.
+      currentRunId = 'run-b';
+      notifyRunStopped({ userId, provider: 'claude', sessionId: 'claude-native-run-1', stopReason: 'completed' });
+      // An explicit run id wins over the resolver.
+      notifyRunFailed({ userId, provider: 'claude', sessionId: 'app-run-1', error: 'boom', runId: 'run-c' });
+      notifyRunFailed({ userId, provider: 'claude', sessionId: 'app-run-1', error: 'boom', runId: 'run-c' });
+
+      await waitForHits(receiver, 3);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await webhookNotificationsService.waitForIdle();
+      const types = receiver.hits.map((hit) => JSON.parse(hit.body).type).sort();
+      assert.deepEqual(types, ['run.completed', 'run.completed', 'run.failed']);
+    } finally {
+      setNotificationRunResolver(null);
       await receiver.close();
     }
   });

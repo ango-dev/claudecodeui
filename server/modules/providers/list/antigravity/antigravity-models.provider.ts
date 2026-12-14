@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -24,10 +24,13 @@ import { buildDefaultProviderCurrentActiveModel, errorMessage } from '@/shared/u
  * agy has no model listing that works without a session, and its list depends
  * on the signed-in account's plan, so the catalog is read from agy itself:
  *
- * 1. `session/new` over ACP in an empty scratch directory, then
- *    `session/close`. Verified against agy 1.5.19: a session that was never
- *    prompted is not listed by `session/list`, so this leaves nothing in the
- *    user's conversation list. Its result names every model with the effort
+ * 1. A session over ACP in an empty scratch directory. agy keeps every
+ *    session it creates, prompted or not (`agy conversations list` shows it
+ *    as "(untitled)", though `session/list` does not), and agy 1.5.30 has no
+ *    `session/close` or delete, so the first lookup creates one probe session
+ *    and every later lookup resumes it (`session/resume`); its id is kept in
+ *    the scratch directory, per home. Only a probe session agy no longer has
+ *    is replaced. The result names every model with the effort
  *    baked in (`gemini-4-neon-high`) and a `model` config option naming the
  *    families (`gemini-4-neon`), which is how the picker shows them: one row
  *    per family, with the family's levels as reasoning effort.
@@ -35,8 +38,9 @@ import { buildDefaultProviderCurrentActiveModel, errorMessage } from '@/shared/u
  * 3. A fixed list of what agy 1.5.19 offered a Google AI Pro account, when
  *    agy is not installed or not signed in, so the picker is never empty.
  *
- * The answer is cached for ten minutes (thirty seconds after a failure) per
- * home directory, the scope agy keeps its sign-in in.
+ * The answer is cached for six hours (thirty seconds after a failure) per
+ * home directory, the scope agy keeps its sign-in in; an explicit refresh
+ * (`refreshSupportedModels`) asks agy again.
  */
 
 /** Reasoning-effort levels agy encodes as model id suffixes, weakest first. */
@@ -45,7 +49,7 @@ const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 const EFFORT_SUFFIX_PATTERN = /^(.+)-(low|medium|high|xhigh|max)$/;
 const EFFORT_LABEL_SUFFIX_PATTERN = /\s*\((low|medium|high|xhigh|max)\)\s*$/i;
 
-const CATALOG_TTL_MS = 10 * 60_000;
+const CATALOG_TTL_MS = 6 * 60 * 60_000;
 const FAILURE_TTL_MS = 30_000;
 const MODELS_COMMAND_TIMEOUT_MS = 30_000;
 
@@ -207,6 +211,61 @@ export const ANTIGRAVITY_PREDEFINED_MODELS: ProviderModelsDefinition = buildAnti
   currentModelId: `${FALLBACK_DEFAULT_FAMILY}-high`,
 });
 
+const SCRATCH_DIR = path.join(os.tmpdir(), 'cloudcli-antigravity-models');
+const PROBE_SESSIONS_FILE = path.join(SCRATCH_DIR, 'probe-sessions.json');
+
+/** The probe session ids kept per home directory. */
+async function readProbeSessions(): Promise<Record<string, string>> {
+  try {
+    const parsed = JSON.parse(await readFile(PROBE_SESSIONS_FILE, 'utf8')) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, string> : {};
+  } catch {
+    return {};
+  }
+}
+
+async function rememberProbeSession(home: string, sessionId: string): Promise<void> {
+  try {
+    const sessions = await readProbeSessions();
+    sessions[home] = sessionId;
+    await writeFile(PROBE_SESSIONS_FILE, JSON.stringify(sessions));
+  } catch (error) {
+    console.warn('[Antigravity] Could not keep the model probe session id:', errorMessage(error));
+  }
+}
+
+/** Reads agy's session state for the model list from the kept probe session, or a new one. */
+async function readProbeSessionState(home: string): Promise<AntigravitySessionState> {
+  const keptSessionId = (await readProbeSessions())[home];
+  return withAntigravityAcp({ cwd: SCRATCH_DIR }, async (connection) => {
+    if (typeof keptSessionId === 'string' && keptSessionId) {
+      try {
+        const resumed = parseAntigravitySessionState(await connection.request('session/resume', {
+          sessionId: keptSessionId,
+          cwd: SCRATCH_DIR,
+          mcpServers: [],
+        }, { timeoutMs: 90_000 }));
+        if (resumed.availableModels.length > 0) {
+          return resumed;
+        }
+      } catch (error) {
+        if (isAntigravityAuthRequiredError(error)) {
+          throw error;
+        }
+        // agy no longer has it (its conversations were cleaned): make another.
+      }
+    }
+    const created = parseAntigravitySessionState(await connection.request('session/new', {
+      cwd: SCRATCH_DIR,
+      mcpServers: [],
+    }, { timeoutMs: 90_000 }));
+    if (created.sessionId) {
+      await rememberProbeSession(home, created.sessionId);
+    }
+    return created;
+  });
+}
+
 async function discoverCatalog(home: string): Promise<CachedCatalog> {
   const fallback = (): CachedCatalog => ({
     home,
@@ -224,16 +283,8 @@ async function discoverCatalog(home: string): Promise<CachedCatalog> {
   try {
     // An empty directory of its own, so agy finds no project customizations
     // to load for a session nobody prompts.
-    const scratchDir = path.join(os.tmpdir(), 'cloudcli-antigravity-models');
-    await mkdir(scratchDir, { recursive: true });
-    const state = await withAntigravityAcp({ cwd: scratchDir }, async (connection) => {
-      const result = await connection.request('session/new', { cwd: scratchDir, mcpServers: [] }, { timeoutMs: 90_000 });
-      const parsed = parseAntigravitySessionState(result);
-      if (parsed.sessionId) {
-        await connection.request('session/close', { sessionId: parsed.sessionId }, { timeoutMs: 10_000 }).catch(() => undefined);
-      }
-      return parsed;
-    });
+    await mkdir(SCRATCH_DIR, { recursive: true });
+    const state = await readProbeSessionState(home);
     if (state.availableModels.length > 0) {
       return {
         home,
@@ -264,9 +315,9 @@ async function discoverCatalog(home: string): Promise<CachedCatalog> {
   return fallback();
 }
 
-async function loadCatalog(): Promise<CachedCatalog> {
+async function loadCatalog({ force = false }: { force?: boolean } = {}): Promise<CachedCatalog> {
   const home = os.homedir();
-  if (cachedCatalog && cachedCatalog.home === home && cachedCatalog.expiresAt > Date.now()) {
+  if (!force && cachedCatalog && cachedCatalog.home === home && cachedCatalog.expiresAt > Date.now()) {
     return cachedCatalog;
   }
   inFlightDiscovery ??= discoverCatalog(home)
@@ -303,6 +354,12 @@ export function syncAntigravityModelCatalogWithSignIn(authenticated: boolean): v
 export class AntigravityProviderModels implements IProviderModels {
   async getSupportedModels(): Promise<ProviderModelsDefinition> {
     const { catalog } = await loadCatalog();
+    return { OPTIONS: catalog.OPTIONS.map((option) => ({ ...option })), DEFAULT: catalog.DEFAULT };
+  }
+
+  /** Asks agy again, past the cache: the model picker's explicit refresh. */
+  async refreshSupportedModels(): Promise<ProviderModelsDefinition> {
+    const { catalog } = await loadCatalog({ force: true });
     return { OPTIONS: catalog.OPTIONS.map((option) => ({ ...option })), DEFAULT: catalog.DEFAULT };
   }
 

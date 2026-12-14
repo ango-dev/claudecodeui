@@ -1,6 +1,7 @@
 import type { Database } from 'better-sqlite3';
 
 import {
+  ANTIGRAVITY_HISTORY_TIMES_TABLE_SCHEMA_SQL,
   APP_CONFIG_TABLE_SCHEMA_SQL,
   LAST_SCANNED_AT_SQL,
   NOTIFICATION_CHANNEL_ENDPOINTS_TABLE_SCHEMA_SQL,
@@ -467,6 +468,22 @@ const addSessionNameAutoColumn = (db: Database): void => {
 };
 
 /**
+ * Adds `user_custom_name`, the last name the user typed for a session.
+ *
+ * Backfilled once, when the column is created, from the rows whose current
+ * name is already known to be the user's (`custom_name_auto = 0`). Rows whose
+ * origin is unknown stay NULL, so their names are treated as automatic.
+ */
+const addSessionUserCustomNameColumn = (db: Database): void => {
+  const columnNames = getTableInfo(db, 'sessions').map((column) => column.name);
+  if (columnNames.includes('user_custom_name')) {
+    return;
+  }
+  addColumnToTableIfNotExists(db, 'sessions', columnNames, 'user_custom_name', 'TEXT');
+  db.exec('UPDATE sessions SET user_custom_name = custom_name WHERE custom_name_auto = 0 AND custom_name IS NOT NULL');
+};
+
+/**
  * Adds the `model` column that records which model each session runs with.
  *
  * Left NULL for pre-existing rows on purpose: the model resolver falls back to
@@ -605,6 +622,7 @@ export const runMigrations = (db: Database) => {
     db.exec(USER_PREFERENCES_TABLE_SCHEMA_SQL);
     db.exec(SESSION_DRAFTS_TABLE_SCHEMA_SQL);
     db.exec(SUPERSEDED_PROVIDER_SESSIONS_TABLE_SCHEMA_SQL);
+    db.exec(ANTIGRAVITY_HISTORY_TIMES_TABLE_SCHEMA_SQL);
     addSupersededTranscriptPathColumn(db);
     addSupersededReasonColumn(db);
 
@@ -620,6 +638,7 @@ export const runMigrations = (db: Database) => {
     addSessionPermissionModeColumn(db);
     addForkedFromSessionIdColumn(db);
     addSessionNameAutoColumn(db);
+    addSessionUserCustomNameColumn(db);
     // Create after legacy session-table repairs so the foreign key names the canonical app id.
     db.exec(SESSION_PINS_TABLE_SCHEMA_SQL);
     ensureProjectsForSessionPaths(db);

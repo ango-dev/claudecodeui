@@ -62,6 +62,15 @@ export interface IProviderRuntime {
    */
   listHeldProcesses?(): Array<{ sessionId: string; heldSince: number }>;
   /**
+   * The operating-system processes the runtime started for each session and
+   * has running now (the agent CLI it talks to), by session id. Lets the
+   * running-sessions list tie a process seen on the machine to its CloudCLI
+   * session, so a tool such as the Agents plugin stops it through
+   * CloudCLI instead of by signal. Only runtimes that own such a process
+   * implement it.
+   */
+  listProcesses?(): Array<{ sessionId: string; processIds: number[] }>;
+  /**
    * Stops one outstanding background task. Resolves false when the session has
    * no live process or that process is not tracking the task — it already
    * settled, or the id was never one of its own. Rejects when the stop does
@@ -233,8 +242,9 @@ export interface IProviderModels {
   /**
    * Rebuilds a catalog that the adapter lists from outside the source tree,
    * and returns it. Only adapters with such a catalog implement it: Claude and
-   * Codex while their CLI runs on Amazon Bedrock. The Providers service falls
-   * back to `getSupportedModels()` for the rest.
+   * Codex while their CLI runs on Amazon Bedrock, and Antigravity, which asks
+   * agy again past its cache. The Providers service falls back to
+   * `getSupportedModels()` for the rest.
    */
   refreshSupportedModels?(): Promise<ProviderModelsDefinition>;
 

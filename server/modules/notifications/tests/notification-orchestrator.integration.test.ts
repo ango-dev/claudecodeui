@@ -19,6 +19,7 @@ import {
   notifyRunFailed as notifyRunFailedJs,
   notifyRunStopped as notifyRunStoppedJs,
   notifyUserIfEnabled,
+  setNotificationRunResolver,
 } from '@/modules/notifications/index.js';
 import {
   createDiscordNotificationsService,
@@ -130,7 +131,8 @@ test('discord: run events and pending decisions reach the channel with agent, pr
   await withDiscord(t, async ({ userId, posted, notifier }) => {
     sessionsDb.createAppSession('app-session-7', 'antigravity', '/workspace/payments');
     sessionsDb.assignProviderSessionId('app-session-7', 'agy-native-7');
-    sessionsDb.updateSessionCustomName('app-session-7', 'Refund flow');
+    // A name the user typed; automatic names never leave CloudCLI.
+    sessionsDb.updateSessionNameState('app-session-7', 'Refund flow', false);
     notifier.saveConfig(userId, { url: DISCORD_URL });
 
     notifyRunStopped({ userId, provider: 'antigravity', sessionId: 'agy-native-7', stopReason: 'completed', sessionName: 'Refund flow' });
@@ -153,7 +155,9 @@ test('discord: run events and pending decisions reach the channel with agent, pr
     assert.equal(field('Run finished', 'Session'), 'Refund flow');
     assert.equal(field('Run failed', 'Agent'), 'Codex');
     assert.equal(field('Approval needed', 'Tool'), 'Bash');
-    assert.equal(field('Approval needed', 'Session'), 'Needs approval');
+    // The runtime's own summary of the session is never posted.
+    assert.equal(field('Approval needed', 'Session'), undefined);
+    assert.doesNotMatch(posted.map((entry) => entry.body).join('\n'), /Needs approval|Codex run|Claude bg/);
     assert.doesNotMatch(posted.map((entry) => entry.body).join('\n'), /stack trace with secrets/);
   });
 });
@@ -203,5 +207,73 @@ test('discord: the mention rides on decisions and failures only', async (t) => {
       'Run failed': '<@187654321098765432>',
       'Run finished': null,
     });
+  });
+});
+
+test('discord: a session name derived from the prompt is never posted, a name the user typed is', async (t) => {
+  await withDiscord(t, async ({ userId, posted, notifier }) => {
+    notifier.saveConfig(userId, { url: DISCORD_URL });
+    // A new chat is named from its first message.
+    sessionsDb.createAppSession('app-auto', 'claude', '/workspace/payments', 'Reply with exactly this secret line');
+    // The provider's own title replaced the placeholder: still automatic.
+    sessionsDb.createAppSession('app-titled', 'claude', '/workspace/payments', 'Count from one to sixty');
+    sessionsDb.updateSessionNameState('app-titled', 'Counting to sixty', true);
+    // Renamed by the user, then the rename recorded in the transcript and
+    // followed by sync (same name, now automatic): still the user's name.
+    sessionsDb.createAppSession('app-renamed', 'claude', '/workspace/payments', 'Another private prompt');
+    sessionsDb.updateSessionNameState('app-renamed', 'Billing work', false);
+    sessionsDb.updateSessionNameState('app-renamed', 'Billing work', true);
+    // Renamed by the user, later replaced by a provider title: no longer the user's.
+    sessionsDb.createAppSession('app-replaced', 'claude', '/workspace/payments', 'Yet another prompt');
+    sessionsDb.updateSessionNameState('app-replaced', 'Old name', false);
+    sessionsDb.updateSessionNameState('app-replaced', 'Summary of what was said', true);
+
+    for (const sessionId of ['app-auto', 'app-titled', 'app-renamed', 'app-replaced']) {
+      // The runtime passes its prompt-derived summary along; it must not be used.
+      notifyRunStopped({ userId, provider: 'claude', sessionId, stopReason: 'completed', sessionName: 'Reply with exactly this secret line' });
+    }
+    await settle(notifier);
+
+    assert.equal(posted.length, 4);
+    const sessionFields = posted.map((entry) => entry.fields.find((field) => field.name === 'Session')?.value ?? null);
+    assert.deepEqual(sessionFields.sort(), ['Billing work', null, null, null]);
+    const bodies = posted.map((entry) => entry.body).join('\n');
+    assert.doesNotMatch(bodies, /secret line|Counting to sixty|Summary of what was said|Old name|prompt/);
+    // The project name is still posted: it is the folder (or the user's name for it).
+    assert.ok(posted.every((entry) => entry.fields.some((field) => field.name === 'Project' && field.value === 'payments')));
+  });
+});
+
+test('web push payload keeps the session name: it stays on the user\'s own devices', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-local', 'claude', '/workspace/demo', 'Fix the login bug');
+    const payload = buildNotificationPayload({
+      provider: 'claude', sessionId: 'app-local', kind: 'stop', code: 'run.stopped', meta: { stopReason: 'completed' },
+    });
+    assert.equal(payload.title, 'Fix the login bug');
+  });
+});
+
+test('discord: back-to-back runs of one session each post "Run finished"; one run reported twice posts once', async (t) => {
+  await withDiscord(t, async ({ userId, posted, notifier }) => {
+    notifier.saveConfig(userId, { url: DISCORD_URL });
+    sessionsDb.createAppSession('app-turns', 'codex', '/workspace/payments');
+    let currentRunId = 'run-1';
+    setNotificationRunResolver((appSessionId: string) => (appSessionId === 'app-turns' ? currentRunId : null));
+    try {
+      notifyRunStopped({ userId, provider: 'codex', sessionId: 'app-turns', stopReason: 'completed' });
+      notifyRunStopped({ userId, provider: 'codex', sessionId: 'app-turns', stopReason: 'completed' });
+      currentRunId = 'run-2';
+      notifyRunStopped({ userId, provider: 'codex', sessionId: 'app-turns', stopReason: 'completed' });
+      currentRunId = 'run-3';
+      notifyRunStopped({ userId, provider: 'codex', sessionId: 'app-turns', stopReason: 'completed' });
+      // No run known (a session the chat registry never saw): the session window still applies.
+      notifyRunStopped({ userId, provider: 'codex', sessionId: 'no-run', stopReason: 'completed' });
+      notifyRunStopped({ userId, provider: 'codex', sessionId: 'no-run', stopReason: 'completed' });
+      await settle(notifier);
+      assert.deepEqual(posted.map((entry) => entry.title), ['Run finished', 'Run finished', 'Run finished', 'Run finished']);
+    } finally {
+      setNotificationRunResolver(null);
+    }
   });
 });

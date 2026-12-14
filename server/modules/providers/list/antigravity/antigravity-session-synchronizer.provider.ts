@@ -7,7 +7,10 @@ import {
   withAntigravityAcp,
 } from '@/modules/providers/list/antigravity/antigravity-acp.client.js';
 import { resolveAntigravityCli } from '@/modules/providers/list/antigravity/antigravity-cli.js';
-import { invalidateAntigravityHistory } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
+import {
+  invalidateAntigravityHistory,
+  isAntigravityHistoryLoadEcho,
+} from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
 import type { AnyRecord } from '@/shared/types.js';
 import {
@@ -117,6 +120,10 @@ export class AntigravitySessionSynchronizer implements IProviderSessionSynchroni
       return null;
     }
     const providerSessionId = match[1];
+    // CloudCLI's own history load opening the store: nothing changed.
+    if (isAntigravityHistoryLoadEcho(providerSessionId)) {
+      return null;
+    }
     invalidateAntigravityHistory(providerSessionId);
 
     const reuse = this.lastList && Date.now() - this.lastList.at < FILE_SYNC_REUSE_MS && this.lastList.sessions;

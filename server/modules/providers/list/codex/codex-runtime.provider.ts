@@ -156,6 +156,8 @@ type ActiveCodexSession = {
   turnEnded: boolean;
   cwd: string;
   call: AppServerCall | null;
+  /** The turn's app-server process id, once it runs. */
+  processId?: number | null;
   /** Asks Codex to stop the turn and waits (briefly) for it to report so. */
   interrupt: (() => Promise<void>) | null;
   /** Sends a frame on the run's stream (the steer echo). */
@@ -914,7 +916,8 @@ async function queryCodex(
       return;
     }
 
-    await codexAppServer.connect(async ({ call, onNotification, onExit }) => {
+    await codexAppServer.connect(async ({ call, onNotification, onExit, pid }) => {
+      session.processId = pid;
       session.call = call;
 
       let resolveTurn!: () => void;
@@ -1414,9 +1417,21 @@ async function askCodexSideQuestion(
  * /api/agent runs, steers messages into a running turn, answers side
  * questions, and routes the chat's permission answers.
  */
+/** The app-server each running turn talks to, by the session id it runs under. */
+function listCodexProcesses(): Array<{ sessionId: string; processIds: number[] }> {
+  const processes: Array<{ sessionId: string; processIds: number[] }> = [];
+  for (const [sessionId, session] of activeCodexSessions) {
+    if (session.status === 'running' && session.processId) {
+      processes.push({ sessionId, processIds: [session.processId] });
+    }
+  }
+  return processes;
+}
+
 export const codexRuntime = {
   run: queryCodex,
   abort: abortCodexSession,
+  listProcesses: listCodexProcesses,
   steer: steerCodexTurn,
   askSideQuestion: askCodexSideQuestion,
   permissions: {

@@ -297,6 +297,11 @@ export class AntigravityAcpConnection {
    * The ACP handshake. Advertises no client capabilities: agy reads and
    * writes files and runs commands itself, under its own permission rules.
    */
+  /** The agy process id while it runs, else null. Read by the runtime's process listing. */
+  get pid(): number | null {
+    return this.processExited ? null : this.child.pid ?? null;
+  }
+
   initialize(): Promise<AnyRecord> {
     return this.request<AnyRecord>('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,

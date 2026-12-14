@@ -285,3 +285,29 @@ test('the synchronizer indexes listed sessions into the app row the runtime boun
   // Full listings are throttled.
   assert.equal(await synchronizer.synchronize(), 0);
 });
+
+// Loading a history opens agy's store for that conversation, which creates and
+// touches its -shm/-wal files. The watcher reported those as changes: the
+// cached history was dropped and agy asked for a listing, and a client that
+// refetched on the change loaded the history again, starting yet more agy
+// processes for one reload.
+test('a history load does not echo back through the watcher as a change', async () => {
+  const logPath = env.useScenario({ prompts: [[{ type: 'text', chunks: ['hi'] }]] });
+  const sessionId = await createPromptedSession();
+  const provider = new AntigravitySessionsProvider();
+  const synchronizer = new AntigravitySessionSynchronizer();
+  const storeFile = (suffix: string) => path.join(env.home, '.gemini', 'antigravity-cli', 'conversations', `${sessionId}.db${suffix}`);
+  const countListings = async () => (await env.readLog(logPath)).filter((entry) => entry.received?.method === 'session/list').length;
+  try {
+    await provider.fetchHistory('app-echo', { providerSessionId: sessionId, projectPath: env.projectDir, limit: null });
+    const listingsBefore = await countListings();
+    for (const suffix of ['-shm', '-wal', '']) {
+      assert.equal(await synchronizer.synchronizeFile(storeFile(suffix)), null);
+    }
+    assert.equal(await countListings(), listingsBefore, 'no listing for our own load');
+    await provider.fetchHistory('app-echo', { providerSessionId: sessionId, projectPath: env.projectDir, limit: null });
+    assert.equal(await countLoads(logPath), 1, 'the cached history was kept');
+  } finally {
+    invalidateAntigravityHistory(sessionId);
+  }
+});

@@ -11,6 +11,21 @@ const runningPlugins = new Map();
 // Map<pluginName, Promise<port>> — in-flight start operations
 const startingPlugins = new Map();
 
+// Network, locale and time-zone settings passed to plugin servers; see buildPluginEnv.
+const PLUGIN_NETWORK_ENV_KEYS = [
+  'HTTPS_PROXY', 'https_proxy',
+  'HTTP_PROXY', 'http_proxy',
+  'NO_PROXY', 'no_proxy',
+  'ALL_PROXY', 'all_proxy',
+  'NODE_USE_ENV_PROXY',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'REQUESTS_CA_BUNDLE',
+  'LANG',
+  'TZ',
+];
+
 /**
  * Build the environment handed to a plugin server subprocess.
  *
@@ -21,14 +36,39 @@ const startingPlugins = new Map();
  * site-packages and fails to import; SystemRoot, PATHEXT and TEMP are needed to
  * resolve system DLLs, executable extensions and a temp directory. None of
  * these carry secrets, so the ones that are set get passed straight through.
+ *
+ * The standard network settings are passed too, so a plugin that calls an
+ * outside service works where the host does: behind a proxy (HTTPS_PROXY,
+ * HTTP_PROXY, NO_PROXY, ALL_PROXY, in either case, and NODE_USE_ENV_PROXY,
+ * which makes Node's fetch honour them) or with a custom CA (NODE_EXTRA_CA_CERTS,
+ * SSL_CERT_FILE, SSL_CERT_DIR, REQUESTS_CA_BUNDLE). LANG and TZ keep its
+ * dates and text in the host's locale. A proxy URL is passed as the operator
+ * set it, including any credentials in it, since the plugin cannot reach the
+ * proxy without them. API keys, tokens and every other variable stay out.
+ * NODE_USE_ENV_PROXY defaults to 1 while a proxy is set, so fetch() uses it.
+ *
+ * Exported for the plugin process tests.
  */
-function buildPluginEnv(name) {
+export function buildPluginEnv(name) {
   const env = {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     NODE_ENV: process.env.NODE_ENV || 'production',
     PLUGIN_NAME: name,
   };
+
+  for (const key of PLUGIN_NETWORK_ENV_KEYS) {
+    if (process.env[key] !== undefined) {
+      env[key] = process.env[key];
+    }
+  }
+  // Node's own fetch ignores the proxy variables unless NODE_USE_ENV_PROXY is
+  // set (Node 22.21+, 24.5+), so a plugin calling fetch() would go around the
+  // proxy the operator configured. An explicit value from the host wins.
+  const hasProxy = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'].some((key) => Boolean(process.env[key]));
+  if (hasProxy && env.NODE_USE_ENV_PROXY === undefined) {
+    env.NODE_USE_ENV_PROXY = '1';
+  }
 
   if (process.platform === 'win32') {
     const WINDOWS_ESSENTIALS = [

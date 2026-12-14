@@ -28,6 +28,9 @@ import { AppError } from '@/shared/utils.js';
  * picks the events (including every kind of pending decision: tool
  * approvals, questions, plan reviews and other prompts the chat waits on),
  * whether project and session names are included, and an optional mention.
+ * A session name is only ever one the user typed: automatic names come from
+ * the first message or the provider's summary of the chat, so sessions
+ * without a typed name go out without a Session field.
  *
  * Delivery shares the webhook channel's machinery (outbound-delivery.service):
  * guarded connect, no redirects, a time budget per attempt, an in-flight cap.
@@ -875,7 +878,8 @@ export function createDiscordNotificationsService(overrides: Partial<DiscordNoti
      * Orchestrator entry point. Returns without I/O for events the owner did
      * not choose and when no enabled webhook exists; otherwise starts the
      * delivery in the background. Never throws and the returned promise never
-     * rejects. `agentName` and `sessionName` come resolved from the orchestrator.
+     * rejects. `agentName` and `sessionName` come resolved from the orchestrator,
+     * which passes a session name only when the user typed it.
      */
     sendForEvent({ userId, event, agentName = null, sessionName = null }: {
       userId: number;

@@ -202,7 +202,7 @@ test('history pages are sliced from the cached full transcript and see appended 
  * the running-sessions list without an SDK run behind it.
  */
 async function withProviders(
-  runtimes: Partial<Record<'claude' | 'codex', IProvider['runtime']>>,
+  runtimes: Partial<Record<'claude' | 'codex' | 'antigravity', IProvider['runtime']>>,
   runTest: () => void | Promise<void>,
 ): Promise<void> {
   const realListProviders = providerRegistry.listProviders;
@@ -384,6 +384,7 @@ test('running sessions report a turn driven by the Claude CLI', { concurrency: f
             lastSeq: 0,
             canInterrupt: false,
             statusText: 'Running in the Claude CLI',
+            providerSessionId: 'claude-native-1',
           }]);
         },
       ),
@@ -456,5 +457,43 @@ test('an unreadable registry never fails the running-sessions poll', { concurren
         );
       },
     );
+  });
+});
+
+// The Agents plugin sees agent processes by pid. Without a way to tie a
+// process to its CloudCLI session it could only signal it, and the chat then
+// showed the turn as crashed ("agy stopped unexpectedly").
+test('running sessions name the provider session and the processes the runtime started for them', { concurrency: false }, async () => {
+  await withIsolatedDatabase(async () => {
+    sessionsDb.createAppSession('agy-session', 'antigravity', '/tmp/running-project');
+    sessionsDb.assignProviderSessionId('agy-session', 'agy-native-1');
+    const run = chatRunRegistry.startRun({
+      appSessionId: 'agy-session', provider: 'antigravity', providerSessionId: 'agy-native-1', connection: null, userId: null,
+    });
+    assert.ok(run);
+    try {
+      await withClaudeCliRegistry([], async () => await withProviders(
+        {
+          antigravity: {
+            run: async () => undefined,
+            abort: () => false,
+            listProcesses: () => [{ sessionId: 'agy-session', processIds: [4242] }],
+          },
+        },
+        async () => {
+          const [entry] = await sessionsService.listRunningSessions();
+          assert.deepEqual(entry, {
+            sessionId: 'agy-session',
+            provider: 'antigravity',
+            startedAt: run.startedAt,
+            lastSeq: 0,
+            providerSessionId: 'agy-native-1',
+            processIds: [4242],
+          });
+        },
+      ));
+    } finally {
+      chatRunRegistry.completeRunIfCurrent(run, { exitCode: 0 });
+    }
   });
 });

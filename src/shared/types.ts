@@ -1480,6 +1480,23 @@ export type PluginSessionStopResult =
     error: string;
   };
 
+/**
+ * One session a plugin's `listRunningSessions()` reports as working: CloudCLI's `sessionId`, the agent's own
+ * `providerSessionId` once known, and `processIds`, the agent processes CloudCLI started for it and has running (agy,
+ * a Codex app-server). A plugin that sees processes on the machine maps a pid to its session with them and stops it
+ * with `stopSession`. `background` marks work that outlived its turn; `canStop` is false when there is no turn here
+ * to stop (background work, or a turn run in the Claude CLI outside CloudCLI).
+ */
+export type PluginRunningSession = {
+  sessionId: string;
+  provider: string;
+  providerSessionId: string | null;
+  processIds: number[];
+  startedAt: number | null;
+  background: boolean;
+  canStop: boolean;
+};
+
 // ---------------------------
 
 //----------------- PRD EDITOR ------------

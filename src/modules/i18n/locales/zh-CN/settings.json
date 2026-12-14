@@ -247,7 +247,7 @@
         "cancelled": "运行已停止"
       },
       "includeNames": "包含项目和会话名称",
-      "includeNamesNote": "项目和会话名称将发送到 Discord。绝不会发送提示词、回复、工具输入输出或文件内容。",
+      "includeNamesNote": "项目名称以及你亲自输入的会话名称将发送到 Discord。自动生成的会话名称来自你的第一条消息，因此绝不会发送。绝不会发送提示词、回复、工具输入输出或文件内容。",
       "excludeNamesNote": "消息只包含代理名称和事件。绝不会发送提示词、回复、工具输入输出或文件内容。",
       "mentionLabel": "提及我（可选）",
       "mentionPlaceholder": "您的 Discord 用户 ID",

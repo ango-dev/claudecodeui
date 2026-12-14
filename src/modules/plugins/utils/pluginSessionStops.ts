@@ -1,5 +1,5 @@
 import { api, readApiErrorMessage } from '@/shared/api';
-import type { PluginSessionStopOptions, PluginSessionStopResult } from '@/shared/types';
+import type { PluginRunningSession, PluginSessionStopOptions, PluginSessionStopResult } from '@/shared/types';
 
 type StopFailureStatus = Extract<PluginSessionStopResult, { ok: false }>['status'];
 
@@ -78,5 +78,41 @@ export async function stopPluginBackgroundTask(
     return await readStopResponse(response, sessionId.trim());
   } catch (error) {
     return { ok: false, status: 'error', sessionId: null, error: error instanceof Error ? error.message : 'Request failed' };
+  }
+}
+
+/** One entry of the running-sessions route as a plugin sees it, or null for a malformed one. */
+function readRunningSession(value: unknown): PluginRunningSession | null {
+  const entry = value as Record<string, unknown> | null;
+  if (!entry || typeof entry.sessionId !== 'string' || typeof entry.provider !== 'string') return null;
+  const processIds = Array.isArray(entry.processIds)
+    ? entry.processIds.filter((pid): pid is number => Number.isInteger(pid) && (pid as number) > 0)
+    : [];
+  return {
+    sessionId: entry.sessionId,
+    provider: entry.provider,
+    providerSessionId: typeof entry.providerSessionId === 'string' ? entry.providerSessionId : null,
+    processIds,
+    startedAt: typeof entry.startedAt === 'number' ? entry.startedAt : null,
+    background: entry.background === true,
+    canStop: entry.canInterrupt !== false,
+  };
+}
+
+/**
+ * What plugin UIs get as `listRunningSessions()`: the sessions working right now, each with the agent processes
+ * CloudCLI started for it, so a plugin that lists processes (the Agents tab) can tell which session a pid belongs to
+ * and stop it with `stopSession` rather than by signal. Resolves to an empty list when the host cannot answer; never
+ * rejects. Used by the plugins module's tab host (PluginTabContent).
+ */
+export async function listPluginRunningSessions(): Promise<PluginRunningSession[]> {
+  try {
+    const response = await api.runningSessions();
+    if (!response.ok) return [];
+    const body = await response.json().catch(() => null) as { data?: { sessions?: unknown } } | null;
+    const sessions = Array.isArray(body?.data?.sessions) ? body.data.sessions : [];
+    return sessions.map(readRunningSession).filter((entry): entry is PluginRunningSession => entry !== null);
+  } catch {
+    return [];
   }
 }
