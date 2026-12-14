@@ -2,14 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
-import { MCP_GLOBAL_SUPPORTED_TRANSPORTS, MCP_PROVIDER_NAMES, MCP_SUPPORTED_SCOPES } from '@/shared/constants';
-import type { McpFormState, McpProject, McpProvider, McpScope, McpTransport, ProviderMcpServer, UpsertProviderMcpServerPayload } from '@/shared/types';
+import { MCP_ALL_AGENTS_CAPABILITIES, MCP_PROVIDER_NAMES } from '@/shared/constants';
+import type { AgentMcpCapabilities, McpFormState, McpProject, McpProvider, McpScope, McpTransport, ProviderMcpServer, UpsertProviderMcpServerPayload } from '@/shared/types';
 import {
   createMcpPayloadFromForm,
   getErrorMessage,
   getProjectPath,
   isMcpScope,
   isMcpTransport,
+  mcpPayloadOptions,
+  supportedMcpScopes,
 } from '@/modules/mcp/utils/mcpFormatting';
 import { confirmDialog } from '@/shared/ui';
 
@@ -288,6 +290,8 @@ const replaceScopedServers = (
 
 type UseMcpServersArgs = {
   selectedProvider: McpProvider;
+  /** The agent's MCP capabilities from the server's matrix: which scopes to list, what a payload may carry. */
+  capabilities: AgentMcpCapabilities;
   currentProjects: McpProject[];
 };
 
@@ -301,7 +305,7 @@ type McpServerFormState =
   | { scope: 'global'; editingServer: null }
   | null;
 
-export function useMcpServers({ selectedProvider, currentProjects }: UseMcpServersArgs) {
+export function useMcpServers({ selectedProvider, capabilities, currentProjects }: UseMcpServersArgs) {
   const { t } = useTranslation('settings');
   const [servers, setServers] = useState<ProviderMcpServer[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -342,7 +346,7 @@ export function useMcpServers({ selectedProvider, currentProjects }: UseMcpServe
     setIsLoadingProjectScopes(false);
     setLoadError(null);
 
-    const supportedScopes = MCP_SUPPORTED_SCOPES[selectedProvider];
+    const supportedScopes = supportedMcpScopes(capabilities);
     let nextServers: ProviderMcpServer[] = cachedEntry && !options.force ? cachedEntry.servers : [];
     let firstError: string | null = null;
 
@@ -414,7 +418,7 @@ export function useMcpServers({ selectedProvider, currentProjects }: UseMcpServe
     setServers(finalServers);
     setLoadError(firstError);
     setIsLoadingProjectScopes(false);
-  }, [cacheKey, projectTargets, selectedProvider]);
+  }, [cacheKey, capabilities, projectTargets, selectedProvider]);
 
   const openForm = useCallback((server?: ProviderMcpServer) => {
     setServerForm({ scope: 'provider', editingServer: server || null });
@@ -430,7 +434,7 @@ export function useMcpServers({ selectedProvider, currentProjects }: UseMcpServe
 
   const submitForm = useCallback(
     async (formData: McpFormState, serverBeingEdited: ProviderMcpServer | null) => {
-      const payload = createMcpPayloadFromForm(selectedProvider, formData);
+      const payload = createMcpPayloadFromForm(selectedProvider, formData, mcpPayloadOptions(capabilities));
       if (payload.scope !== 'user' && !payload.workspacePath) {
         throw new Error(t('mcpServersAddErrors.selectProjectRequired'));
       }
@@ -446,18 +450,15 @@ export function useMcpServers({ selectedProvider, currentProjects }: UseMcpServe
       setSaveStatus('success');
       closeForm();
     },
-    [cacheKey, closeForm, refreshServers, selectedProvider, t],
+    [cacheKey, capabilities, closeForm, refreshServers, selectedProvider, t],
   );
 
   const submitGlobalForm = useCallback(
     async (formData: McpFormState) => {
-      const payload = createMcpPayloadFromForm(selectedProvider, formData, {
-        supportedTransports: MCP_GLOBAL_SUPPORTED_TRANSPORTS,
-        supportsWorkingDirectory: false,
-        includeProviderSpecificFields: false,
-        unsupportedTransportMessage: (transport) =>
-          t('mcpForm.unsupportedTransport', { transport }),
-      });
+      const payload = createMcpPayloadFromForm(selectedProvider, formData, mcpPayloadOptions(
+        MCP_ALL_AGENTS_CAPABILITIES,
+        (transport) => t('mcpForm.unsupportedTransport', { transport }),
+      ));
 
       if (payload.scope === 'local') {
         throw new Error(t('mcpServersAddErrors.globalScopeUnsupported'));

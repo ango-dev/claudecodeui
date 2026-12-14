@@ -32,7 +32,7 @@ export type UserPreferences = {
   selectedProvider: string;
   /** Chat messages fetched per request when a session opens or scrolls back. */
   messagesPerPage: number;
-  /** Lets the VS Code Claude Code panel list Claude sessions started here; the server reads it as each run starts. */
+  /** Settings -> Agents -> Claude Code -> Sessions: lets the VS Code Claude Code panel list Claude sessions started here; the server reads it as each run starts. */
   showSessionsInVsCode: boolean;
 };
 

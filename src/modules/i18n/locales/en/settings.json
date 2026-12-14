@@ -4,6 +4,7 @@
     "account": "Account",
     "permissions": "Permissions",
     "mcpServers": "MCP Servers",
+    "mcpServersShort": "MCP",
     "skills": "Skills",
     "sessions": "Sessions",
     "appearance": "Appearance"
@@ -414,12 +415,12 @@
     "scopes": {
       "userGlobal": "User (Global)",
       "userAllProviders": "User (All Providers)",
-      "local": "Claude Local",
+      "local": "Local",
       "project": "Project",
       "projectAllProviders": "Project (All Providers)",
       "userGlobalDesc": "Available across all projects on your machine",
       "userAllProvidersDesc": "Writes to each provider user config and is available across projects on this machine",
-      "localDesc": "Stored in Claude user settings for the selected project",
+      "localDesc": "Stored in your own config for the selected project; not shared through the folder",
       "projectDesc": "Stored in the selected project workspace",
       "projectAllProvidersDesc": "Writes to the selected project workspace for every provider"
     },
@@ -609,9 +610,32 @@
       "reLoginButton": "Re-login"
     },
     "error": "Error: {{error}}",
-    "vsCodeSessions": {
-      "label": "Show these sessions in VS Code",
-      "description": "Lets the VS Code Claude Code panel and <cmd>claude --resume</cmd> list the sessions you start here. Applies from each session's next message; turning it off doesn't hide sessions already listed."
+    "loadingCapabilities": "Loading this agent's settings…",
+    "capabilitiesLoadFailed": "Could not load what this agent supports. Close and reopen Settings to try again.",
+    "unsupported": {
+      "label": "Not available for {{agent}}",
+      "claudeNoAskList": "Claude Code takes allowed and blocked tools from CloudCLI with each run; it has no list for asking. Put ask rules in its settings files (listed below).",
+      "codexNoSse": "Codex connects to remote servers over Streamable HTTP only; it has no SSE transport.",
+      "antigravityNoSse": "agy connects to remote servers over Streamable HTTP only; it has no SSE transport.",
+      "mcpNoLocalScope": "This agent has no private per-project scope. Use Project (shared in the folder) or User.",
+      "claudeNoMcpCwd": "Claude Code starts stdio servers in the project folder; its config has no working-directory setting.",
+      "mcpNoEnvVarNames": "Only Codex forwards variables by name. Set the values under Environment Variables instead.",
+      "mcpNoBearerTokenEnvVar": "Only Codex reads a bearer token from a variable. Put the token in an Authorization header instead.",
+      "antigravityNoOtherRuleFiles": "agy reads its rules only from the settings.json the lists above edit.",
+      "codexIdeListingAlways": "Always on: Codex's app-server records every thread CloudCLI starts as a VS Code session, so the Codex IDE extension and codex resume list them. Codex has no option to change that.",
+      "antigravityIdeListingUnsupported": "Not possible: agy keeps its conversations apart from the Antigravity app's, and the app lists only its own. agy has no option to show them there.",
+      "mcpAllAgentsNoLocalScope": "Adding to all agents writes shared configs only; add a Local server from one agent's own button.",
+      "mcpAllAgentsNoSse": "Codex and agy have no SSE transport; add an SSE server from Claude Code's own button.",
+      "mcpAllAgentsAgentSpecific": "Not every agent has this setting; add the server from that agent's own button to use it."
+    },
+    "ideSessions": {
+      "title": "Show sessions in your IDE",
+      "label": "Show these sessions in {{ide}}",
+      "description": {
+        "claude": "Lets the VS Code Claude Code panel and <cmd>claude --resume</cmd> list the sessions you start here. Applies from each session's next message; turning it off doesn't hide sessions already listed.",
+        "codex": "Lists the threads you start here in the Codex IDE extension and <cmd>codex resume</cmd>.",
+        "antigravity": "Would list the conversations you start here in the Antigravity app."
+      }
     }
   },
   "permissions": {
@@ -619,7 +643,9 @@
     "skipPermissions": {
       "label": "Skip permission prompts (use with caution)",
       "claudeDescription": "Equivalent to --dangerously-skip-permissions flag",
-      "cursorDescription": "Equivalent to -f flag in Cursor CLI"
+      "cursorDescription": "Equivalent to -f flag in Cursor CLI",
+      "codexDescription": "Runs every turn, except in Plan mode, with Codex's bypass policy (no sandbox, no approvals)",
+      "antigravityDescription": "Starts agy with --dangerously-skip-permissions, except in Plan mode"
     },
     "allowedTools": {
       "title": "Allowed Tools",
@@ -707,7 +733,130 @@
     },
     "actions": {
       "add": "Add"
-    }
+    },
+    "storage": {
+      "preferences": "Saved in CloudCLI and passed to {{agent}} with each run.",
+      "file": "Saved to {{path}}, which {{agent}} reads itself."
+    },
+    "askTools": {
+      "title": "Ask Before Using",
+      "description": "Tools that always ask for permission first",
+      "placeholder": "e.g., \"Bash(git push:*)\"",
+      "empty": "No ask rules configured"
+    },
+    "codexRules": {
+      "allow": {
+        "title": "Allowed Commands",
+        "description": "Command prefixes Codex runs without asking",
+        "placeholder": "e.g., git status or npm test",
+        "quickAdd": "Quick add common commands:",
+        "empty": "No allowed commands configured"
+      },
+      "ask": {
+        "title": "Ask Before Running",
+        "description": "Command prefixes Codex always asks about first",
+        "placeholder": "e.g., npm publish",
+        "empty": "No ask rules configured"
+      },
+      "deny": {
+        "title": "Blocked Commands",
+        "description": "Command prefixes Codex refuses to run",
+        "placeholder": "e.g., rm -rf",
+        "empty": "No blocked commands configured"
+      }
+    },
+    "antigravityRules": {
+      "allow": {
+        "title": "Allowed",
+        "description": "Grants agy uses without asking",
+        "placeholder": "e.g., command(git status) or read_url(github.com)",
+        "quickAdd": "Quick add common grants:",
+        "empty": "No allow rules configured"
+      },
+      "ask": {
+        "title": "Ask First",
+        "description": "Grants agy always asks about first",
+        "placeholder": "e.g., write_file(/etc)",
+        "empty": "No ask rules configured"
+      },
+      "deny": {
+        "title": "Denied",
+        "description": "Grants agy refuses",
+        "placeholder": "e.g., command(rm -rf)",
+        "empty": "No deny rules configured"
+      }
+    },
+    "examples": {
+      "codexTitle": "Command Prefix Examples:",
+      "codexGitStatus": "- Allow git status with any arguments",
+      "codexNpmTest": "- Allow npm test",
+      "codexPublish": "- Ask before publishing (in Ask Before Running)",
+      "codexRm": "- Block recursive delete (in Blocked Commands)",
+      "antigravityTitle": "Grant Examples:",
+      "antigravityCommand": "- Allow git status",
+      "antigravityRead": "- Allow reading a folder",
+      "antigravityUrl": "- Allow fetching from a domain",
+      "antigravityMcp": "- Allow one MCP tool"
+    },
+    "defaults": {
+      "title": "Defaults in {{agent}}'s config",
+      "notSet": "Not set ({{agent}}'s default)",
+      "custom": "Custom value (edit the file)",
+      "saved": "Saved",
+      "defaultMode": {
+        "label": "Default permission mode",
+        "description": "permissions.defaultMode in {{file}}: the mode a chat in the composer's Default mode starts in.",
+        "options": {
+          "default": "Default",
+          "acceptEdits": "Accept edits",
+          "plan": "Plan",
+          "auto": "Auto",
+          "dontAsk": "Don't ask",
+          "bypassPermissions": "Bypass permissions"
+        }
+      },
+      "approval_policy": {
+        "label": "Approval policy",
+        "description": "approval_policy in {{file}}, for Codex started outside CloudCLI (CLI, IDE). CloudCLI's chats take it from the composer's mode.",
+        "options": {
+          "untrusted": "Untrusted (ask unless known safe)",
+          "on-request": "On request",
+          "never": "Never ask"
+        }
+      },
+      "sandbox_mode": {
+        "label": "Sandbox",
+        "description": "sandbox_mode in {{file}}, for Codex started outside CloudCLI (CLI, IDE). CloudCLI's chats take it from the composer's mode.",
+        "options": {
+          "read-only": "Read-only",
+          "workspace-write": "Workspace write",
+          "danger-full-access": "Full access (no sandbox)"
+        }
+      },
+      "toolPermission": {
+        "label": "Tool permission",
+        "description": "toolPermission in {{file}}: when agy asks before running tools, on top of the chat's mode.",
+        "options": {
+          "always-proceed": "Always proceed",
+          "request-review": "Request review",
+          "strict": "Strict",
+          "proceed-in-sandbox": "Proceed in sandbox"
+        }
+      }
+    },
+    "codexRuleFiles": {
+      "title": "Rules from Codex's other rule files",
+      "description": "Codex also applies every other .rules file in ~/.codex/rules, such as default.rules where it records your \"always allow\" answers. They are read-only here.",
+      "empty": "No other rule files.",
+      "loading": "Loading rules…",
+      "loadFailed": "Could not load Codex's rule files."
+    },
+    "antigravityRuleFiles": {
+      "title": "Rules from other files"
+    },
+    "loading": "Loading…",
+    "loadFailed": "Could not load {{agent}}'s permission settings: {{error}}",
+    "saveFailed": "Could not save: {{error}}"
   },
   "mcpServers": {
     "title": "MCP Servers",
@@ -745,8 +894,12 @@
       "hint": "Managed by CloudCLI."
     },
     "help": {
-      "title": "About Codex MCP",
-      "description": "Codex supports stdio-based MCP servers. You can add servers that extend Codex's capabilities with additional tools and resources."
+      "title": "Where {{agent}} keeps these servers",
+      "scopes": {
+        "user": "User",
+        "project": "Project",
+        "local": "Local"
+      }
     }
   },
   "pluginSettings": {

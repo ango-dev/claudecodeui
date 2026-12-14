@@ -1,97 +1,301 @@
 import { useState } from 'react';
-import { AlertTriangle, Plus, Shield, X } from 'lucide-react';
+import { AlertTriangle, CircleHelp, Plus, Settings2, Shield, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import ClaudeSettingsFileRules from '@/modules/settings/tabs/agents-settings/sections/content/ClaudeSettingsFileRules';
-import { Button, Input } from '@/shared/ui';
-import type { CodexPermissionMode } from '@/shared/types';
+import { useAgentPermissionSettings } from '@/modules/settings/hooks/useAgentPermissionSettings';
+import ExternalRuleSources from '@/modules/settings/tabs/agents-settings/sections/content/ExternalRuleSources';
+import { MCP_PROVIDER_NAMES } from '@/shared/constants';
+import { Button, Input, UnsupportedSettingNote } from '@/shared/ui';
+import { cn } from '@/shared/utils';
+import type {
+  AgentPermissionDefaultField,
+  AgentPermissionPreferences,
+  AgentPermissionRuleList,
+  AgentProvider,
+  AgentSettingSupport,
+  AgentSettingsCapabilities,
+} from '@/shared/types';
 
-const COMMON_CLAUDE_TOOLS = [
-  'Bash(git log:*)',
-  'Bash(git diff:*)',
-  'Bash(git status:*)',
-  'Write',
-  'Read',
-  'Edit',
-  'Glob',
-  'Grep',
-  'MultiEdit',
-  'Task',
-  'TodoWrite',
-  'TodoRead',
-  'WebFetch',
-  'WebSearch',
-];
+type PermissionCapabilities = AgentSettingsCapabilities['permissions'];
+type RuleSyntax = PermissionCapabilities['ruleSyntax'];
 
-const COMMON_CURSOR_COMMANDS = [
-  'Shell(ls)',
-  'Shell(mkdir)',
-  'Shell(cd)',
-  'Shell(cat)',
-  'Shell(echo)',
-  'Shell(git status)',
-  'Shell(git diff)',
-  'Shell(git log)',
-  'Shell(npm install)',
-  'Shell(npm run)',
-  'Shell(python)',
-  'Shell(node)',
-];
+/**
+ * The translation base of each rule list, per rule grammar. Claude's keys are
+ * the ones its lists always used, so their translations carry over.
+ */
+const RULE_LIST_TEXT: Record<RuleSyntax, Record<AgentPermissionRuleList, string>> = {
+  'claude-tool': { allow: 'permissions.allowedTools', ask: 'permissions.askTools', deny: 'permissions.blockedTools' },
+  'codex-prefix': { allow: 'permissions.codexRules.allow', ask: 'permissions.codexRules.ask', deny: 'permissions.codexRules.deny' },
+  'antigravity-grant': {
+    allow: 'permissions.antigravityRules.allow',
+    ask: 'permissions.antigravityRules.ask',
+    deny: 'permissions.antigravityRules.deny',
+  },
+};
 
-const addUnique = (items: string[], value: string): string[] => {
-  const normalizedValue = value.trim();
-  if (!normalizedValue || items.includes(normalizedValue)) {
-    return items;
+/** Rule examples per grammar: the rule as written, and the key of what it does. */
+const RULE_EXAMPLES: Record<RuleSyntax, { title: string; rows: Array<[string, string]> }> = {
+  'claude-tool': {
+    title: 'permissions.toolExamples.title',
+    rows: [
+      ['"Bash(git log:*)"', 'permissions.toolExamples.bashGitLog'],
+      ['"Bash(git diff:*)"', 'permissions.toolExamples.bashGitDiff'],
+      ['"Write"', 'permissions.toolExamples.write'],
+      ['"Bash(rm:*)"', 'permissions.toolExamples.bashRm'],
+    ],
+  },
+  'codex-prefix': {
+    title: 'permissions.examples.codexTitle',
+    rows: [
+      ['git status', 'permissions.examples.codexGitStatus'],
+      ['npm test', 'permissions.examples.codexNpmTest'],
+      ['npm publish', 'permissions.examples.codexPublish'],
+      ['rm -rf', 'permissions.examples.codexRm'],
+    ],
+  },
+  'antigravity-grant': {
+    title: 'permissions.examples.antigravityTitle',
+    rows: [
+      ['command(git status)', 'permissions.examples.antigravityCommand'],
+      ['read_file(/home/me/notes)', 'permissions.examples.antigravityRead'],
+      ['read_url(github.com)', 'permissions.examples.antigravityUrl'],
+      ['mcp(github/list_issues)', 'permissions.examples.antigravityMcp'],
+    ],
+  },
+};
+
+const LIST_STYLE: Record<AgentPermissionRuleList, { icon: typeof Shield; iconClass: string; rowClass: string; textClass: string; removeClass: string }> = {
+  allow: {
+    icon: Shield,
+    iconClass: 'text-green-500',
+    rowClass: 'border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-900/20',
+    textClass: 'text-green-800 dark:text-green-200',
+    removeClass: 'text-green-600 hover:text-green-700',
+  },
+  ask: {
+    icon: CircleHelp,
+    iconClass: 'text-amber-500',
+    rowClass: 'border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-900/20',
+    textClass: 'text-amber-800 dark:text-amber-200',
+    removeClass: 'text-amber-600 hover:text-amber-700',
+  },
+  deny: {
+    icon: AlertTriangle,
+    iconClass: 'text-red-500',
+    rowClass: 'border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-900/20',
+    textClass: 'text-red-800 dark:text-red-200',
+    removeClass: 'text-red-600 hover:text-red-700',
+  },
+};
+
+type RuleListEditorProps = {
+  list: AgentPermissionRuleList;
+  textBase: string;
+  support: AgentSettingSupport;
+  rules: string[];
+  quickAddRules: string[];
+  /** Resolves false when the change was refused, so the typed rule stays in the input. */
+  onChange: (rules: string[]) => Promise<boolean> | boolean;
+  disabled: boolean;
+};
+
+/** One allow / ask / deny list: an input, quick additions and the removable rules. */
+function RuleListEditor({ list, textBase, support, rules, quickAddRules, onChange, disabled }: RuleListEditorProps) {
+  const { t } = useTranslation('settings');
+  // The rule being typed, kept until it is added.
+  const [draft, setDraft] = useState('');
+  const style = LIST_STYLE[list];
+  const Icon = style.icon;
+  const isDisabled = disabled || !support.supported;
+
+  const add = async (rule: string) => {
+    const value = rule.trim();
+    if (!value || rules.includes(value)) {
+      return;
+    }
+    if (await onChange([...rules, value])) {
+      setDraft('');
+    }
+  };
+
+  return (
+    <div className="space-y-4" data-testid={`permission-rules-${list}`}>
+      <div className="flex items-center gap-3">
+        <Icon className={cn('h-5 w-5', style.iconClass)} />
+        <h3 className="text-lg font-medium text-foreground">{t(`${textBase}.title`)}</h3>
+      </div>
+      <p className="text-sm text-muted-foreground">{t(`${textBase}.description`)}</p>
+      {!support.supported && <UnsupportedSettingNote reason={support.reason} />}
+
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Input
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          placeholder={t(`${textBase}.placeholder`)}
+          aria-label={t(`${textBase}.title`)}
+          disabled={isDisabled}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              void add(draft);
+            }
+          }}
+          className="h-10 flex-1"
+        />
+        <Button
+          onClick={() => void add(draft)}
+          disabled={isDisabled || !draft.trim()}
+          size="sm"
+          className="h-10 px-4"
+          aria-label={t('permissions.actions.add')}
+        >
+          <Plus className="mr-2 h-4 w-4 sm:mr-0" />
+          <span className="sm:hidden">{t('permissions.actions.add')}</span>
+        </Button>
+      </div>
+
+      {quickAddRules.length > 0 && support.supported && (
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-muted-foreground">{t(`${textBase}.quickAdd`)}</p>
+          <div className="flex flex-wrap gap-2">
+            {quickAddRules.map((rule) => (
+              <Button
+                key={rule}
+                variant="outline"
+                size="sm"
+                onClick={() => void add(rule)}
+                disabled={disabled || rules.includes(rule)}
+                className="h-8 font-mono text-xs"
+              >
+                {rule}
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {support.supported && (
+        <div className="space-y-2">
+          {rules.map((rule) => (
+            <div key={rule} className={cn('flex items-center justify-between gap-2 rounded-lg border p-3', style.rowClass)}>
+              <span className={cn('min-w-0 break-all font-mono text-sm', style.textClass)}>{rule}</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void onChange(rules.filter((entry) => entry !== rule))}
+                disabled={disabled}
+                className={style.removeClass}
+                aria-label={t('mcpServers.actions.delete')}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+          ))}
+          {rules.length === 0 && (
+            <div className="py-4 text-center text-sm text-muted-foreground">{t(`${textBase}.empty`)}</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type DefaultsSectionProps = {
+  agentName: string;
+  fields: AgentPermissionDefaultField[];
+  values: Record<string, string | null> | null;
+  onChange: (key: string, value: string | null) => void;
+  disabled: boolean;
+};
+
+/** The defaults an agent keeps in its own config file, one select each. */
+function DefaultsSection({ agentName, fields, values, onChange, disabled }: DefaultsSectionProps) {
+  const { t } = useTranslation('settings');
+  if (fields.length === 0) {
+    return null;
   }
 
-  return [...items, normalizedValue];
+  return (
+    <div className="space-y-4" data-testid="permission-defaults">
+      <div className="flex items-center gap-3">
+        <Settings2 className="h-5 w-5 text-muted-foreground" />
+        <h3 className="text-lg font-medium text-foreground">{t('permissions.defaults.title', { agent: agentName })}</h3>
+      </div>
+      {fields.map((field) => {
+        const value = values?.[field.key] ?? null;
+        const selectId = `permission-default-${field.key}`;
+        return (
+          <div key={field.key} className="space-y-1.5 rounded-lg border border-border/60 p-3">
+            <label htmlFor={selectId} className="block text-sm font-medium text-foreground">
+              {t(`permissions.defaults.${field.key}.label`)}
+            </label>
+            <select
+              id={selectId}
+              value={value ?? ''}
+              disabled={disabled || values === null}
+              onChange={(event) => onChange(field.key, event.target.value || null)}
+              className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-60"
+            >
+              <option value="">{t('permissions.defaults.notSet', { agent: agentName })}</option>
+              {value === 'custom' && <option value="custom" disabled>{t('permissions.defaults.custom')}</option>}
+              {field.options.map((option) => (
+                <option key={option} value={option}>
+                  {t(`permissions.defaults.${field.key}.options.${option}`, { defaultValue: option })}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-muted-foreground">
+              {t(`permissions.defaults.${field.key}.description`, { file: field.file })}
+            </p>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+type PermissionsContentProps = {
+  agent: AgentProvider;
+  capabilities: PermissionCapabilities;
+  /** The agent's CloudCLI preferences: skip prompts and, when the rule lists are preferences, those lists. */
+  preferences: AgentPermissionPreferences;
+  onPreferencesChange: (value: AgentPermissionPreferences) => void;
 };
 
-const removeValue = (items: string[], value: string): string[] => (
-  items.filter((item) => item !== value)
-);
-
-type ClaudePermissionsProps = {
-  agent: 'claude';
-  skipPermissions: boolean;
-  onSkipPermissionsChange: (value: boolean) => void;
-  allowedTools: string[];
-  onAllowedToolsChange: (value: string[]) => void;
-  disallowedTools: string[];
-  onDisallowedToolsChange: (value: string[]) => void;
-};
-
-function ClaudePermissions({
-  skipPermissions,
-  onSkipPermissionsChange,
-  allowedTools,
-  onAllowedToolsChange,
-  disallowedTools,
-  onDisallowedToolsChange,
-}: Omit<ClaudePermissionsProps, 'agent'>) {
+/**
+ * Rendered by AgentCategoryContentSection for the "permissions" category, the
+ * same layout for every agent: skip prompts, the allow / ask / deny rule
+ * lists, rule examples, the defaults in the agent's own config, and the
+ * read-only rules of its other files. The capability matrix says where each
+ * part is stored and which parts are disabled, and why.
+ */
+export default function PermissionsContent({ agent, capabilities, preferences, onPreferencesChange }: PermissionsContentProps) {
   const { t } = useTranslation('settings');
-  const [newAllowedTool, setNewAllowedTool] = useState('');
-  const [newDisallowedTool, setNewDisallowedTool] = useState('');
+  const agentName = MCP_PROVIDER_NAMES[agent];
+  const { settings, loadError, saveError, save } = useAgentPermissionSettings(agent);
+  const rulesInPreferences = capabilities.ruleStorage.kind === 'preferences';
+  const textBases = RULE_LIST_TEXT[capabilities.ruleSyntax];
+  const examples = RULE_EXAMPLES[capabilities.ruleSyntax];
 
-  const handleAddAllowedTool = (tool: string) => {
-    const updated = addUnique(allowedTools, tool);
-    if (updated.length === allowedTools.length) {
-      return;
+  const rulesFor = (list: AgentPermissionRuleList): string[] => {
+    if (rulesInPreferences) {
+      return list === 'ask' ? [] : preferences[list];
     }
-
-    onAllowedToolsChange(updated);
-    setNewAllowedTool('');
+    return settings?.rules?.[list] ?? [];
   };
 
-  const handleAddDisallowedTool = (tool: string) => {
-    const updated = addUnique(disallowedTools, tool);
-    if (updated.length === disallowedTools.length) {
-      return;
+  const changeRules = (list: AgentPermissionRuleList, rules: string[]): Promise<boolean> | boolean => {
+    if (rulesInPreferences) {
+      if (list === 'ask') {
+        return false;
+      }
+      onPreferencesChange({ ...preferences, [list]: rules });
+      return true;
     }
-
-    onDisallowedToolsChange(updated);
-    setNewDisallowedTool('');
+    return save({ rules: { [list]: rules } });
   };
+
+  const fileControlsDisabled = !rulesInPreferences && (settings === null || loadError !== null);
 
   return (
     <div className="space-y-6">
@@ -104,8 +308,9 @@ function ClaudePermissions({
           <label className="flex items-center gap-3">
             <input
               type="checkbox"
-              checked={skipPermissions}
-              onChange={(event) => onSkipPermissionsChange(event.target.checked)}
+              checked={capabilities.skipPrompts.supported && preferences.skipPermissions}
+              disabled={!capabilities.skipPrompts.supported}
+              onChange={(event) => onPreferencesChange({ ...preferences, skipPermissions: event.target.checked })}
               className="h-4 w-4 rounded border-input bg-card text-primary focus:ring-2 focus:ring-primary"
             />
             <div>
@@ -113,488 +318,72 @@ function ClaudePermissions({
                 {t('permissions.skipPermissions.label')}
               </div>
               <div className="text-sm text-orange-700 dark:text-orange-300">
-                {t('permissions.skipPermissions.claudeDescription')}
+                {t(`permissions.skipPermissions.${agent}Description`)}
               </div>
             </div>
           </label>
-        </div>
-      </div>
-
-      <div className="space-y-4">
-        <div className="flex items-center gap-3">
-          <Shield className="h-5 w-5 text-green-500" />
-          <h3 className="text-lg font-medium text-foreground">{t('permissions.allowedTools.title')}</h3>
-        </div>
-        <p className="text-sm text-muted-foreground">{t('permissions.allowedTools.description')}</p>
-
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Input
-            value={newAllowedTool}
-            onChange={(event) => setNewAllowedTool(event.target.value)}
-            placeholder={t('permissions.allowedTools.placeholder')}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                handleAddAllowedTool(newAllowedTool);
-              }
-            }}
-            className="h-10 flex-1"
-          />
-          <Button
-            onClick={() => handleAddAllowedTool(newAllowedTool)}
-            disabled={!newAllowedTool.trim()}
-            size="sm"
-            className="h-10 px-4"
-          >
-            <Plus className="mr-2 h-4 w-4 sm:mr-0" />
-            <span className="sm:hidden">{t('permissions.actions.add')}</span>
-          </Button>
-        </div>
-
-        <div className="space-y-2">
-          <p className="text-sm font-medium text-muted-foreground">
-            {t('permissions.allowedTools.quickAdd')}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {COMMON_CLAUDE_TOOLS.map((tool) => (
-              <Button
-                key={tool}
-                variant="outline"
-                size="sm"
-                onClick={() => handleAddAllowedTool(tool)}
-                disabled={allowedTools.includes(tool)}
-                className="h-8 text-xs"
-              >
-                {tool}
-              </Button>
-            ))}
-          </div>
-        </div>
-
-        <div className="space-y-2">
-          {allowedTools.map((tool) => (
-            <div key={tool} className="flex items-center justify-between rounded-lg border border-green-200 bg-green-50 p-3 dark:border-green-800 dark:bg-green-900/20">
-              <span className="font-mono text-sm text-green-800 dark:text-green-200">{tool}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => onAllowedToolsChange(removeValue(allowedTools, tool))}
-                className="text-green-600 hover:text-green-700"
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-          ))}
-          {allowedTools.length === 0 && (
-            <div className="py-6 text-center text-muted-foreground">
-              {t('permissions.allowedTools.empty')}
-            </div>
+          {!capabilities.skipPrompts.supported && (
+            <UnsupportedSettingNote reason={capabilities.skipPrompts.reason} className="mt-2" />
           )}
         </div>
       </div>
 
-      <div className="space-y-4">
-        <div className="flex items-center gap-3">
-          <AlertTriangle className="h-5 w-5 text-red-500" />
-          <h3 className="text-lg font-medium text-foreground">{t('permissions.blockedTools.title')}</h3>
-        </div>
-        <p className="text-sm text-muted-foreground">{t('permissions.blockedTools.description')}</p>
+      <p className="text-xs text-muted-foreground" data-testid="permission-rule-storage">
+        {capabilities.ruleStorage.kind === 'file'
+          ? t('permissions.storage.file', { agent: agentName, path: capabilities.ruleStorage.path })
+          : t('permissions.storage.preferences', { agent: agentName })}
+      </p>
 
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Input
-            value={newDisallowedTool}
-            onChange={(event) => setNewDisallowedTool(event.target.value)}
-            placeholder={t('permissions.blockedTools.placeholder')}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                handleAddDisallowedTool(newDisallowedTool);
-              }
-            }}
-            className="h-10 flex-1"
-          />
-          <Button
-            onClick={() => handleAddDisallowedTool(newDisallowedTool)}
-            disabled={!newDisallowedTool.trim()}
-            size="sm"
-            className="h-10 px-4"
-          >
-            <Plus className="mr-2 h-4 w-4 sm:mr-0" />
-            <span className="sm:hidden">{t('permissions.actions.add')}</span>
-          </Button>
-        </div>
+      {loadError && (
+        <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200">
+          {t('permissions.loadFailed', { agent: agentName, error: loadError })}
+        </p>
+      )}
+      {saveError && (
+        <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800/60 dark:bg-red-900/20 dark:text-red-200">
+          {t('permissions.saveFailed', { error: saveError })}
+        </p>
+      )}
 
-        <div className="space-y-2">
-          {disallowedTools.map((tool) => (
-            <div key={tool} className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50 p-3 dark:border-red-800 dark:bg-red-900/20">
-              <span className="font-mono text-sm text-red-800 dark:text-red-200">{tool}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => onDisallowedToolsChange(removeValue(disallowedTools, tool))}
-                className="text-red-600 hover:text-red-700"
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-          ))}
-          {disallowedTools.length === 0 && (
-            <div className="py-6 text-center text-muted-foreground">
-              {t('permissions.blockedTools.empty')}
-            </div>
-          )}
-        </div>
-      </div>
+      {(['allow', 'ask', 'deny'] as const).map((list) => (
+        <RuleListEditor
+          key={`${agent}-${list}`}
+          list={list}
+          textBase={textBases[list]}
+          support={capabilities.ruleLists[list]}
+          rules={rulesFor(list)}
+          quickAddRules={list === 'allow' ? capabilities.quickAddRules : []}
+          onChange={(rules) => changeRules(list, rules)}
+          disabled={fileControlsDisabled}
+        />
+      ))}
 
       <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 dark:border-blue-800 dark:bg-blue-900/20">
-        <h4 className="mb-2 font-medium text-blue-900 dark:text-blue-100">
-          {t('permissions.toolExamples.title')}
-        </h4>
+        <h4 className="mb-2 font-medium text-blue-900 dark:text-blue-100">{t(examples.title)}</h4>
         <ul className="space-y-1 text-sm text-blue-800 dark:text-blue-200">
-          <li><code className="rounded bg-blue-100 px-1 dark:bg-blue-800">"Bash(git log:*)"</code> {t('permissions.toolExamples.bashGitLog')}</li>
-          <li><code className="rounded bg-blue-100 px-1 dark:bg-blue-800">"Bash(git diff:*)"</code> {t('permissions.toolExamples.bashGitDiff')}</li>
-          <li><code className="rounded bg-blue-100 px-1 dark:bg-blue-800">"Write"</code> {t('permissions.toolExamples.write')}</li>
-          <li><code className="rounded bg-blue-100 px-1 dark:bg-blue-800">"Bash(rm:*)"</code> {t('permissions.toolExamples.bashRm')}</li>
+          {examples.rows.map(([rule, descriptionKey]) => (
+            <li key={rule}>
+              <code className="rounded bg-blue-100 px-1 dark:bg-blue-800">{rule}</code> {t(descriptionKey)}
+            </li>
+          ))}
         </ul>
       </div>
 
-      {/* Below the examples, so they stay next to the two inputs whose syntax they explain. */}
-      <ClaudeSettingsFileRules />
+      <DefaultsSection
+        agentName={agentName}
+        fields={capabilities.defaults}
+        values={settings?.defaults ?? null}
+        onChange={(key, value) => void save({ defaults: { [key]: value } })}
+        disabled={loadError !== null}
+      />
 
+      {/* Below the editable parts, so the read-only rules never look like they belong to the lists above. */}
+      <ExternalRuleSources
+        ruleSyntax={capabilities.ruleSyntax}
+        support={capabilities.externalRules}
+        sources={settings?.externalSources ?? null}
+        loadFailed={loadError !== null}
+      />
     </div>
   );
-}
-
-type CursorPermissionsProps = {
-  agent: 'cursor';
-  skipPermissions: boolean;
-  onSkipPermissionsChange: (value: boolean) => void;
-  allowedCommands: string[];
-  onAllowedCommandsChange: (value: string[]) => void;
-  disallowedCommands: string[];
-  onDisallowedCommandsChange: (value: string[]) => void;
-};
-
-function CursorPermissions({
-  skipPermissions,
-  onSkipPermissionsChange,
-  allowedCommands,
-  onAllowedCommandsChange,
-  disallowedCommands,
-  onDisallowedCommandsChange,
-}: Omit<CursorPermissionsProps, 'agent'>) {
-  const { t } = useTranslation('settings');
-  const [newAllowedCommand, setNewAllowedCommand] = useState('');
-  const [newDisallowedCommand, setNewDisallowedCommand] = useState('');
-
-  const handleAddAllowedCommand = (command: string) => {
-    const updated = addUnique(allowedCommands, command);
-    if (updated.length === allowedCommands.length) {
-      return;
-    }
-
-    onAllowedCommandsChange(updated);
-    setNewAllowedCommand('');
-  };
-
-  const handleAddDisallowedCommand = (command: string) => {
-    const updated = addUnique(disallowedCommands, command);
-    if (updated.length === disallowedCommands.length) {
-      return;
-    }
-
-    onDisallowedCommandsChange(updated);
-    setNewDisallowedCommand('');
-  };
-
-  return (
-    <div className="space-y-6">
-      <div className="space-y-4">
-        <div className="flex items-center gap-3">
-          <AlertTriangle className="h-5 w-5 text-orange-500" />
-          <h3 className="text-lg font-medium text-foreground">{t('permissions.title')}</h3>
-        </div>
-        <div className="rounded-lg border border-orange-200 bg-orange-50 p-4 dark:border-orange-800 dark:bg-orange-900/20">
-          <label className="flex items-center gap-3">
-            <input
-              type="checkbox"
-              checked={skipPermissions}
-              onChange={(event) => onSkipPermissionsChange(event.target.checked)}
-              className="h-4 w-4 rounded border-input bg-card text-primary focus:ring-2 focus:ring-primary"
-            />
-            <div>
-              <div className="font-medium text-orange-900 dark:text-orange-100">
-                {t('permissions.skipPermissions.label')}
-              </div>
-              <div className="text-sm text-orange-700 dark:text-orange-300">
-                {t('permissions.skipPermissions.cursorDescription')}
-              </div>
-            </div>
-          </label>
-        </div>
-      </div>
-
-      <div className="space-y-4">
-        <div className="flex items-center gap-3">
-          <Shield className="h-5 w-5 text-green-500" />
-          <h3 className="text-lg font-medium text-foreground">{t('permissions.allowedCommands.title')}</h3>
-        </div>
-        <p className="text-sm text-muted-foreground">{t('permissions.allowedCommands.description')}</p>
-
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Input
-            value={newAllowedCommand}
-            onChange={(event) => setNewAllowedCommand(event.target.value)}
-            placeholder={t('permissions.allowedCommands.placeholder')}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                handleAddAllowedCommand(newAllowedCommand);
-              }
-            }}
-            className="h-10 flex-1"
-          />
-          <Button
-            onClick={() => handleAddAllowedCommand(newAllowedCommand)}
-            disabled={!newAllowedCommand.trim()}
-            size="sm"
-            className="h-10 px-4"
-          >
-            <Plus className="mr-2 h-4 w-4 sm:mr-0" />
-            <span className="sm:hidden">{t('permissions.actions.add')}</span>
-          </Button>
-        </div>
-
-        <div className="space-y-2">
-          <p className="text-sm font-medium text-muted-foreground">
-            {t('permissions.allowedCommands.quickAdd')}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {COMMON_CURSOR_COMMANDS.map((command) => (
-              <Button
-                key={command}
-                variant="outline"
-                size="sm"
-                onClick={() => handleAddAllowedCommand(command)}
-                disabled={allowedCommands.includes(command)}
-                className="h-8 text-xs"
-              >
-                {command}
-              </Button>
-            ))}
-          </div>
-        </div>
-
-        <div className="space-y-2">
-          {allowedCommands.map((command) => (
-            <div key={command} className="flex items-center justify-between rounded-lg border border-green-200 bg-green-50 p-3 dark:border-green-800 dark:bg-green-900/20">
-              <span className="font-mono text-sm text-green-800 dark:text-green-200">{command}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => onAllowedCommandsChange(removeValue(allowedCommands, command))}
-                className="text-green-600 hover:text-green-700"
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-          ))}
-          {allowedCommands.length === 0 && (
-            <div className="py-6 text-center text-muted-foreground">
-              {t('permissions.allowedCommands.empty')}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="space-y-4">
-        <div className="flex items-center gap-3">
-          <AlertTriangle className="h-5 w-5 text-red-500" />
-          <h3 className="text-lg font-medium text-foreground">{t('permissions.blockedCommands.title')}</h3>
-        </div>
-        <p className="text-sm text-muted-foreground">{t('permissions.blockedCommands.description')}</p>
-
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Input
-            value={newDisallowedCommand}
-            onChange={(event) => setNewDisallowedCommand(event.target.value)}
-            placeholder={t('permissions.blockedCommands.placeholder')}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                handleAddDisallowedCommand(newDisallowedCommand);
-              }
-            }}
-            className="h-10 flex-1"
-          />
-          <Button
-            onClick={() => handleAddDisallowedCommand(newDisallowedCommand)}
-            disabled={!newDisallowedCommand.trim()}
-            size="sm"
-            className="h-10 px-4"
-          >
-            <Plus className="mr-2 h-4 w-4 sm:mr-0" />
-            <span className="sm:hidden">{t('permissions.actions.add')}</span>
-          </Button>
-        </div>
-
-        <div className="space-y-2">
-          {disallowedCommands.map((command) => (
-            <div key={command} className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50 p-3 dark:border-red-800 dark:bg-red-900/20">
-              <span className="font-mono text-sm text-red-800 dark:text-red-200">{command}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => onDisallowedCommandsChange(removeValue(disallowedCommands, command))}
-                className="text-red-600 hover:text-red-700"
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-          ))}
-          {disallowedCommands.length === 0 && (
-            <div className="py-6 text-center text-muted-foreground">
-              {t('permissions.blockedCommands.empty')}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="rounded-lg border border-purple-200 bg-purple-50 p-4 dark:border-purple-800 dark:bg-purple-900/20">
-        <h4 className="mb-2 font-medium text-purple-900 dark:text-purple-100">
-          {t('permissions.shellExamples.title')}
-        </h4>
-        <ul className="space-y-1 text-sm text-purple-800 dark:text-purple-200">
-          <li><code className="rounded bg-purple-100 px-1 dark:bg-purple-800">"Shell(ls)"</code> {t('permissions.shellExamples.ls')}</li>
-          <li><code className="rounded bg-purple-100 px-1 dark:bg-purple-800">"Shell(git status)"</code> {t('permissions.shellExamples.gitStatus')}</li>
-          <li><code className="rounded bg-purple-100 px-1 dark:bg-purple-800">"Shell(npm install)"</code> {t('permissions.shellExamples.npmInstall')}</li>
-          <li><code className="rounded bg-purple-100 px-1 dark:bg-purple-800">"Shell(rm -rf)"</code> {t('permissions.shellExamples.rmRf')}</li>
-        </ul>
-      </div>
-    </div>
-  );
-}
-
-type CodexPermissionsProps = {
-  agent: 'codex';
-  permissionMode: CodexPermissionMode;
-  onPermissionModeChange: (value: CodexPermissionMode) => void;
-};
-
-function CodexPermissions({ permissionMode, onPermissionModeChange }: Omit<CodexPermissionsProps, 'agent'>) {
-  const { t } = useTranslation('settings');
-
-  return (
-    <div className="space-y-6">
-      <div className="space-y-4">
-        <div className="flex items-center gap-3">
-          <Shield className="h-5 w-5 text-green-500" />
-          <h3 className="text-lg font-medium text-foreground">{t('permissions.codex.permissionMode')}</h3>
-        </div>
-        <p className="text-sm text-muted-foreground">{t('permissions.codex.description')}</p>
-
-        <div
-          className={`cursor-pointer rounded-lg border p-4 transition-all ${permissionMode === 'default'
-            ? 'border-border bg-accent'
-            : 'border-border bg-card/50 active:border-border active:bg-accent/50'
-            }`}
-          onClick={() => onPermissionModeChange('default')}
-        >
-          <label className="flex cursor-pointer items-start gap-3">
-            <input
-              type="radio"
-              name="codexPermissionMode"
-              checked={permissionMode === 'default'}
-              onChange={() => onPermissionModeChange('default')}
-              className="mt-1 h-4 w-4 text-green-600"
-            />
-            <div>
-              <div className="font-medium text-foreground">{t('permissions.codex.modes.default.title')}</div>
-              <div className="text-sm text-muted-foreground">
-                {t('permissions.codex.modes.default.description')}
-              </div>
-            </div>
-          </label>
-        </div>
-
-        <div
-          className={`cursor-pointer rounded-lg border p-4 transition-all ${permissionMode === 'acceptEdits'
-            ? 'border-green-400 bg-green-50 dark:border-green-600 dark:bg-green-900/20'
-            : 'border-border bg-card/50 active:border-border active:bg-accent/50'
-            }`}
-          onClick={() => onPermissionModeChange('acceptEdits')}
-        >
-          <label className="flex cursor-pointer items-start gap-3">
-            <input
-              type="radio"
-              name="codexPermissionMode"
-              checked={permissionMode === 'acceptEdits'}
-              onChange={() => onPermissionModeChange('acceptEdits')}
-              className="mt-1 h-4 w-4 text-green-600"
-            />
-            <div>
-              <div className="font-medium text-green-900 dark:text-green-100">{t('permissions.codex.modes.acceptEdits.title')}</div>
-              <div className="text-sm text-green-700 dark:text-green-300">
-                {t('permissions.codex.modes.acceptEdits.description')}
-              </div>
-            </div>
-          </label>
-        </div>
-
-        <div
-          className={`cursor-pointer rounded-lg border p-4 transition-all ${permissionMode === 'bypassPermissions'
-            ? 'border-orange-400 bg-orange-50 dark:border-orange-600 dark:bg-orange-900/20'
-            : 'border-border bg-card/50 active:border-border active:bg-accent/50'
-            }`}
-          onClick={() => onPermissionModeChange('bypassPermissions')}
-        >
-          <label className="flex cursor-pointer items-start gap-3">
-            <input
-              type="radio"
-              name="codexPermissionMode"
-              checked={permissionMode === 'bypassPermissions'}
-              onChange={() => onPermissionModeChange('bypassPermissions')}
-              className="mt-1 h-4 w-4 text-orange-600"
-            />
-            <div>
-              <div className="flex items-center gap-2 font-medium text-orange-900 dark:text-orange-100">
-                {t('permissions.codex.modes.bypassPermissions.title')}
-                <AlertTriangle className="h-4 w-4" />
-              </div>
-              <div className="text-sm text-orange-700 dark:text-orange-300">
-                {t('permissions.codex.modes.bypassPermissions.description')}
-              </div>
-            </div>
-          </label>
-        </div>
-
-        <details className="text-sm">
-          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
-            {t('permissions.codex.technicalDetails')}
-          </summary>
-          <div className="mt-2 space-y-2 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
-            <p><strong>{t('permissions.codex.modes.default.title')}:</strong> {t('permissions.codex.technicalInfo.default')}</p>
-            <p><strong>{t('permissions.codex.modes.acceptEdits.title')}:</strong> {t('permissions.codex.technicalInfo.acceptEdits')}</p>
-            <p><strong>{t('permissions.codex.modes.bypassPermissions.title')}:</strong> {t('permissions.codex.technicalInfo.bypassPermissions')}</p>
-            <p className="text-xs opacity-75">{t('permissions.codex.technicalInfo.overrideNote')}</p>
-          </div>
-        </details>
-      </div>
-    </div>
-  );
-}
-
-type PermissionsContentProps = ClaudePermissionsProps | CursorPermissionsProps | CodexPermissionsProps;
-
-/** Rendered by AgentCategoryContentSection for the "permissions" category, one variant per agent provider. */
-export default function PermissionsContent(props: PermissionsContentProps) {
-  if (props.agent === 'claude') {
-    return <ClaudePermissions {...props} />;
-  }
-
-  if (props.agent === 'cursor') {
-    return <CursorPermissions {...props} />;
-  }
-
-  return <CodexPermissions {...props} />;
 }

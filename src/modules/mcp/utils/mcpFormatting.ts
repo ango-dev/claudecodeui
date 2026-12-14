@@ -1,12 +1,36 @@
-import { MCP_SUPPORTED_TRANSPORTS, MCP_SUPPORTS_WORKING_DIRECTORY } from '@/shared/constants';
-import type { KeyValueMap, McpFormState, McpProvider, McpScope, McpTransport, UpsertProviderMcpServerPayload } from '@/shared/types';
+import type { AgentMcpCapabilities, KeyValueMap, McpFormState, McpProvider, McpScope, McpTransport, UpsertProviderMcpServerPayload } from '@/shared/types';
 
+/** What the payload may carry, from the target's MCP capabilities (see mcpPayloadOptions). */
 type CreateMcpPayloadOptions = {
-  supportedTransports?: McpTransport[];
-  supportsWorkingDirectory?: boolean;
-  includeProviderSpecificFields?: boolean;
+  supportedTransports: McpTransport[];
+  supportsWorkingDirectory: boolean;
+  /** Codex's `env_vars` and `env_http_headers`: variables forwarded by name. */
+  supportsEnvVarNames: boolean;
+  supportsBearerTokenEnvVar: boolean;
   unsupportedTransportMessage?: (transport: McpTransport) => string;
 };
+
+/** The scopes an agent (or "all agents") supports, in the order the form offers them. */
+export const supportedMcpScopes = (capabilities: AgentMcpCapabilities): McpScope[] => (
+  (['user', 'project', 'local'] as const).filter((scope) => capabilities.scopes[scope].supported)
+);
+
+/** The transports an agent (or "all agents") supports, in the order the form offers them. */
+export const supportedMcpTransports = (capabilities: AgentMcpCapabilities): McpTransport[] => (
+  (['stdio', 'http', 'sse'] as const).filter((transport) => capabilities.transports[transport].supported)
+);
+
+/** Payload options for an agent's (or "all agents'") MCP capabilities. */
+export const mcpPayloadOptions = (
+  capabilities: AgentMcpCapabilities,
+  unsupportedTransportMessage?: (transport: McpTransport) => string,
+): CreateMcpPayloadOptions => ({
+  supportedTransports: supportedMcpTransports(capabilities),
+  supportsWorkingDirectory: capabilities.fields.cwd.supported,
+  supportsEnvVarNames: capabilities.fields.envVarNames.supported,
+  supportsBearerTokenEnvVar: capabilities.fields.bearerTokenEnvVar.supported,
+  unsupportedTransportMessage,
+});
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -82,22 +106,21 @@ export const getErrorMessage = (error: unknown): string => (
 const assertSupportedTransport = (
   provider: McpProvider,
   transport: McpTransport,
-  options?: CreateMcpPayloadOptions,
+  options: CreateMcpPayloadOptions,
 ) => {
-  const supportedTransports = options?.supportedTransports ?? MCP_SUPPORTED_TRANSPORTS[provider];
-  if (supportedTransports.includes(transport)) {
+  if (options.supportedTransports.includes(transport)) {
     return;
   }
 
   throw new Error(
-    options?.unsupportedTransportMessage?.(transport) ?? `${provider} does not support ${transport} MCP servers`,
+    options.unsupportedTransportMessage?.(transport) ?? `${provider} does not support ${transport} MCP servers`,
   );
 };
 
 export const parseJsonMcpPayload = (
   provider: McpProvider,
   formData: McpFormState,
-  options?: CreateMcpPayloadOptions,
+  options: CreateMcpPayloadOptions,
 ): UpsertProviderMcpServerPayload => {
   const parsed = JSON.parse(formData.jsonInput) as unknown;
   if (!isRecord(parsed)) {
@@ -128,18 +151,16 @@ export const parseJsonMcpPayload = (
     command: readString(parsed.command),
     args: readStringArray(parsed.args) ?? [],
     env: readStringRecord(parsed.env) ?? {},
-    cwd: (options?.supportsWorkingDirectory ?? MCP_SUPPORTS_WORKING_DIRECTORY[provider])
-      ? readString(parsed.cwd)
-      : undefined,
+    cwd: options.supportsWorkingDirectory ? readString(parsed.cwd) : undefined,
     url: readString(parsed.url),
     headers: readStringRecord(parsed.headers ?? parsed.http_headers) ?? {},
-    envVars: (options?.includeProviderSpecificFields ?? provider === 'codex')
+    envVars: options.supportsEnvVarNames
       ? readStringArray(parsed.envVars ?? parsed.env_vars) ?? []
       : undefined,
-    bearerTokenEnvVar: (options?.includeProviderSpecificFields ?? provider === 'codex')
+    bearerTokenEnvVar: options.supportsBearerTokenEnvVar
       ? readString(parsed.bearerTokenEnvVar ?? parsed.bearer_token_env_var)
       : undefined,
-    envHttpHeaders: (options?.includeProviderSpecificFields ?? provider === 'codex')
+    envHttpHeaders: options.supportsEnvVarNames
       ? readStringRecord(parsed.envHttpHeaders ?? parsed.env_http_headers) ?? {}
       : undefined,
   };
@@ -148,7 +169,7 @@ export const parseJsonMcpPayload = (
 export const createMcpPayloadFromForm = (
   provider: McpProvider,
   formData: McpFormState,
-  options?: CreateMcpPayloadOptions,
+  options: CreateMcpPayloadOptions,
 ): UpsertProviderMcpServerPayload => {
   if (formData.importMode === 'json') {
     return parseJsonMcpPayload(provider, formData, options);
@@ -156,8 +177,6 @@ export const createMcpPayloadFromForm = (
 
   assertSupportedTransport(provider, formData.transport, options);
 
-  const supportsWorkingDirectory = options?.supportsWorkingDirectory ?? MCP_SUPPORTS_WORKING_DIRECTORY[provider];
-  const includeProviderSpecificFields = options?.includeProviderSpecificFields ?? provider === 'codex';
 
   return {
     name: formData.name.trim(),
@@ -167,11 +186,11 @@ export const createMcpPayloadFromForm = (
     command: formData.transport === 'stdio' ? formData.command.trim() : undefined,
     args: formData.transport === 'stdio' ? formData.args : undefined,
     env: formData.env,
-    cwd: supportsWorkingDirectory ? formData.cwd.trim() || undefined : undefined,
+    cwd: options.supportsWorkingDirectory ? formData.cwd.trim() || undefined : undefined,
     url: formData.transport !== 'stdio' ? formData.url.trim() : undefined,
     headers: formData.transport !== 'stdio' ? formData.headers : undefined,
-    envVars: includeProviderSpecificFields ? formData.envVars : undefined,
-    bearerTokenEnvVar: includeProviderSpecificFields ? formData.bearerTokenEnvVar.trim() || undefined : undefined,
-    envHttpHeaders: includeProviderSpecificFields ? formData.envHttpHeaders : undefined,
+    envVars: options.supportsEnvVarNames ? formData.envVars : undefined,
+    bearerTokenEnvVar: options.supportsBearerTokenEnvVar ? formData.bearerTokenEnvVar.trim() || undefined : undefined,
+    envHttpHeaders: options.supportsEnvVarNames ? formData.envHttpHeaders : undefined,
   };
 };

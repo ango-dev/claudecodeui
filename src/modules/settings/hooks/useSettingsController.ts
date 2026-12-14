@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useTheme } from '@/shared/context/ThemeContext';
 import { api } from '@/shared/api';
@@ -12,7 +12,8 @@ import {
   writeUserPreferences,
 } from '@/shared/userSettings';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
-import type { AgentProvider, ClaudePermissionsState, CodeEditorSettingsState, CodexPermissionMode, CursorPermissionsState, NotificationPreferencesState, ProjectSortOrder, SettingsMainTab } from '@/shared/types';
+import { PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
+import type { AgentPermissionPreferences, AgentProvider, AgentToolsSettingsState, ClaudePermissionsState, CodeEditorSettingsState, CursorPermissionsState, NotificationPreferencesState, ProjectSortOrder, SettingsMainTab } from '@/shared/types';
 
 const DEFAULT_CURSOR_PERMISSIONS: CursorPermissionsState = {
   allowedCommands: [],
@@ -43,9 +44,20 @@ type CursorSettingsStorage = {
   skipPermissions?: boolean;
 };
 
-type CodexSettingsStorage = {
-  permissionMode?: CodexPermissionMode;
+/**
+ * Codex's and Antigravity's stored permission preference. Codex's used to hold
+ * a `permissionMode` that nothing read (each chat takes its mode from the
+ * composer); it is dropped on the next save.
+ */
+type AgentToolsSettingsStorage = {
+  skipPermissions?: boolean;
 };
+
+/** The agents whose "Skip permission prompts" lives in its own preference rather than in claudePermissions. */
+type ToolsSettingsAgent = 'codex' | 'antigravity';
+type AgentToolsSettingsByAgent = Record<ToolsSettingsAgent, AgentToolsSettingsState>;
+
+const TOOLS_SETTINGS_AGENTS: ToolsSettingsAgent[] = ['codex', 'antigravity'];
 
 type NotificationPreferencesResponse = {
   success?: boolean;
@@ -65,13 +77,10 @@ const normalizeMainTab = (tab: string): SettingsMainTab => {
   return KNOWN_MAIN_TABS.includes(tab as SettingsMainTab) ? (tab as SettingsMainTab) : 'agents';
 };
 
-const toCodexPermissionMode = (value: unknown): CodexPermissionMode => {
-  if (value === 'acceptEdits' || value === 'bypassPermissions') {
-    return value;
-  }
-
-  return 'default';
-};
+const createDefaultAgentToolsSettings = (): AgentToolsSettingsByAgent => ({
+  codex: { skipPermissions: false },
+  antigravity: { skipPermissions: false },
+});
 
 const toResponseJson = async <T>(response: Response): Promise<T> => response.json() as Promise<T>;
 
@@ -123,7 +132,7 @@ const normalizeNotificationPreferences = (
 type SettingsSnapshot = {
   claudePermissions: ClaudePermissionsState;
   cursorPermissions: CursorPermissionsState;
-  codexPermissionMode: CodexPermissionMode;
+  agentToolsSettings: AgentToolsSettingsByAgent;
   projectSortOrder: ProjectSortOrder;
   notificationPreferences: NotificationPreferencesState;
 };
@@ -132,7 +141,7 @@ type SettingsSnapshot = {
 const settingsSnapshotKey = (snapshot: SettingsSnapshot): string => JSON.stringify([
   snapshot.claudePermissions,
   snapshot.cursorPermissions,
-  snapshot.codexPermissionMode,
+  snapshot.agentToolsSettings,
   snapshot.projectSortOrder,
   snapshot.notificationPreferences,
 ]);
@@ -160,7 +169,10 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
   const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferencesState>(() => (
     createDefaultNotificationPreferences()
   ));
-  const [codexPermissionMode, setCodexPermissionMode] = useState<CodexPermissionMode>('default');
+  // Codex's and Antigravity's "Skip permission prompts", each in its own preference.
+  const [agentToolsSettings, setAgentToolsSettings] = useState<AgentToolsSettingsByAgent>(() => (
+    createDefaultAgentToolsSettings()
+  ));
 
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [loginProvider, setLoginProvider] = useState<ActiveLoginProvider>('');
@@ -178,7 +190,7 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     const loaded: SettingsSnapshot = {
       claudePermissions: createEmptyClaudePermissions(),
       cursorPermissions: createEmptyCursorPermissions(),
-      codexPermissionMode: 'default',
+      agentToolsSettings: createDefaultAgentToolsSettings(),
       projectSortOrder: 'name',
       notificationPreferences: createDefaultNotificationPreferences(),
     };
@@ -198,8 +210,10 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
         skipPermissions: Boolean(savedCursorSettings.skipPermissions),
       };
 
-      const savedCodexSettings = readUserPreference<CodexSettingsStorage>('codexPermissions', {});
-      loaded.codexPermissionMode = toCodexPermissionMode(savedCodexSettings.permissionMode);
+      for (const agent of TOOLS_SETTINGS_AGENTS) {
+        const saved = readUserPreference<AgentToolsSettingsStorage>(PROVIDER_PERMISSION_PREFERENCE_KEYS[agent], {});
+        loaded.agentToolsSettings[agent] = { skipPermissions: saved.skipPermissions === true };
+      }
 
       try {
         const notificationResponse = await api.settings.notificationPreferences();
@@ -218,7 +232,7 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
 
     setClaudePermissions(loaded.claudePermissions);
     setCursorPermissions(loaded.cursorPermissions);
-    setCodexPermissionMode(loaded.codexPermissionMode);
+    setAgentToolsSettings(loaded.agentToolsSettings);
     setProjectSortOrder(loaded.projectSortOrder);
     setNotificationPreferences(loaded.notificationPreferences);
     // What is on the server now: only a change from this is worth saving.
@@ -265,9 +279,8 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
           disallowedCommands: cursorPermissions.disallowedCommands,
           skipPermissions: cursorPermissions.skipPermissions,
         },
-        codexPermissions: {
-          permissionMode: codexPermissionMode,
-        },
+        codexPermissions: { skipPermissions: agentToolsSettings.codex.skipPermissions },
+        antigravityPermissions: { skipPermissions: agentToolsSettings.antigravity.skipPermissions },
       });
 
       const notificationResponse = await api.settings.saveNotificationPreferences(
@@ -286,7 +299,7 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     claudePermissions.allowedTools,
     claudePermissions.disallowedTools,
     claudePermissions.skipPermissions,
-    codexPermissionMode,
+    agentToolsSettings,
     cursorPermissions.allowedCommands,
     cursorPermissions.disallowedCommands,
     cursorPermissions.skipPermissions,
@@ -334,7 +347,7 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
   const settingsKey = settingsSnapshotKey({
     claudePermissions,
     cursorPermissions,
-    codexPermissionMode,
+    agentToolsSettings,
     projectSortOrder,
     notificationPreferences,
   });
@@ -375,6 +388,34 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     return () => window.clearTimeout(timer);
   }, [saveStatus]);
 
+  // The Permissions tab edits one shape for every agent; this maps it onto
+  // where each agent's preference is stored. Claude's rule lists are its
+  // allowed and blocked tools; Codex and Antigravity keep their lists in their
+  // own config files (see useAgentPermissionSettings), so only their switch is here.
+  const permissionPreferencesByAgent = useMemo<Partial<Record<AgentProvider, AgentPermissionPreferences>>>(() => ({
+    claude: {
+      skipPermissions: claudePermissions.skipPermissions,
+      allow: claudePermissions.allowedTools,
+      deny: claudePermissions.disallowedTools,
+    },
+    codex: { skipPermissions: agentToolsSettings.codex.skipPermissions, allow: [], deny: [] },
+    antigravity: { skipPermissions: agentToolsSettings.antigravity.skipPermissions, allow: [], deny: [] },
+  }), [agentToolsSettings, claudePermissions]);
+
+  const updatePermissionPreferences = useCallback((agent: AgentProvider, value: AgentPermissionPreferences) => {
+    if (agent === 'claude') {
+      setClaudePermissions({
+        allowedTools: value.allow,
+        disallowedTools: value.deny,
+        skipPermissions: value.skipPermissions,
+      });
+      return;
+    }
+    if (agent === 'codex' || agent === 'antigravity') {
+      setAgentToolsSettings((current) => ({ ...current, [agent]: { skipPermissions: value.skipPermissions } }));
+    }
+  }, []);
+
   useEffect(() => () => {
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
@@ -402,8 +443,8 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     setCursorPermissions,
     notificationPreferences,
     setNotificationPreferences,
-    codexPermissionMode,
-    setCodexPermissionMode,
+    permissionPreferencesByAgent,
+    updatePermissionPreferences,
     providerAuthStatus,
     openLoginForProvider,
     showLoginModal,

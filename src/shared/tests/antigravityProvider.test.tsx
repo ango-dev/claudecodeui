@@ -4,8 +4,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   LLM_PROVIDERS,
   MCP_PROVIDER_NAMES,
-  MCP_SUPPORTED_SCOPES,
-  MCP_SUPPORTED_TRANSPORTS,
   PROVIDER_PERMISSION_PREFERENCE_KEYS,
 } from '@/shared/constants';
 import { readSelectedProvider, writeSelectedProvider } from '@/shared/selectedProvider';
@@ -52,10 +50,9 @@ describe('Antigravity in the shared provider lists', () => {
     expect(LLM_PROVIDERS).toEqual(['claude', 'codex', 'antigravity']);
   });
 
-  it('has its own MCP name, scopes and transports, and its own permission preference', () => {
+  // Its MCP scopes and transports come from the server's capability matrix.
+  it('has its own MCP name and its own permission preference', () => {
     expect(MCP_PROVIDER_NAMES.antigravity).toBe('Antigravity');
-    expect(MCP_SUPPORTED_SCOPES.antigravity).toEqual(['user', 'project']);
-    expect(MCP_SUPPORTED_TRANSPORTS.antigravity).toEqual(['stdio', 'http']);
     // Falling through to Claude's key would hand Antigravity Claude's skipPermissions.
     expect(PROVIDER_PERMISSION_PREFERENCE_KEYS.antigravity).toBe('antigravityPermissions');
   });

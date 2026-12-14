@@ -1,36 +1,53 @@
-import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSettingsProject, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState, McpProject, SkillsProject } from '@/shared/types';
+import type {
+  AgentCategory,
+  AgentContextByProvider,
+  AgentPermissionPreferences,
+  AgentProvider,
+  AgentSettingsCapabilities,
+  AgentSettingsProject,
+  McpProject,
+  SkillsProject,
+} from '@/shared/types';
 import { McpServers } from '@/modules/mcp';
 import { ProviderSkills } from '@/modules/skills';
 import AccountContent from '@/modules/settings/tabs/agents-settings/sections/content/AccountContent';
+import IdeSessionsSetting from '@/modules/settings/tabs/agents-settings/sections/content/IdeSessionsSetting';
 import PermissionsContent from '@/modules/settings/tabs/agents-settings/sections/content/PermissionsContent';
-import VsCodeSessionsSwitch from '@/modules/settings/tabs/agents-settings/sections/VsCodeSessionsSwitch';
+import { UnsupportedSettingNote } from '@/shared/ui';
 
 type AgentCategoryContentSectionProps = {
   selectedAgent: AgentProvider;
   selectedCategory: AgentCategory;
+  capabilities: AgentSettingsCapabilities;
   agentContextById: AgentContextByProvider;
-  claudePermissions: ClaudePermissionsState;
-  onClaudePermissionsChange: (value: ClaudePermissionsState) => void;
-  cursorPermissions: CursorPermissionsState;
-  onCursorPermissionsChange: (value: CursorPermissionsState) => void;
-  codexPermissionMode: CodexPermissionMode;
-  onCodexPermissionModeChange: (value: CodexPermissionMode) => void;
+  permissionPreferences: AgentPermissionPreferences;
+  onPermissionPreferencesChange: (value: AgentPermissionPreferences) => void;
   projects: AgentSettingsProject[];
 };
 
-/** Rendered by AgentsSettingsTab to show the panel for the selected provider and category. */
+/**
+ * Rendered by AgentsSettingsTab to show the panel for the selected agent and
+ * category. The same panel renders for every agent; the agent's capabilities
+ * decide what it enables.
+ */
 export default function AgentCategoryContentSection({
   selectedAgent,
   selectedCategory,
+  capabilities,
   agentContextById,
-  claudePermissions,
-  onClaudePermissionsChange,
-  cursorPermissions,
-  onCursorPermissionsChange,
-  codexPermissionMode,
-  onCodexPermissionModeChange,
+  permissionPreferences,
+  onPermissionPreferencesChange,
   projects,
 }: AgentCategoryContentSectionProps) {
+  // AgentSettingsProject.name is populated from the DB projectId by
+  // normalizeProjectForSettings, so it maps straight through.
+  const scopedProjects = projects.map<McpProject & SkillsProject>((project) => ({
+    projectId: project.name,
+    displayName: project.displayName,
+    fullPath: project.fullPath,
+    path: project.path,
+  }));
+
   return (
     <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-3 md:p-4">
       {selectedCategory === 'account' && (
@@ -41,76 +58,30 @@ export default function AgentCategoryContentSection({
         />
       )}
 
-      {selectedCategory === 'permissions' && selectedAgent === 'claude' && (
+      {selectedCategory === 'permissions' && (
         <PermissionsContent
-          agent="claude"
-          skipPermissions={claudePermissions.skipPermissions}
-          onSkipPermissionsChange={(value) => {
-            onClaudePermissionsChange({ ...claudePermissions, skipPermissions: value });
-          }}
-          allowedTools={claudePermissions.allowedTools}
-          onAllowedToolsChange={(value) => {
-            onClaudePermissionsChange({ ...claudePermissions, allowedTools: value });
-          }}
-          disallowedTools={claudePermissions.disallowedTools}
-          onDisallowedToolsChange={(value) => {
-            onClaudePermissionsChange({ ...claudePermissions, disallowedTools: value });
-          }}
-        />
-      )}
-
-      {selectedCategory === 'permissions' && selectedAgent === 'cursor' && (
-        <PermissionsContent
-          agent="cursor"
-          skipPermissions={cursorPermissions.skipPermissions}
-          onSkipPermissionsChange={(value) => {
-            onCursorPermissionsChange({ ...cursorPermissions, skipPermissions: value });
-          }}
-          allowedCommands={cursorPermissions.allowedCommands}
-          onAllowedCommandsChange={(value) => {
-            onCursorPermissionsChange({ ...cursorPermissions, allowedCommands: value });
-          }}
-          disallowedCommands={cursorPermissions.disallowedCommands}
-          onDisallowedCommandsChange={(value) => {
-            onCursorPermissionsChange({ ...cursorPermissions, disallowedCommands: value });
-          }}
-        />
-      )}
-
-      {selectedCategory === 'permissions' && selectedAgent === 'codex' && (
-        <PermissionsContent
-          agent="codex"
-          permissionMode={codexPermissionMode}
-          onPermissionModeChange={onCodexPermissionModeChange}
+          key={selectedAgent}
+          agent={selectedAgent}
+          capabilities={capabilities.permissions}
+          preferences={permissionPreferences}
+          onPreferencesChange={onPermissionPreferencesChange}
         />
       )}
 
       {selectedCategory === 'mcp' && (
-        // AgentSettingsProject.name is populated from the DB projectId by
-        // normalizeProjectForSettings, so we can map it straight through.
         <McpServers
           selectedProvider={selectedAgent}
-          currentProjects={projects.map<McpProject>((project) => ({
-            projectId: project.name,
-            displayName: project.displayName,
-            fullPath: project.fullPath,
-            path: project.path,
-          }))}
+          capabilities={capabilities.mcp}
+          currentProjects={scopedProjects}
         />
       )}
 
-      {selectedCategory === 'sessions' && selectedAgent === 'claude' && <VsCodeSessionsSwitch />}
+      {selectedCategory === 'skills' && (capabilities.skills.support.supported
+        ? <ProviderSkills selectedProvider={selectedAgent} currentProjects={scopedProjects} />
+        : <UnsupportedSettingNote reason={capabilities.skills.support.reason} />)}
 
-      {selectedCategory === 'skills' && selectedAgent !== 'opencode' && (
-        <ProviderSkills
-          selectedProvider={selectedAgent}
-          currentProjects={projects.map<SkillsProject>((project) => ({
-            projectId: project.name,
-            displayName: project.displayName,
-            fullPath: project.fullPath,
-            path: project.path,
-          }))}
-        />
+      {selectedCategory === 'sessions' && (
+        <IdeSessionsSetting key={selectedAgent} agent={selectedAgent} ideListing={capabilities.sessions.ideListing} />
       )}
     </div>
   );

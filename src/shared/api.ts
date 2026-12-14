@@ -524,7 +524,10 @@ export const api = {
       get(`/api/providers/${encodeURIComponent(provider)}/cli`),
     updateCli: (provider: string) =>
       post(`/api/providers/${encodeURIComponent(provider)}/cli/update`),
-    claudeSettingsPermissions: () => get('/api/providers/claude/settings-permissions'),
+    // The permission settings an agent keeps in its own config files (Settings -> Agents -> Permissions).
+    permissions: (provider: string) => get(`/api/providers/${encodeURIComponent(provider)}/permissions`),
+    savePermissions: (provider: string, update: unknown) =>
+      put(`/api/providers/${encodeURIComponent(provider)}/permissions`, update),
 
     models: (provider: string) => get(`/api/providers/${provider}/models`),
     createModel: (provider: string, input: unknown) =>

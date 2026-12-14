@@ -1,53 +1,51 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
-import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSettingsProject, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState, ProviderAuthStatus } from '@/shared/types';
+import type {
+  AgentCategory,
+  AgentContextByProvider,
+  AgentPermissionPreferences,
+  AgentProvider,
+  AgentSettingsProject,
+  ProviderAuthStatus,
+} from '@/shared/types';
 import AgentCategoryContentSection from '@/modules/settings/tabs/agents-settings/sections/AgentCategoryContentSection';
 import AgentCategoryTabsSection from '@/modules/settings/tabs/agents-settings/sections/AgentCategoryTabsSection';
 import AgentSelectorSection from '@/modules/settings/tabs/agents-settings/sections/AgentSelectorSection';
 import { LLM_PROVIDERS } from '@/shared/constants';
+import { useAgentSettingsCapabilities } from '@/shared/hooks/useProviderCapabilities';
 
 type ProviderAuthStatusByProvider = Record<AgentProvider, ProviderAuthStatus>;
 
 type AgentsSettingsTabProps = {
   providerAuthStatus: ProviderAuthStatusByProvider;
   onProviderLogin: (provider: AgentProvider) => void;
-  claudePermissions: ClaudePermissionsState;
-  onClaudePermissionsChange: (value: ClaudePermissionsState) => void;
-  cursorPermissions: CursorPermissionsState;
-  onCursorPermissionsChange: (value: CursorPermissionsState) => void;
-  codexPermissionMode: CodexPermissionMode;
-  onCodexPermissionModeChange: (value: CodexPermissionMode) => void;
+  permissionPreferencesByAgent: Partial<Record<AgentProvider, AgentPermissionPreferences>>;
+  onPermissionPreferencesChange: (agent: AgentProvider, value: AgentPermissionPreferences) => void;
   projects: AgentSettingsProject[];
 };
 
-/** Rendered by Settings for the "agents" tab, hosting per-provider account, permission, MCP and skill settings. */
+const NO_PERMISSION_PREFERENCES: AgentPermissionPreferences = { skipPermissions: false, allow: [], deny: [] };
+
+/**
+ * Rendered by Settings for the "agents" tab, hosting per-agent account,
+ * permission, MCP, skill and session settings. Every agent gets the same tabs
+ * from the server's capability matrix; each tab's content adapts to what the
+ * agent supports.
+ */
 export default function AgentsSettingsTab({
   providerAuthStatus,
   onProviderLogin,
-  claudePermissions,
-  onClaudePermissionsChange,
-  cursorPermissions,
-  onCursorPermissionsChange,
-  codexPermissionMode,
-  onCodexPermissionModeChange,
+  permissionPreferencesByAgent,
+  onPermissionPreferencesChange,
   projects,
 }: AgentsSettingsTabProps) {
+  const { t } = useTranslation('settings');
   const [selectedAgent, setSelectedAgent] = useState<AgentProvider>('claude');
   const [selectedCategory, setSelectedCategory] = useState<AgentCategory>('account');
-  const visibleCategories = useMemo<AgentCategory[]>(() => {
-    if (selectedAgent === 'opencode') {
-      return ['account', 'permissions', 'mcp'];
-    }
-    // Antigravity has no permission settings to edit here: its permission
-    // mode is picked per chat in the composer.
-    if (selectedAgent === 'antigravity') {
-      return ['account', 'mcp', 'skills'];
-    }
-    // Sessions holds Claude-only session settings (listing them in VS Code).
-    return selectedAgent === 'claude'
-      ? ['account', 'permissions', 'mcp', 'skills', 'sessions']
-      : ['account', 'permissions', 'mcp', 'skills'];
-  }, [selectedAgent]);
+  const { capabilities, loadFailed } = useAgentSettingsCapabilities();
+  const agentCapabilities = capabilities?.[selectedAgent] ?? null;
+  const categories = agentCapabilities?.tabs ?? [];
 
   // The enabled agents only (LLM_PROVIDERS): Cursor and OpenCode are turned off.
   const visibleAgents = useMemo<AgentProvider[]>(() => [...LLM_PROVIDERS], []);
@@ -82,11 +80,9 @@ export default function AgentsSettingsTab({
     providerAuthStatus.opencode,
   ]);
 
-  useEffect(() => {
-    if (!visibleCategories.includes(selectedCategory)) {
-      setSelectedCategory(visibleCategories[0] ?? 'account');
-    }
-  }, [selectedCategory, visibleCategories]);
+  // Every agent has the same tabs, so the selected one survives an agent switch;
+  // falling back to the first only guards against a matrix that lists fewer.
+  const activeCategory = categories.includes(selectedCategory) ? selectedCategory : categories[0] ?? 'account';
 
   return (
     <div className="-mx-4 -mb-4 -mt-2 flex min-h-[300px] min-w-0 flex-col overflow-hidden md:-mx-6 md:-mb-6 md:-mt-2 md:min-h-[500px]">
@@ -97,27 +93,29 @@ export default function AgentsSettingsTab({
         agentContextById={agentContextById}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <AgentCategoryTabsSection
-          categories={visibleCategories}
-          selectedAgent={selectedAgent}
-          selectedCategory={selectedCategory}
-          onSelectCategory={setSelectedCategory}
-        />
+      {agentCapabilities ? (
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <AgentCategoryTabsSection
+            categories={categories}
+            selectedCategory={activeCategory}
+            onSelectCategory={setSelectedCategory}
+          />
 
-        <AgentCategoryContentSection
-          selectedAgent={selectedAgent}
-          selectedCategory={selectedCategory}
-          agentContextById={agentContextById}
-          claudePermissions={claudePermissions}
-          onClaudePermissionsChange={onClaudePermissionsChange}
-          cursorPermissions={cursorPermissions}
-          onCursorPermissionsChange={onCursorPermissionsChange}
-          codexPermissionMode={codexPermissionMode}
-          onCodexPermissionModeChange={onCodexPermissionModeChange}
-          projects={projects}
-        />
-      </div>
+          <AgentCategoryContentSection
+            selectedAgent={selectedAgent}
+            selectedCategory={activeCategory}
+            capabilities={agentCapabilities}
+            agentContextById={agentContextById}
+            permissionPreferences={permissionPreferencesByAgent[selectedAgent] ?? NO_PERMISSION_PREFERENCES}
+            onPermissionPreferencesChange={(value) => onPermissionPreferencesChange(selectedAgent, value)}
+            projects={projects}
+          />
+        </div>
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground" role={loadFailed ? 'alert' : 'status'}>
+          {loadFailed ? t('agents.capabilitiesLoadFailed') : t('agents.loadingCapabilities')}
+        </div>
+      )}
     </div>
   );
 }

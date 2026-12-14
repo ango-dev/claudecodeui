@@ -1,7 +1,6 @@
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { MCP_SUPPORTED_SCOPES, MCP_SUPPORTED_TRANSPORTS } from '@/shared/constants';
 import type { McpFormState, McpProject, McpProvider, McpScope, McpTransport, ProviderMcpServer } from '@/shared/types';
 import {
   formatKeyValueLines,
@@ -17,8 +16,8 @@ type UseMcpServerFormArgs = {
   provider: McpProvider;
   editingServer: ProviderMcpServer | null;
   currentProjects: McpProject[];
-  supportedScopes?: McpScope[];
-  supportedTransports?: McpTransport[];
+  supportedScopes: McpScope[];
+  supportedTransports: McpTransport[];
   unsupportedTransportMessage?: (transport: McpTransport) => string;
   onSubmit: (formData: McpFormState, editingServer: ProviderMcpServer | null) => Promise<void>;
 };
@@ -50,9 +49,8 @@ const DEFAULT_MCP_FORM: McpFormState = {
 };
 
 const cloneDefaultForm = (
-  provider: McpProvider,
-  supportedScopes = MCP_SUPPORTED_SCOPES[provider],
-  supportedTransports = MCP_SUPPORTED_TRANSPORTS[provider],
+  supportedScopes: McpScope[],
+  supportedTransports: McpTransport[],
 ): McpFormState => ({
   ...DEFAULT_MCP_FORM,
   scope: supportedScopes[0],
@@ -65,12 +63,11 @@ const cloneDefaultForm = (
 });
 
 const createFormStateFromServer = (
-  provider: McpProvider,
   server: ProviderMcpServer,
-  supportedScopes?: McpScope[],
-  supportedTransports?: McpTransport[],
+  supportedScopes: McpScope[],
+  supportedTransports: McpTransport[],
 ): McpFormState => ({
-  ...cloneDefaultForm(provider, supportedScopes, supportedTransports),
+  ...cloneDefaultForm(supportedScopes, supportedTransports),
   name: server.name,
   scope: server.scope,
   workspacePath: server.workspacePath || '',
@@ -106,17 +103,17 @@ export function useMcpServerForm({
   provider,
   editingServer,
   currentProjects,
-  supportedScopes = MCP_SUPPORTED_SCOPES[provider],
-  supportedTransports = MCP_SUPPORTED_TRANSPORTS[provider],
+  supportedScopes,
+  supportedTransports,
   unsupportedTransportMessage,
   onSubmit,
 }: UseMcpServerFormArgs) {
   const { t } = useTranslation('settings');
   const [formData, setFormData] = useState<McpFormState>(() => (
-    cloneDefaultForm(provider, supportedScopes, supportedTransports)
+    cloneDefaultForm(supportedScopes, supportedTransports)
   ));
   const [multilineText, setMultilineText] = useState<MultilineFieldText>(() => (
-    createMultilineTextFromForm(cloneDefaultForm(provider, supportedScopes, supportedTransports))
+    createMultilineTextFromForm(cloneDefaultForm(supportedScopes, supportedTransports))
   ));
   const [jsonValidationError, setJsonValidationError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -129,16 +126,18 @@ export function useMcpServerForm({
   useEffect(() => {
     setJsonValidationError('');
     if (editingServer) {
-      const nextFormData = createFormStateFromServer(provider, editingServer, supportedScopes, supportedTransports);
+      const nextFormData = createFormStateFromServer(editingServer, supportedScopes, supportedTransports);
       setFormData(nextFormData);
       setMultilineText(createMultilineTextFromForm(nextFormData));
       return;
     }
 
-    const nextFormData = cloneDefaultForm(provider, supportedScopes, supportedTransports);
+    const nextFormData = cloneDefaultForm(supportedScopes, supportedTransports);
     setFormData(nextFormData);
     setMultilineText(createMultilineTextFromForm(nextFormData));
-  }, [editingServer, provider, supportedScopes, supportedTransports]);
+    // The modal memoizes both lists on the capabilities object, so they only
+    // change when the agent does.
+  }, [editingServer, supportedScopes, supportedTransports]);
 
   const projectOptions = useMemo(() => (
     currentProjects

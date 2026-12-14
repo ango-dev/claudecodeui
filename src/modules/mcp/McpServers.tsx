@@ -1,20 +1,20 @@
 import { Edit3, ExternalLink, Globe, Lock, Plus, Server, Terminal, Trash2, Users, Zap } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import type { McpProject, McpProvider, McpScope, ProviderMcpServer } from '@/shared/types';
+import type { AgentMcpCapabilities, McpProject, McpProvider, McpScope, ProviderMcpServer } from '@/shared/types';
 import { IS_PLATFORM } from '@/shared/utils';
-import { ActionMenu, Badge, Button } from '@/shared/ui';
-import { MCP_GLOBAL_SUPPORTED_TRANSPORTS, MCP_PROVIDER_NAMES } from '@/shared/constants';
+import { ActionMenu, Badge, Button, UnsupportedSettingNote } from '@/shared/ui';
+import { MCP_ALL_AGENTS_CAPABILITIES, MCP_PROVIDER_NAMES } from '@/shared/constants';
 import { useMcpServers } from '@/modules/mcp/hooks/useMcpServers';
 import { maskSecret } from '@/modules/mcp/utils/mcpFormatting';
 import McpServerFormModal from '@/modules/mcp/McpServerFormModal';
 
 type McpServersProps = {
   selectedProvider: McpProvider;
+  /** The agent's MCP capabilities from the server's matrix. */
+  capabilities: AgentMcpCapabilities;
   currentProjects: McpProject[];
 };
-
-const MCP_GLOBAL_SUPPORTED_SCOPES: McpScope[] = ['user', 'project'];
 
 const MCP_PROVIDER_BUTTON_CLASSES: Record<McpProvider, string> = {
   claude: 'bg-primary text-primary-foreground hover:bg-primary/90',
@@ -105,8 +105,35 @@ function TeamMcpFeatureCard() {
   );
 }
 
-/** Rendered by the settings module's agents tab to list and manage one provider's MCP servers. */
-export default function McpServers({ selectedProvider, currentProjects }: McpServersProps) {
+/** Where each scope's servers are stored, with the scopes the agent lacks explained; the same card for every agent. */
+function ConfigLocationsCard({ providerName, capabilities }: { providerName: string; capabilities: AgentMcpCapabilities }) {
+  const { t } = useTranslation('settings');
+  return (
+    <div className="space-y-2 rounded-lg border border-border bg-muted/50 p-4" data-testid="mcp-config-locations">
+      <h4 className="font-medium text-foreground">{t('mcpServers.help.title', { agent: providerName })}</h4>
+      <ul className="space-y-1.5 text-sm text-muted-foreground">
+        {(['user', 'project', 'local'] as const).map((scope) => {
+          const support = capabilities.scopes[scope];
+          return (
+            <li key={scope} className="min-w-0">
+              <span className="font-medium text-foreground">{t(`mcpServers.help.scopes.${scope}`)}:</span>{' '}
+              {support.supported
+                ? <code className="break-all rounded bg-muted px-1 text-xs">{capabilities.configPaths[scope]}</code>
+                : <UnsupportedSettingNote reason={support.reason} className="mt-0.5" />}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * Rendered by the settings module's agents tab to list and manage one agent's
+ * MCP servers. Every agent gets the same list, form and cards; its
+ * capabilities decide which scopes, transports and fields are enabled.
+ */
+export default function McpServers({ selectedProvider, capabilities, currentProjects }: McpServersProps) {
   const { t } = useTranslation('settings');
   const {
     servers,
@@ -122,7 +149,7 @@ export default function McpServers({ selectedProvider, currentProjects }: McpSer
     submitForm,
     submitGlobalForm,
     deleteServer,
-  } = useMcpServers({ selectedProvider, currentProjects });
+  } = useMcpServers({ selectedProvider, capabilities, currentProjects });
 
   const providerName = MCP_PROVIDER_NAMES[selectedProvider];
   const description = t(`mcpServers.description.${selectedProvider}`, {
@@ -283,14 +310,9 @@ export default function McpServers({ selectedProvider, currentProjects }: McpSer
         )}
       </div>
 
-      {selectedProvider === 'codex' && (
-        <div className="rounded-lg border border-border bg-muted/50 p-4">
-          <h4 className="mb-2 font-medium text-foreground">{t('mcpServers.help.title')}</h4>
-          <p className="text-sm text-muted-foreground">{t('mcpServers.help.description')}</p>
-        </div>
-      )}
+      <ConfigLocationsCard providerName={providerName} capabilities={capabilities} />
 
-      {selectedProvider === 'claude' && !IS_PLATFORM && <TeamMcpFeatureCard />}
+      {!IS_PLATFORM && <TeamMcpFeatureCard />}
 
       {/* Mounted only while open: each instance runs a full useMcpServerForm. */}
       {serverForm?.scope === 'provider' && (
@@ -300,6 +322,7 @@ export default function McpServers({ selectedProvider, currentProjects }: McpSer
           currentProjects={currentProjects}
           title={serverForm.editingServer ? undefined : providerButtonLabel}
           submitLabel={providerButtonLabel}
+          capabilities={capabilities}
           onClose={closeForm}
           onSubmit={submitForm}
         />
@@ -314,8 +337,7 @@ export default function McpServers({ selectedProvider, currentProjects }: McpSer
           title={globalButtonLabel}
           description={globalModalDescription}
           submitLabel={globalButtonLabel}
-          supportedScopes={MCP_GLOBAL_SUPPORTED_SCOPES}
-          supportedTransports={MCP_GLOBAL_SUPPORTED_TRANSPORTS}
+          capabilities={MCP_ALL_AGENTS_CAPABILITIES}
           onClose={closeForm}
           onSubmit={(formData) => submitGlobalForm(formData)}
         />

@@ -1,11 +1,16 @@
+import { useMemo } from 'react';
 import { FolderOpen, Globe, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
-import { Button, Input } from '@/shared/ui';
-import { MCP_PROVIDER_NAMES, MCP_SUPPORTED_SCOPES, MCP_SUPPORTED_TRANSPORTS, MCP_SUPPORTS_WORKING_DIRECTORY } from '@/shared/constants';
+import { Button, Input, UnsupportedSettingNote } from '@/shared/ui';
+import { MCP_PROVIDER_NAMES } from '@/shared/constants';
 import { useMcpServerForm } from '@/modules/mcp/hooks/useMcpServerForm';
-import type { McpFormState, McpProject, McpProvider, McpScope, McpTransport, ProviderMcpServer } from '@/shared/types';
+import { supportedMcpScopes, supportedMcpTransports } from '@/modules/mcp/utils/mcpFormatting';
+import type { AgentMcpCapabilities, McpFormState, McpProject, McpProvider, McpScope, McpTransport, ProviderMcpServer } from '@/shared/types';
+
+const ALL_SCOPES: McpScope[] = ['user', 'project', 'local'];
+const ALL_TRANSPORTS: McpTransport[] = ['stdio', 'http', 'sse'];
 
 type McpFormMode = 'provider' | 'global';
 
@@ -17,8 +22,8 @@ type McpServerFormModalProps = {
   title?: string;
   description?: string;
   submitLabel?: string;
-  supportedScopes?: McpScope[];
-  supportedTransports?: McpTransport[];
+  /** The agent's MCP capabilities, or "all agents'" in global mode: what the form enables and explains. */
+  capabilities: AgentMcpCapabilities;
   onClose: () => void;
   onSubmit: (formData: McpFormState, editingServer: ProviderMcpServer | null) => Promise<void>;
 };
@@ -53,7 +58,11 @@ const getScopeDescription = (scope: McpScope, mode: McpFormMode, t: TranslateFn)
     : t('mcpForm.scopes.projectDesc');
 };
 
-/** Rendered by McpServers to add or edit an MCP server, in both provider and global (all providers) mode. */
+/**
+ * Rendered by McpServers to add or edit an MCP server, in both provider and
+ * global (all agents) mode. Every agent gets the same form: scopes, transports
+ * and fields it does not support are drawn disabled with the reason.
+ */
 export default function McpServerFormModal({
   provider,
   mode = 'provider',
@@ -62,15 +71,15 @@ export default function McpServerFormModal({
   title,
   description,
   submitLabel,
-  supportedScopes,
-  supportedTransports,
+  capabilities,
   onClose,
   onSubmit,
 }: McpServerFormModalProps) {
   const { t } = useTranslation('settings');
   const isGlobalMode = mode === 'global';
-  const availableScopes = supportedScopes ?? MCP_SUPPORTED_SCOPES[provider];
-  const availableTransports = supportedTransports ?? MCP_SUPPORTED_TRANSPORTS[provider];
+  const availableScopes = useMemo(() => supportedMcpScopes(capabilities), [capabilities]);
+  const availableTransports = useMemo(() => supportedMcpTransports(capabilities), [capabilities]);
+  const { fields } = capabilities;
   const {
     formData,
     multilineText,
@@ -102,8 +111,12 @@ export default function McpServerFormModal({
   const addButtonLabel = submitLabel ?? t('mcpForm.addToProvider', { action: t('mcpForm.actions.addServer'), provider: providerName });
   const showProjectSelector = formData.scope !== 'user';
   const supportsHttpHeaders = formData.transport === 'http' || formData.transport === 'sse';
-  const supportsWorkingDirectory = !isGlobalMode && MCP_SUPPORTS_WORKING_DIRECTORY[provider];
-  const showCodexOnlyFields = provider === 'codex' && !isGlobalMode;
+  const unsupportedScopes = ALL_SCOPES.filter((scope) => !capabilities.scopes[scope].supported);
+  const unsupportedTransports = ALL_TRANSPORTS.filter((transport) => !capabilities.transports[transport].supported);
+  const fieldNote = (field: keyof AgentMcpCapabilities['fields']) => {
+    const support = fields[field];
+    return support.supported ? null : <UnsupportedSettingNote reason={support.reason} className="mt-1" />;
+  };
 
   return createPortal(
     <div data-escape-layer className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/50 p-4">
@@ -171,16 +184,17 @@ export default function McpServerFormModal({
                 <label className="mb-2 block text-sm font-medium text-foreground">
                   {t('mcpForm.scope.label')} *
                 </label>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {availableScopes.map((scope) => (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {ALL_SCOPES.map((scope) => (
                     <button
                       key={scope}
                       type="button"
                       onClick={() => updateScope(scope)}
-                      className={`rounded-lg px-4 py-2 font-medium transition-colors ${
+                      disabled={!capabilities.scopes[scope].supported}
+                      className={`rounded-lg px-4 py-2 font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                         formData.scope === scope
                           ? 'bg-blue-600 text-white'
-                          : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'
+                          : 'bg-gray-100 text-gray-700 hover:bg-gray-200 disabled:hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 dark:disabled:hover:bg-gray-800'
                       }`}
                     >
                       <div className="flex items-center justify-center gap-2">
@@ -191,6 +205,12 @@ export default function McpServerFormModal({
                   ))}
                 </div>
                 <p className="mt-2 text-xs text-muted-foreground">{getScopeDescription(formData.scope, mode, t)}</p>
+                {unsupportedScopes.map((scope) => {
+                  const support = capabilities.scopes[scope];
+                  return support.supported ? null : (
+                    <UnsupportedSettingNote key={scope} reason={support.reason} className="mt-1" />
+                  );
+                })}
               </div>
 
               {showProjectSelector && (
@@ -201,7 +221,7 @@ export default function McpServerFormModal({
                   <select
                     value={formData.workspacePath}
                     onChange={(event) => updateForm('workspacePath', event.target.value)}
-                    className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+                    className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
                     required
                   >
                     <option value="">{t('mcpForm.fields.selectProject')}</option>
@@ -242,14 +262,20 @@ export default function McpServerFormModal({
                 <select
                   value={formData.transport}
                   onChange={(event) => updateTransport(event.target.value as McpFormState['transport'])}
-                  className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+                  className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
                 >
-                  {availableTransports.map((transport) => (
-                    <option key={transport} value={transport}>
+                  {ALL_TRANSPORTS.map((transport) => (
+                    <option key={transport} value={transport} disabled={!capabilities.transports[transport].supported}>
                       {transport === 'sse' ? 'SSE' : transport.toUpperCase()}
                     </option>
                   ))}
                 </select>
+                {unsupportedTransports.map((transport) => {
+                  const support = capabilities.transports[transport];
+                  return support.supported ? null : (
+                    <UnsupportedSettingNote key={transport} reason={support.reason} className="mt-1" />
+                  );
+                })}
               </div>
             )}
           </div>
@@ -303,24 +329,24 @@ export default function McpServerFormModal({
                 <textarea
                   value={multilineText.args}
                   onChange={(event) => updateMultilineText('args', event.target.value)}
-                  className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+                  className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
                   rows={3}
                   placeholder="--port&#10;3000"
                 />
               </div>
 
-              {supportsWorkingDirectory && (
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-foreground">
-                    {t('mcpForm.workingDirectory')}
-                  </label>
-                  <Input
-                    value={formData.cwd}
-                    onChange={(event) => updateForm('cwd', event.target.value)}
-                    placeholder="."
-                  />
-                </div>
-              )}
+              <div>
+                <label className="mb-2 block text-sm font-medium text-foreground">
+                  {t('mcpForm.workingDirectory')}
+                </label>
+                <Input
+                  value={formData.cwd}
+                  onChange={(event) => updateForm('cwd', event.target.value)}
+                  placeholder="."
+                  disabled={!fields.cwd.supported}
+                />
+                {fieldNote('cwd')}
+              </div>
             </div>
           )}
 
@@ -347,10 +373,12 @@ export default function McpServerFormModal({
               <textarea
                 value={multilineText.env}
                 onChange={(event) => updateMultilineText('env', event.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+                className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
                 rows={3}
                 placeholder="API_KEY=your-key&#10;DEBUG=true"
+                disabled={!fields.env.supported}
               />
+              {fieldNote('env')}
             </div>
           )}
 
@@ -362,14 +390,16 @@ export default function McpServerFormModal({
               <textarea
                 value={multilineText.headers}
                 onChange={(event) => updateMultilineText('headers', event.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+                className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
                 rows={3}
                 placeholder="Authorization=Bearer token&#10;X-API-Key=your-key"
+                disabled={!fields.headers.supported}
               />
+              {fieldNote('headers')}
             </div>
           )}
 
-          {showCodexOnlyFields && formData.importMode === 'form' && formData.transport === 'stdio' && (
+          {formData.importMode === 'form' && formData.transport === 'stdio' && (
             <div>
               <label className="mb-2 block text-sm font-medium text-foreground">
                 {t('mcpForm.envVarNames')}
@@ -377,14 +407,16 @@ export default function McpServerFormModal({
               <textarea
                 value={multilineText.envVars}
                 onChange={(event) => updateMultilineText('envVars', event.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+                className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-gray-900 focus:border-blue-500 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
                 rows={3}
                 placeholder="GITHUB_TOKEN&#10;API_KEY"
+                disabled={!fields.envVarNames.supported}
               />
+              {fieldNote('envVarNames')}
             </div>
           )}
 
-          {showCodexOnlyFields && formData.importMode === 'form' && formData.transport === 'http' && (
+          {formData.importMode === 'form' && formData.transport === 'http' && (
             <div>
               <label className="mb-2 block text-sm font-medium text-foreground">
                 {t('mcpForm.bearerTokenEnvVar')}
@@ -393,7 +425,9 @@ export default function McpServerFormModal({
                 value={formData.bearerTokenEnvVar}
                 onChange={(event) => updateForm('bearerTokenEnvVar', event.target.value)}
                 placeholder="MCP_TOKEN"
+                disabled={!fields.bearerTokenEnvVar.supported}
               />
+              {fieldNote('bearerTokenEnvVar')}
             </div>
           )}
 
