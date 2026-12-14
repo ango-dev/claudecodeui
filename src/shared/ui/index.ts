@@ -29,9 +29,12 @@ export { Dialog, DialogTrigger, DialogContent, DialogTitle } from '@/shared/ui/D
 export { Input } from '@/shared/ui/Input';
 export { LazyPanel } from '@/shared/ui/LazyPanel';
 export { LLMProviderLogo } from '@/shared/ui/LLMProviderLogo';
+export { ModalOverlay } from '@/shared/ui/ModalOverlay';
 export { PillBar, Pill } from '@/shared/ui/PillBar';
+export { PopoverSurface } from '@/shared/ui/Popover';
 export { ScrollArea } from '@/shared/ui/ScrollArea';
 export { Shimmer } from '@/shared/ui/Shimmer';
 export { Switch } from '@/shared/ui/Switch';
+export { ToastSurface } from '@/shared/ui/Toast';
 export { Tooltip } from '@/shared/ui/Tooltip';
 export { UnsupportedSettingNote } from '@/shared/ui/UnsupportedSettingNote';

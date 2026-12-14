@@ -5,6 +5,7 @@ import { ErrorBoundary } from 'react-error-boundary';
 import type { FallbackProps } from 'react-error-boundary';
 
 import { Button } from '@/shared/ui/Button';
+import { ToastSurface } from '@/shared/ui/Toast';
 
 /**
  * Messages the browsers give a dynamic import whose chunk could not be fetched
@@ -27,14 +28,14 @@ function ChunkLoadFallback({ error }: FallbackProps) {
     throw error;
   }
   return (
-    <div role="alert" className="fixed inset-x-0 bottom-4 z-[100] flex justify-center px-4">
+    <ToastSurface role="alert" className="fixed inset-x-0 bottom-4 z-[100] flex justify-center px-4">
       <div className="flex max-w-md items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 text-sm text-foreground shadow-lg">
         <span>{t('misc.panelUpdated')}</span>
         <Button size="sm" onClick={() => window.location.reload()}>
           {t('misc.reloadPage')}
         </Button>
       </div>
-    </div>
+    </ToastSurface>
   );
 }
 

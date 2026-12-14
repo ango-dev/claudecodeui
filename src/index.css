@@ -1299,6 +1299,8 @@
   --motion-fast: 160ms;
   --motion-base: 240ms;
   --motion-slow: 340ms;
+  /* Leaving: shorter than arriving, so a closed surface is out of the way. */
+  --motion-exit: 140ms;
 }
 
 @supports (transition-timing-function: linear(0, 1)) {
@@ -1312,10 +1314,103 @@
 }
 
 @layer components {
-  /* Menus and popovers: grow out of the control that opened them. The origin
-     comes from a Tailwind `origin-*` utility on the same element. */
-  .motion-pop {
-    animation: motion-pop var(--motion-slow) var(--motion-spring) backwards;
+  /* ── Transient surfaces ──
+     One class per kind of surface, applied by the shared primitives in
+     src/shared/ui (Popover, ActionMenu, Dialog, ModalOverlay, Tooltip, Toast)
+     and by the few module-owned surfaces that position themselves.
+
+     They animate the standalone `scale` and `translate` properties, not
+     `transform`, so they compose with whatever transform a surface is
+     positioned with (a centred dialog's -translate-x-1/2, a tooltip's inline
+     translate) and one class fits every surface of its kind.
+
+     Leaving: `useExitMotion` leaves an inert copy marked `data-motion-exit`
+     where a closed surface was; the rules under "Exits" below play it out. */
+
+  /* Menus, dropdowns, popovers: grow out of the control that opened them.
+     `data-side` is the side of the anchor the surface sits on and `data-align`
+     the edge it shares with it, so the origin is the corner nearest the anchor. */
+  .motion-popover {
+    transform-origin: var(--motion-origin-x, center) var(--motion-origin-y, center);
+    animation: motion-popover-in var(--motion-base) var(--motion-spring) backwards;
+  }
+  .motion-popover[data-side="bottom"] { --motion-origin-y: top; }
+  .motion-popover[data-side="top"] { --motion-origin-y: bottom; }
+  .motion-popover[data-side="right"] { --motion-origin-x: left; }
+  .motion-popover[data-side="left"] { --motion-origin-x: right; }
+  .motion-popover:is([data-side="top"], [data-side="bottom"])[data-align="start"] { --motion-origin-x: left; }
+  .motion-popover:is([data-side="top"], [data-side="bottom"])[data-align="end"] { --motion-origin-x: right; }
+  .motion-popover:is([data-side="left"], [data-side="right"])[data-align="start"] { --motion-origin-y: top; }
+  .motion-popover:is([data-side="left"], [data-side="right"])[data-align="end"] { --motion-origin-y: bottom; }
+
+  /* Dialogs and sheets: the panel settles while its backdrop fades. */
+  .motion-dialog {
+    animation: motion-dialog-in var(--motion-slow) var(--motion-spring) backwards;
+  }
+
+  .motion-backdrop {
+    animation: motion-fade var(--motion-base) ease-out backwards;
+  }
+
+  /* `motion-exit-fade` and `motion-exit-parts` have no rule for arriving:
+     they mark a layer that only leaves with an animation, as a whole or part
+     by part; see "Exits" below. */
+
+  /* Tooltips and other hints that only fade: they measure themselves to find
+     their place, and are gone again before a movement could be read. */
+  .motion-tooltip {
+    animation: motion-fade var(--motion-exit) ease-out backwards;
+  }
+
+  /* Toasts: rise into their corner. */
+  .motion-toast {
+    animation: motion-rise var(--motion-base) var(--motion-ease) backwards;
+  }
+
+  /* ── Exits ──
+     A copy only leaves: nothing in it arrives again, moves or takes a click.
+     By default the whole copy fades; a menu also shrinks back towards its
+     origin, a dialog's panel shrinks inside its fading layer, a toast sinks.
+     The copy is removed when its own animation ends, so every one has one. */
+  [data-motion-exit] {
+    animation: motion-fade-out var(--motion-exit) var(--motion-ease-exit) forwards !important;
+    transition: none !important;
+    pointer-events: none !important;
+  }
+  [data-motion-exit] * {
+    animation: none !important;
+    transition: none !important;
+    pointer-events: none !important;
+  }
+  .motion-popover[data-motion-exit] {
+    animation-name: motion-popover-out !important;
+  }
+  .motion-toast[data-motion-exit] {
+    animation-name: motion-toast-out !important;
+  }
+  [data-motion-exit] .motion-dialog {
+    animation: motion-dialog-out var(--motion-exit) var(--motion-ease-exit) forwards !important;
+  }
+  /* A layer whose backdrop is a child (`motion-exit-parts`) stays opaque for
+     the length of the exit while its parts leave: a blurred backdrop inside a
+     fading parent would stop blurring the page at once. */
+  .motion-exit-parts[data-motion-exit] {
+    animation-name: motion-hold !important;
+  }
+  .motion-exit-parts[data-motion-exit] .motion-backdrop {
+    animation: motion-fade-out var(--motion-exit) var(--motion-ease-exit) forwards !important;
+  }
+  .motion-exit-parts[data-motion-exit] .motion-dialog {
+    animation-name: motion-dialog-leave !important;
+  }
+
+  /* Touch devices pay for a backdrop blur on every frame of a fade, and drop
+     frames doing it; there the layer only dims. */
+  @media (hover: none) {
+    .motion-backdrop {
+      -webkit-backdrop-filter: none !important;
+      backdrop-filter: none !important;
+    }
   }
 
   /* Things that arrive in the flow: a new message, a notice, a queued card. */
@@ -1324,12 +1419,11 @@
   }
 
   /* Content revealed under its header: a project's sessions, a details body. */
-  .motion-drop {
-    animation: motion-drop var(--motion-base) var(--motion-ease) backwards;
+  .motion-collapse {
+    animation: motion-collapse var(--motion-base) var(--motion-ease) backwards;
   }
 
-  /* Opacity only, for surfaces that measure themselves while they appear
-     (tooltips, the selection menu) and for whole panels. */
+  /* Opacity only, for whole panels and for content swapped in place. */
   .motion-fade {
     animation: motion-fade var(--motion-fast) ease-out backwards;
   }
@@ -1337,15 +1431,6 @@
   /* Small things that pop into a row: attachment chips, a pin, a badge. */
   .motion-chip {
     animation: motion-chip var(--motion-base) var(--motion-spring) backwards;
-  }
-
-  /* Full-screen sheets: the panel settles while its backdrop fades. */
-  .motion-sheet {
-    animation: motion-sheet var(--motion-slow) var(--motion-spring) backwards;
-  }
-
-  .motion-backdrop {
-    animation: motion-fade var(--motion-base) ease-out backwards;
   }
 
   /* Children arrive one after another; used for short, fixed sets only. */
@@ -1408,16 +1493,49 @@
     from { opacity: 0; filter: blur(2px); }
   }
 
-  @keyframes motion-pop {
-    from { opacity: 0; transform: scale(0.94); }
+  @keyframes motion-popover-in {
+    from { opacity: 0; scale: 0.96; }
     40% { opacity: 1; }
+  }
+
+  @keyframes motion-popover-out {
+    to { opacity: 0; scale: 0.97; }
+  }
+
+  /* Opaque well before it lands, so the spring's settle is seen, not faded. */
+  @keyframes motion-dialog-in {
+    from { opacity: 0; translate: 0 10px; scale: 0.97; }
+    45% { opacity: 1; }
+  }
+
+  /* Its layer does the fading. */
+  @keyframes motion-dialog-out {
+    to { scale: 0.98; }
+  }
+
+  @keyframes motion-dialog-leave {
+    to { opacity: 0; scale: 0.98; }
+  }
+
+  /* Changes nothing; only times the removal of a copy whose parts animate. */
+  @keyframes motion-hold {
+    from { opacity: 1; }
+    to { opacity: 1; }
+  }
+
+  @keyframes motion-fade-out {
+    to { opacity: 0; }
+  }
+
+  @keyframes motion-toast-out {
+    to { opacity: 0; translate: 0 6px; }
   }
 
   @keyframes motion-rise {
     from { opacity: 0; transform: translateY(6px); }
   }
 
-  @keyframes motion-drop {
+  @keyframes motion-collapse {
     from { opacity: 0; transform: translateY(-4px); }
   }
 
@@ -1428,10 +1546,5 @@
   @keyframes motion-chip {
     from { opacity: 0; transform: scale(0.88); }
     50% { opacity: 1; }
-  }
-
-  @keyframes motion-sheet {
-    from { opacity: 0; transform: translateY(10px) scale(0.98); }
-    45% { opacity: 1; }
   }
 }

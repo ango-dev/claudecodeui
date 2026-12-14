@@ -2,6 +2,7 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 
 import { cn } from '@/shared/utils';
+import { useExitMotion } from '@/shared/hooks/useExitMotion';
 
 type DialogContextValue = {
   open: boolean;
@@ -95,17 +96,18 @@ type DialogContentProps = {
   onEscapeKeyDown?: () => void;
   onPointerDownOutside?: () => void;
   wrapperClassName?: string;
-  animationClassName?: string;
 } & React.HTMLAttributes<HTMLDivElement>;
 
 const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Focus-trapped panel of Dialog, used by the chat, command-palette, sidebar and skills modules. */
 export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps>(
-  ({ className, children, onEscapeKeyDown, onPointerDownOutside, wrapperClassName, animationClassName, ...props }, ref) => {
+  ({ className, children, onEscapeKeyDown, onPointerDownOutside, wrapperClassName, ...props }, ref) => {
     const { open, onOpenChange, triggerRef } = useDialog();
     const contentRef = React.useRef<HTMLDivElement | null>(null);
     const previousFocusRef = React.useRef<HTMLElement | null>(null);
+    // The layer leaves as one: its backdrop fades as its panel shrinks away.
+    const exitRef = useExitMotion<HTMLDivElement>();
 
     // Save the element that had focus before opening, restore on close
     React.useEffect(() => {
@@ -176,10 +178,10 @@ export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps
     if (!open) return null;
 
     return createPortal(
-      <div className={cn('fixed inset-0 z-50', wrapperClassName)}>
+      <div ref={exitRef} className={cn('motion-exit-parts fixed inset-0 z-50', wrapperClassName)}>
         {/* Overlay */}
         <div
-          className="fixed inset-0 animate-dialog-overlay-show bg-black/50 backdrop-blur-sm"
+          className="motion-backdrop fixed inset-0 bg-black/50 backdrop-blur-sm"
           onClick={() => {
             onPointerDownOutside?.();
             onOpenChange(false);
@@ -198,7 +200,7 @@ export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps
           className={cn(
             'fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2',
             'rounded-xl border bg-popover text-popover-foreground shadow-lg',
-            animationClassName ?? 'animate-dialog-content-show',
+            'motion-dialog',
             className
           )}
           {...props}

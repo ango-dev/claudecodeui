@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 
 import { cn } from '@/shared/utils';
+import { useExitMotion } from '@/shared/hooks/useExitMotion';
 
 type TooltipPosition = 'top' | 'bottom' | 'left' | 'right';
 
@@ -42,6 +43,7 @@ export function Tooltip({
   const longPressTriggeredRef = useRef(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
+  const tooltipExitRef = useExitMotion<HTMLDivElement>(tooltipRef);
   const [tooltipStyle, setTooltipStyle] = useState<React.CSSProperties | null>(null);
 
   const updateTooltipPosition = useCallback(() => {
@@ -186,12 +188,12 @@ export function Tooltip({
       {children}
       {isVisible && typeof document !== 'undefined' && createPortal(
         <div
-          ref={tooltipRef}
+          ref={tooltipExitRef}
           style={tooltipStyle || { position: 'fixed', top: '-9999px', left: '-9999px', opacity: 0 }}
           className={cn(
             'px-2 py-1 text-xs font-medium text-white bg-gray-900 dark:bg-gray-100 dark:text-gray-900 rounded shadow-lg whitespace-nowrap pointer-events-none',
             // Opacity only: the tooltip measures itself to find its place.
-            'motion-fade',
+            'motion-tooltip',
             className
           )}
         >

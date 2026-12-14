@@ -4,6 +4,7 @@ import { ChevronDown, Loader2, type LucideIcon } from 'lucide-react';
 
 import { cn } from '@/shared/utils';
 import { Button } from '@/shared/ui/Button';
+import { PopoverSurface } from '@/shared/ui/Popover';
 
 type ButtonVariant = 'default' | 'destructive' | 'outline' | 'secondary' | 'ghost' | 'link';
 type ButtonSize = 'default' | 'sm' | 'lg' | 'icon';
@@ -70,7 +71,8 @@ export function ActionMenu({
   hideTrigger = false,
 }: ActionMenuProps) {
   const [isOpen, setIsOpen] = React.useState(false);
-  const [portalPosition, setPortalPosition] = React.useState<{ top: number; left: number } | null>(null);
+  // `opensUp`: flipped above its trigger for want of room, so it grows upward.
+  const [portalPosition, setPortalPosition] = React.useState<{ top: number; left: number; opensUp?: boolean } | null>(null);
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
@@ -108,6 +110,10 @@ export function ActionMenu({
 
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        // This Escape is spent on the menu. Listeners further out (Settings
+        // listens on the window) look for an open layer to decide whether it
+        // is theirs, and by the time they run the menu is already unmounted.
+        event.stopPropagation();
         restoreFocusRef.current = true;
         setMenuOpen(false);
       }
@@ -181,8 +187,10 @@ export function ActionMenu({
 
     if (portal && triggerRef.current) {
       const rect = triggerRef.current.getBoundingClientRect();
+      const fitsBelow = rect.bottom + 6 + estimatedMenuHeight <= window.innerHeight - 8;
       setPortalPosition({
-        top: rect.bottom + 6 + estimatedMenuHeight <= window.innerHeight - 8
+        opensUp: !fitsBelow,
+        top: fitsBelow
           ? rect.bottom + 6
           : Math.max(8, rect.top - estimatedMenuHeight - 6),
         left: Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8)),
@@ -209,8 +217,11 @@ export function ActionMenu({
   }, [openAt, portal, estimatedMenuHeight, setMenuOpen]);
 
   const menu = isOpen && (!portal || portalPosition) && (
-    <div
+    <PopoverSurface
       ref={menuRef}
+      // Grows out of its trigger's corner; a context menu, out of the pointer.
+      side={portalPosition?.opensUp ? 'top' : 'bottom'}
+      align={openAt || (!portal && align === 'left') ? 'start' : 'end'}
       id={menuId}
       role="menu"
       tabIndex={-1}
@@ -218,13 +229,10 @@ export function ActionMenu({
       className={cn(
         portal ? 'fixed z-[70]' : 'absolute top-full z-50 mt-2',
         'min-w-[220px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg',
-        // Grows out of its trigger's corner; a context menu, out of the pointer.
-        'motion-pop',
-        openAt || (!portal && align === 'left') ? 'origin-top-left' : 'origin-top-right',
         !portal && (align === 'right' ? 'right-0' : 'left-0'),
         menuClassName,
       )}
-      style={portal && portalPosition ? portalPosition : undefined}
+      style={portal && portalPosition ? { top: portalPosition.top, left: portalPosition.left } : undefined}
     >
       {header}
       {items.map((item) => {
@@ -264,7 +272,7 @@ export function ActionMenu({
           </React.Fragment>
         );
       })}
-    </div>
+    </PopoverSurface>
   );
 
   return (

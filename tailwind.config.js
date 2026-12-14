@@ -138,27 +138,9 @@ export default {
           '0%': { backgroundPosition: '200% 0' },
           '100%': { backgroundPosition: '-200% 0' },
         },
-        'dialog-overlay-show': {
-          from: { opacity: '0' },
-          to: { opacity: '1' },
-        },
-        // Opaque well before it lands, so the spring's settle is seen, not faded.
-        'dialog-content-show': {
-          from: { opacity: '0', transform: 'translate(-50%, -48%) scale(0.95)' },
-          '45%': { opacity: '1' },
-          to: { opacity: '1', transform: 'translate(-50%, -50%) scale(1)' },
-        },
-        'bottom-sheet-content-show': {
-          from: { opacity: '0', transform: 'translateY(100%)' },
-          to: { opacity: '1', transform: 'translateY(0)' },
-        },
       },
       animation: {
         shimmer: 'shimmer 2s linear infinite',
-        // Curves and durations are the motion tokens in src/index.css.
-        'dialog-overlay-show': 'dialog-overlay-show var(--motion-base) ease-out',
-        'dialog-content-show': 'dialog-content-show var(--motion-slow) var(--motion-spring)',
-        'bottom-sheet-content-show': 'bottom-sheet-content-show var(--motion-slow) var(--motion-ease)',
       },
     },
   },
