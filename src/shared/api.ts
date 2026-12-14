@@ -5,6 +5,7 @@ import {
 } from '@/shared/authToken';
 import { IS_PLATFORM } from '@/shared/utils';
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
+import type { NotificationDiscordSaveInput } from '@/shared/types';
 
 // Headers are a plain record rather than the full `HeadersInit` union so the
 // defaults below can be merged with a caller's headers by spreading.
@@ -631,6 +632,15 @@ export const api = {
       createSecret: () => post('/api/notifications/webhook/secret'),
       removeSecret: () => del('/api/notifications/webhook/secret'),
       sendTest: () => post('/api/notifications/webhook/test'),
+    },
+
+    // Discord channel webhook. The URL is write-only: it is sent when added or
+    // replaced, and responses carry only its id and a masked token.
+    notificationDiscord: {
+      get: () => get('/api/notifications/discord'),
+      save: (config: NotificationDiscordSaveInput) => put('/api/notifications/discord', config),
+      remove: () => del('/api/notifications/discord'),
+      sendTest: () => post('/api/notifications/discord/test'),
     },
   },
 

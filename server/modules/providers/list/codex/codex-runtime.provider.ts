@@ -814,7 +814,7 @@ async function queryCodex(
       timeoutMs: QUESTION_TIMEOUT_MS,
       notification: {
         code: 'agent.notification',
-        meta: { message: panelQuestions[0]?.question || 'Codex has a question for you', sessionName: sessionSummary },
+        meta: { message: panelQuestions[0]?.question || 'Codex has a question for you', decision: 'question', sessionName: sessionSummary },
       },
     });
     if (!decision?.allow) {

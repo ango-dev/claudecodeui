@@ -228,6 +228,84 @@
         "notConfigured": "Save a webhook URL first.",
         "requestFailed": "The request failed. Please try again."
       }
+    },
+    "discord": {
+      "title": "Discord",
+      "description": "Post run updates and pending decisions to a Discord channel through one of its webhooks (Channel settings > Integrations > Webhooks).",
+      "urlLabel": "Discord webhook URL",
+      "newUrlLabel": "New Discord webhook URL",
+      "urlPlaceholder": "https://discord.com/api/webhooks/…",
+      "urlHint": "Treat this URL like a password: anyone who has it can post to your channel. It is kept on this server and never shown again.",
+      "threadHint": "To post into a thread, add <code>?thread_id=…</code> to the URL.",
+      "savedWebhook": "Webhook",
+      "token": "token {{hint}}",
+      "thread": "thread {{id}}",
+      "replace": "Replace URL",
+      "cancelReplace": "Cancel",
+      "remove": "Remove",
+      "confirmRemove": "Remove this Discord webhook? CloudCLI will stop posting to the channel.",
+      "enabled": "Enabled",
+      "eventsTitle": "Post these events",
+      "events": {
+        "decision": "Needs your decision (tool approval, question or plan to review)",
+        "completed": "Run finished",
+        "failed": "Run failed",
+        "background": "Background work finished",
+        "cancelled": "Run stopped"
+      },
+      "includeNames": "Include project and session names",
+      "includeNamesNote": "Project and session names will be posted to Discord. Prompts, replies, tool input and output, and file contents are never sent.",
+      "excludeNamesNote": "Messages name only the agent and the event. Prompts, replies, tool input and output, and file contents are never sent.",
+      "mentionLabel": "Mention me (optional)",
+      "mentionPlaceholder": "Your Discord user ID",
+      "mentionHint": "In Discord, turn on Developer Mode, then right-click your name and choose Copy User ID. Only you are mentioned, never @everyone or roles.",
+      "mentionOn": {
+        "decision": "When a decision is waiting",
+        "failed": "When a run fails"
+      },
+      "save": "Save",
+      "saving": "Saving...",
+      "saved": "Saved",
+      "eventsNote": "Discord follows its own choices above, not Event Types.",
+      "test": {
+        "send": "Send test message",
+        "sending": "Sending..."
+      },
+      "eventTypes": {
+        "completed": "run finished",
+        "failed": "run failed",
+        "cancelled": "run stopped",
+        "background": "background work finished",
+        "approval": "approval needed",
+        "question": "question waiting",
+        "plan": "plan to review",
+        "input": "input needed",
+        "test": "test message"
+      },
+      "status": {
+        "never": "Nothing posted yet.",
+        "ok": "Last post succeeded ({{event}}, {{time}}).",
+        "failed": "Last post failed ({{event}}, {{time}}, attempts: {{attempts}}): {{reason}}"
+      },
+      "reasons": {
+        "invalidUrl": "The saved webhook is not a valid Discord webhook URL.",
+        "blockedAddress": "The destination address is not allowed.",
+        "timeout": "Discord did not answer within 5 seconds.",
+        "redirect": "Discord answered with a redirect (HTTP {{status}}), which is not followed.",
+        "httpStatus": "Discord answered HTTP {{status}}.",
+        "webhookGone": "Discord no longer accepts this webhook (HTTP {{status}}). It may have been deleted; paste a new URL.",
+        "rateLimited": "Discord is rate limiting this webhook (HTTP 429). Try again shortly.",
+        "network": "Could not connect to Discord.",
+        "tls": "Discord's TLS certificate was rejected.",
+        "dropped": "Skipped because too many deliveries were already in progress."
+      },
+      "errors": {
+        "invalidUrl": "Paste a Discord webhook URL: https://discord.com/api/webhooks/<id>/<token>.",
+        "urlRequired": "Paste a Discord webhook URL first.",
+        "invalidMention": "A Discord user ID is a number of 17 to 20 digits.",
+        "notConfigured": "Save a Discord webhook URL first.",
+        "requestFailed": "The request failed. Please try again."
+      }
     }
   },
   "appearanceSettings": {

@@ -1052,7 +1052,7 @@ async function runOpenCodeTurn(
       sessionId: turnSessionId(),
       kind: 'action_required',
       code: 'agent.notification',
-      meta: { message: request.questions[0]?.question || 'OpenCode has a question for you', sessionName: sessionSummary },
+      meta: { message: request.questions[0]?.question || 'OpenCode has a question for you', decision: 'question', sessionName: sessionSummary },
       severity: 'warning',
       requiresUserAction: true,
       dedupeKey: `opencode:question:${turnSessionId()}:${request.id}`,

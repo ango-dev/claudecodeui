@@ -2,6 +2,7 @@ import webPush from 'web-push';
 
 import { notificationPreferencesDb, pushSubscriptionsDb, sessionsDb } from '@/modules/database/index.js';
 import { sendDesktopNotification as sendDesktopNotificationToClients } from '@/modules/notifications/services/desktop-notification-clients.service.js';
+import { discordNotificationsService } from '@/modules/notifications/services/discord-notifications.service.js';
 import { webhookNotificationsService } from '@/modules/notifications/services/webhook-notifications.service.js';
 
 const KIND_TO_PREF_KEY = {
@@ -14,6 +15,8 @@ const PROVIDER_LABELS = {
   claude: 'Claude',
   cursor: 'Cursor',
   codex: 'Codex',
+  antigravity: 'Antigravity',
+  opencode: 'OpenCode',
   system: 'System'
 };
 
@@ -233,6 +236,25 @@ const notificationChannels = [
     // on the event id, so every run is sent.
     bypassesDedupe: true,
     send: ({ userId, event }) => webhookNotificationsService.sendForEvent({ userId, event })
+  },
+  {
+    id: 'discord',
+    // Gated by the Discord endpoint row's own `enabled` flag, like the webhook.
+    isEnabled: () => true,
+    // The Discord card has its own event choices (including every pending
+    // decision), so the Event Types checkboxes above it do not filter it.
+    ownsEventSelection: true,
+    // A person reads Discord, so it keeps the 20 s window that stops one
+    // event from pinging twice, as Web Push and desktop do. Pending decisions
+    // carry their request id in the dedupe key, so two different prompts are
+    // never collapsed.
+    bypassesDedupe: false,
+    send: ({ userId, event, payload }) => discordNotificationsService.sendForEvent({
+      userId,
+      event,
+      agentName: PROVIDER_LABELS[event.provider] || null,
+      sessionName: payload.data.sessionName
+    })
   }
 ];
 
@@ -243,14 +265,20 @@ function notifyUserIfEnabled({ userId, event }) {
 
   const normalizedEvent = normalizeNotificationSession(event);
   const preferences = notificationPreferencesDb.getPreferences(userId);
-  if (!isNotificationEventEnabled(preferences, normalizedEvent)) {
+  // The Event Types preferences gate every channel except those with their own
+  // event choices (Discord), which filter the event themselves.
+  const eventEnabled = isNotificationEventEnabled(preferences, normalizedEvent);
+  const channels = notificationChannels.filter(
+    (channel) => (eventEnabled || channel.ownsEventSelection) && channel.isEnabled(preferences)
+  );
+  if (channels.length === 0) {
     return;
   }
   const duplicate = isDuplicate(normalizedEvent);
 
   const payload = buildNotificationPayload(normalizedEvent);
-  for (const channel of notificationChannels) {
-    if ((duplicate && !channel.bypassesDedupe) || !channel.isEnabled(preferences)) {
+  for (const channel of channels) {
+    if (duplicate && !channel.bypassesDedupe) {
       continue;
     }
     Promise.resolve(channel.send({ userId, event: normalizedEvent, payload })).catch((err) => {
@@ -259,7 +287,15 @@ function notifyUserIfEnabled({ userId, event }) {
   }
 }
 
-function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'completed', sessionName = null }) {
+/**
+ * `durationMs` is optional: a runtime that knows how long the run took passes
+ * it, and channels that show a duration (Discord) use it when present.
+ */
+function readDurationMeta(durationMs) {
+  return typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {};
+}
+
+function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'completed', sessionName = null, durationMs = /** @type {number | undefined} */ (undefined) }) {
   notifyUserIfEnabled({
     userId,
     event: createNotificationEvent({
@@ -267,7 +303,7 @@ function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'co
       sessionId,
       kind: 'stop',
       code: 'run.stopped',
-      meta: { stopReason, sessionName },
+      meta: { stopReason, sessionName, ...readDurationMeta(durationMs) },
       severity: 'info',
       dedupeKey: `${provider}:run:stop:${sessionId || 'none'}:${stopReason}`
     })
@@ -296,7 +332,7 @@ function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, ses
   });
 }
 
-function notifyRunFailed({ userId, provider, sessionId = null, error, sessionName = null }) {
+function notifyRunFailed({ userId, provider, sessionId = null, error, sessionName = null, durationMs = /** @type {number | undefined} */ (undefined) }) {
   const errorMessage = normalizeErrorMessage(error);
 
   notifyUserIfEnabled({
@@ -306,7 +342,7 @@ function notifyRunFailed({ userId, provider, sessionId = null, error, sessionNam
       sessionId,
       kind: 'error',
       code: 'run.failed',
-      meta: { error: errorMessage, sessionName },
+      meta: { error: errorMessage, sessionName, ...readDurationMeta(durationMs) },
       severity: 'error',
       dedupeKey: `${provider}:run:error:${sessionId || 'none'}:${errorMessage}`
     })

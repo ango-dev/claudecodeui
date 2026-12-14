@@ -3,6 +3,10 @@ import type { Request, Response } from 'express';
 
 import { notificationChannelEndpointsDb, notificationPreferencesDb } from '@/modules/database/index.js';
 import {
+  DISCORD_CHANNEL,
+  discordNotificationsService,
+} from '@/modules/notifications/services/discord-notifications.service.js';
+import {
   WEBHOOK_CHANNEL,
   webhookNotificationsService,
 } from '@/modules/notifications/services/webhook-notifications.service.js';
@@ -16,7 +20,8 @@ function readText(value: unknown): string {
 
 function sanitizeEndpoint(endpoint: any) {
   // Signing secrets (webhook channel) are write-only: shown once when
-  // generated, never returned again.
+  // generated, never returned again. The Discord token is stored under the
+  // same key, although these routes refuse that channel outright.
   const metadata = notificationChannelEndpointsDb.parseMetadata(endpoint.metadata_json);
   delete metadata.secret;
   return {
@@ -48,6 +53,14 @@ function isWebhookChannel(channel: unknown): boolean {
 
 const WEBHOOK_CHANNEL_REFUSAL = { error: 'Use /api/notifications/webhook for the webhook channel' };
 
+// The Discord channel likewise, and it is not even listed: its webhook URL is
+// a credential that only its own routes may handle.
+function isDiscordChannel(channel: unknown): boolean {
+  return readText(channel) === DISCORD_CHANNEL;
+}
+
+const DISCORD_CHANNEL_REFUSAL = { error: 'Use /api/notifications/discord for the Discord channel' };
+
 function readOptionalBoolean(value: unknown, field: string): boolean | undefined {
   if (value === undefined) {
     return undefined;
@@ -73,6 +86,9 @@ router.get('/endpoints', (req, res) => {
     if (!channel) {
       return res.status(400).json({ error: 'channel is required' });
     }
+    if (isDiscordChannel(channel)) {
+      return res.status(400).json(DISCORD_CHANNEL_REFUSAL);
+    }
 
     const userId = readUserId(req);
     const endpoints = notificationChannelEndpointsDb
@@ -95,6 +111,9 @@ router.post('/endpoints/current', (req, res) => {
     }
     if (isWebhookChannel(normalizedChannel)) {
       return res.status(400).json(WEBHOOK_CHANNEL_REFUSAL);
+    }
+    if (isDiscordChannel(normalizedChannel)) {
+      return res.status(400).json(DISCORD_CHANNEL_REFUSAL);
     }
 
     const userId = readUserId(req);
@@ -122,6 +141,9 @@ router.patch('/endpoints/:channel/:endpointId', (req, res) => {
     if (isWebhookChannel(channel)) {
       return res.status(400).json(WEBHOOK_CHANNEL_REFUSAL);
     }
+    if (isDiscordChannel(channel)) {
+      return res.status(400).json(DISCORD_CHANNEL_REFUSAL);
+    }
     if (typeof enabled !== 'boolean') {
       return res.status(400).json({ error: 'enabled must be a boolean' });
     }
@@ -146,6 +168,9 @@ router.delete('/endpoints/:channel/:endpointId', (req, res) => {
     const { channel, endpointId } = req.params;
     if (isWebhookChannel(channel)) {
       return res.status(400).json(WEBHOOK_CHANNEL_REFUSAL);
+    }
+    if (isDiscordChannel(channel)) {
+      return res.status(400).json(DISCORD_CHANNEL_REFUSAL);
     }
     const userId = readUserId(req);
     const removed = notificationChannelEndpointsDb.removeEndpoint(userId, channel, endpointId);
@@ -215,6 +240,81 @@ router.post(
   '/webhook/test',
   asyncHandler(async (req: Request, res: Response) => {
     res.json(createApiSuccessResponse(await webhookNotificationsService.sendTestEvent(readUserId(req))));
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Discord channel (Settings > Notifications > Discord)
+// ---------------------------------------------------------------------------
+
+const DISCORD_EVENT_FIELDS = ['completed', 'failed', 'cancelled', 'background', 'decision'] as const;
+const DISCORD_MENTION_FIELDS = ['decision', 'failed'] as const;
+
+/** Reads an object of optional booleans with known keys; other keys are refused. */
+function readBooleanSelection<K extends string>(value: unknown, keys: readonly K[], field: string): Partial<Record<K, boolean>> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new AppError(`${field} must be an object.`, { code: 'INVALID_REQUEST_BODY', statusCode: 400 });
+  }
+  const selection: Partial<Record<K, boolean>> = {};
+  for (const [key, flag] of Object.entries(value)) {
+    if (!(keys as readonly string[]).includes(key) || typeof flag !== 'boolean') {
+      throw new AppError(`${field}.${key} is not a known boolean option.`, { code: 'INVALID_REQUEST_BODY', statusCode: 400 });
+    }
+    selection[key as K] = flag;
+  }
+  return selection;
+}
+
+function readOptionalText(value: unknown, field: string, nullable = false): string | null | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value === null && nullable) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new AppError(`${field} must be a string.`, { code: 'INVALID_REQUEST_BODY', statusCode: 400 });
+  }
+  return value;
+}
+
+router.get(
+  '/discord',
+  asyncHandler(async (req: Request, res: Response) => {
+    res.json(createApiSuccessResponse({ discord: discordNotificationsService.getConfig(readUserId(req)) }));
+  }),
+);
+
+router.put(
+  '/discord',
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const discord = discordNotificationsService.saveConfig(readUserId(req), {
+      url: readOptionalText(body.url, 'url') ?? undefined,
+      enabled: readOptionalBoolean(body.enabled, 'enabled'),
+      events: readBooleanSelection(body.events, DISCORD_EVENT_FIELDS, 'events'),
+      includeNames: readOptionalBoolean(body.includeNames, 'includeNames'),
+      mentionUserId: readOptionalText(body.mentionUserId, 'mentionUserId', true),
+      mentionOn: readBooleanSelection(body.mentionOn, DISCORD_MENTION_FIELDS, 'mentionOn'),
+    });
+    res.json(createApiSuccessResponse({ discord }));
+  }),
+);
+
+router.delete(
+  '/discord',
+  asyncHandler(async (req: Request, res: Response) => {
+    res.json(createApiSuccessResponse({ removed: discordNotificationsService.removeConfig(readUserId(req)) }));
+  }),
+);
+
+router.post(
+  '/discord/test',
+  asyncHandler(async (req: Request, res: Response) => {
+    res.json(createApiSuccessResponse(await discordNotificationsService.sendTestMessage(readUserId(req))));
   }),
 );
 

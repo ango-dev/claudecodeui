@@ -1609,13 +1609,16 @@ async function queryClaudeSDK(
         matcher: '',
         hooks: [async (input: AnyRecord) => {
           const message = typeof input?.message === 'string' ? input.message : 'Claude requires your attention.';
+          // Which prompt this is (permission_prompt, idle_prompt, ...), so a
+          // channel can skip ones another event already announced.
+          const notificationType = typeof input?.notification_type === 'string' ? input.notification_type : null;
           // Notifications are app-facing, so they carry the app session id.
           emitNotification(notificationEvent({
             provider: 'claude',
             sessionId: sessionId || capturedSessionId || null,
             kind: 'action_required',
             code: 'agent.notification',
-            meta: { message, sessionName: sessionSummary },
+            meta: { message, notificationType, sessionName: sessionSummary },
             severity: 'warning',
             requiresUserAction: true,
             dedupeKey: `claude:hook:notification:${sessionId || capturedSessionId || 'none'}:${message}`
@@ -1667,7 +1670,7 @@ async function queryClaudeSDK(
           sessionId: sessionId || capturedSessionId || null,
           kind: 'action_required',
           code: 'agent.notification',
-          meta: { message: `${serverLabel} asks: ${request.message}`, sessionName: sessionSummary },
+          meta: { message: `${serverLabel} asks: ${request.message}`, decision: 'question', sessionName: sessionSummary },
           severity: 'warning',
           requiresUserAction: true,
           dedupeKey: `claude:elicitation:${sessionId || capturedSessionId || 'none'}:${requestId}`
@@ -1975,6 +1978,9 @@ async function queryClaudeSDK(
 
     // Settles a turn whose `result` has arrived: tells the client the turn is
     // over, then holds the process for background work or lets it go.
+    // How long the CLI says the latest turn took (its `result.duration_ms`),
+    // shown by notification channels that report a duration.
+    let lastTurnDurationMs: number | undefined;
     const settleTurnResult = () => {
       // The turn is done as far as the client is concerned.
       const abortPending = sessionKey() ? abortedSessionIds.has(sessionKey()) : false;
@@ -1987,7 +1993,8 @@ async function queryClaudeSDK(
           provider: 'claude',
           sessionId: sessionId || capturedSessionId || null,
           sessionName: sessionSummary,
-          stopReason: 'completed'
+          stopReason: 'completed',
+          durationMs: lastTurnDurationMs
         });
       } else if (heldForBackgroundWork && !abortPending && !stillOutstanding) {
         // A result after the turn already reported complete means the work we
@@ -2240,6 +2247,7 @@ async function queryClaudeSDK(
       if (message.type === 'result') {
         const abortPending = sessionKey() ? abortedSessionIds.has(sessionKey()) : false;
         cliTurnInFlight = false;
+        lastTurnDurationMs = typeof message.duration_ms === 'number' ? message.duration_ms : undefined;
         const relayTurnResult = cliTurnResultsOwed > 0;
         if (relayTurnResult) {
           cliTurnResultsOwed -= 1;

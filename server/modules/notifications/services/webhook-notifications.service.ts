@@ -1,10 +1,14 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import dns from 'node:dns';
-import http from 'node:http';
-import https from 'node:https';
-import net from 'node:net';
 
 import { notificationChannelEndpointsDb } from '@/modules/database/index.js';
+import {
+  createInFlightTracker,
+  createOutboundPoster,
+  isBlockedDestinationHost,
+  waitForDelay,
+} from '@/modules/notifications/services/outbound-delivery.service.js';
+import type { OutboundDeliveryAttemptError } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 /**
@@ -17,12 +21,11 @@ import { AppError } from '@/shared/utils.js';
  * Delivery runs off the run's path, never rejects, and records its outcome on
  * the endpoint row so Settings can show it.
  *
- * Destination policy (same as the voice proxy's server-side URLs): https by
- * default, http only after an explicit opt-in, loopback/LAN/private addresses
- * allowed, link-local and other cloud metadata, unspecified, multicast and
- * reserved addresses refused. Hostnames are checked on every resolved address
- * at connect time, and redirects are never followed. Retries stop once the
- * destination is removed, disabled or changed.
+ * Destination policy: https by default, http only after an explicit opt-in,
+ * loopback/LAN/private addresses allowed; the address rules, the connect-time
+ * check and the no-redirect POST are shared with the Discord channel
+ * (outbound-delivery.service). Retries stop once the destination is removed,
+ * disabled or changed.
  */
 
 /** Used by notifications.routes to keep the generic endpoint routes away from this channel. */
@@ -33,9 +36,6 @@ const WEBHOOK_PAYLOAD_VERSION = 1;
 const WEBHOOK_SECRET_PREFIX = 'whsec_';
 const WEBHOOK_USER_AGENT = 'CloudCLI-Webhooks/1';
 const MAX_WEBHOOK_URL_LENGTH = 2048;
-// Response bodies are never read for content; this much is drained before the
-// connection is dropped.
-const MAX_RESPONSE_BYTES = 4096;
 
 type WebhookEventType =
   | 'run.completed'
@@ -49,16 +49,7 @@ type WebhookOutcome = 'completed' | 'failed' | 'cancelled' | null;
 type WebhookUrlErrorCode = 'WEBHOOK_URL_INVALID' | 'WEBHOOK_URL_INSECURE' | 'WEBHOOK_URL_BLOCKED';
 
 // Stored and returned as-is; the Settings client maps each to a localized message.
-type WebhookDeliveryError =
-  | 'invalidUrl'
-  | 'insecureUrl'
-  | 'blockedAddress'
-  | 'timeout'
-  | 'redirect'
-  | 'httpStatus'
-  | 'network'
-  | 'tls'
-  | 'dropped';
+type WebhookDeliveryError = OutboundDeliveryAttemptError | 'invalidUrl' | 'insecureUrl' | 'dropped';
 
 type WebhookEventBody = {
   version: number;
@@ -102,6 +93,7 @@ type StoredWebhook = WebhookTarget & {
   lastDelivery: WebhookDelivery | null;
 };
 
+// One attempt's outcome, widened with the reasons decided before any request is made.
 type AttemptResult = {
   status: number | null;
   error: WebhookDeliveryError | null;
@@ -132,36 +124,6 @@ const DEFAULT_NOTIFIER_OPTIONS: WebhookNotifierOptions = {
   resolveHost: dns.lookup,
 };
 
-// IPv4 destinations a webhook must never reach, as [network, prefix length].
-const BLOCKED_IPV4_SUBNETS: ReadonlyArray<readonly [string, number]> = [
-  ['0.0.0.0', 8], // "this network", incl. 0.0.0.0
-  ['169.254.0.0', 16], // link-local, incl. AWS/GCP/Azure metadata
-  ['100.100.100.200', 32], // Alibaba Cloud metadata (inside the allowed CGNAT 100.64/10)
-  ['224.0.0.0', 4], // multicast
-  ['240.0.0.0', 4], // reserved, incl. 255.255.255.255
-];
-
-// IPv4-mapped IPv6 forms (::ffff:169.254.169.254, ::ffff:a9fe:a9fe) match the
-// IPv4 rules on their own.
-const blockedAddresses = new net.BlockList();
-for (const [network, prefix] of BLOCKED_IPV4_SUBNETS) {
-  blockedAddresses.addSubnet(network, prefix, 'ipv4');
-  // The same IPv4 address reached through a NAT64 gateway (64:ff9b::/96).
-  blockedAddresses.addSubnet(`64:ff9b::${network}`, 96 + prefix, 'ipv6');
-}
-blockedAddresses.addAddress('::', 'ipv6'); // unspecified
-blockedAddresses.addSubnet('fe80::', 10, 'ipv6'); // link-local
-blockedAddresses.addSubnet('ff00::', 8, 'ipv6'); // multicast
-blockedAddresses.addAddress('fd00:ec2::254', 'ipv6'); // AWS instance metadata over IPv6
-blockedAddresses.addAddress('fd20:ce::254', 'ipv6'); // GCP instance metadata over IPv6
-
-function isBlockedAddress(address: string): boolean {
-  const family = net.isIP(address);
-  if (family === 4) return blockedAddresses.check(address, 'ipv4');
-  if (family === 6) return blockedAddresses.check(address, 'ipv6');
-  return false;
-}
-
 /**
  * Checks a destination against the policy. Runs when the URL is saved and again
  * before every attempt, since a row may predate the current rules.
@@ -185,11 +147,8 @@ function checkWebhookUrl(rawUrl: string, allowHttp: boolean): { url: URL } | { e
     return { errorCode: 'WEBHOOK_URL_INSECURE' };
   }
 
-  // IP literals never go through the connect-time lookup, so they are checked
-  // here. The URL parser has already normalized forms like 2852039166 or
-  // 0251.0376.0251.0376 to dotted IPv4.
-  const hostname = url.hostname.replace(/^\[|\]$/g, '');
-  if (isBlockedAddress(hostname)) {
+  // IP literals never go through the connect-time lookup, so they are checked here.
+  if (isBlockedDestinationHost(url)) {
     return { errorCode: 'WEBHOOK_URL_BLOCKED' };
   }
 
@@ -208,67 +167,11 @@ const URL_ERROR_MESSAGES: Record<WebhookUrlErrorCode, string> = {
   WEBHOOK_URL_BLOCKED: 'This address is not allowed as a webhook destination.',
 };
 
-/**
- * Wraps a DNS lookup so a hostname that resolves to a blocked address fails
- * before the socket connects. The socket then connects to the address checked
- * here, so a rebinding DNS answer cannot swap it afterwards.
- */
-function createGuardedLookup(resolveHost: typeof dns.lookup): net.LookupFunction {
-  return (hostname, options, callback) => {
-    resolveHost(hostname, options, (error, address, family) => {
-      if (error) {
-        callback(error, address, family);
-        return;
-      }
-
-      // http.request asks for every address (`all: true`) when it races IPv4
-      // and IPv6, and for a single one otherwise.
-      const addresses = Array.isArray(address) ? address.map((entry) => entry.address) : [address];
-      if (addresses.some((candidate) => isBlockedAddress(candidate))) {
-        const blockedError: NodeJS.ErrnoException = new Error('Webhook destination resolves to a blocked address');
-        blockedError.code = 'EWEBHOOKBLOCKED';
-        callback(blockedError, address, family);
-        return;
-      }
-
-      callback(null, address, family);
-    });
-  };
-}
-
-function classifyStatus(status: number): AttemptResult {
-  if (status >= 200 && status < 300) {
-    return { status, error: null, retryable: false };
-  }
-  if (status >= 300 && status < 400) {
-    // Redirects are not followed: the Location is a destination nobody checked.
-    return { status, error: 'redirect', retryable: false };
-  }
-  return { status, error: 'httpStatus', retryable: status === 408 || status === 429 || status >= 500 };
-}
-
-function classifyRequestError(error: NodeJS.ErrnoException): AttemptResult {
-  const code = typeof error.code === 'string' ? error.code : '';
-  if (code === 'EWEBHOOKBLOCKED') {
-    return { status: null, error: 'blockedAddress', retryable: false };
-  }
-  if (/CERT|TLS|SSL|EPROTO|UNABLE_TO_|SIGNATURE/.test(code)) {
-    return { status: null, error: 'tls', retryable: false };
-  }
-  return { status: null, error: 'network', retryable: true };
-}
-
 /** Standard Webhooks v1 signature over `<id>.<timestamp>.<body>`. */
 function signWebhook(secret: string, eventId: string, timestamp: number, body: string): string {
   const key = Buffer.from(secret.slice(WEBHOOK_SECRET_PREFIX.length), 'base64');
   const signature = createHmac('sha256', key).update(`${eventId}.${timestamp}.${body}`).digest('base64');
   return `v1,${signature}`;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms).unref();
-  });
 }
 
 function readStoredWebhook(userId: number): StoredWebhook | null {
@@ -359,49 +262,8 @@ function describeLifecycleEvent(event: LifecycleEvent): { type: WebhookEventType
  */
 export function createWebhookNotificationsService(overrides: Partial<WebhookNotifierOptions> = {}) {
   const options: WebhookNotifierOptions = { ...DEFAULT_NOTIFIER_OPTIONS, ...overrides };
-  const guardedLookup = createGuardedLookup(options.resolveHost);
-  // Deliveries still running, so a burst cannot pile up sockets and timers
-  // without bound (and so tests can wait for them).
-  const inFlight = new Set<Promise<unknown>>();
-
-  function postOnce(url: URL, body: string, headers: Record<string, string>, timeoutMs: number): Promise<AttemptResult> {
-    return new Promise((resolve) => {
-      let settled = false;
-      const settle = (result: AttemptResult) => {
-        if (!settled) {
-          settled = true;
-          resolve(result);
-        }
-      };
-
-      const client = url.protocol === 'https:' ? https : http;
-      // agent:false = a fresh connection per attempt, closed afterwards. TLS
-      // certificates are verified (Node's default; there is no opt-out).
-      const request = client.request(url, { method: 'POST', headers, lookup: guardedLookup, agent: false }, (response) => {
-        settle(classifyStatus(response.statusCode ?? 0));
-        let received = 0;
-        response.on('data', (chunk: Buffer) => {
-          received += chunk.length;
-          if (received > MAX_RESPONSE_BYTES) {
-            request.destroy();
-          }
-        });
-        // Destroying mid-body surfaces as an error on the response; it is expected.
-        response.on('error', () => {});
-      });
-
-      // One budget covers connect, TLS, headers and the drain.
-      const timer = setTimeout(() => {
-        settle({ status: null, error: 'timeout', retryable: true });
-        request.destroy();
-      }, timeoutMs);
-      timer.unref();
-
-      request.on('error', (error: NodeJS.ErrnoException) => settle(classifyRequestError(error)));
-      request.on('close', () => clearTimeout(timer));
-      request.end(body);
-    });
-  }
+  const postOnce = createOutboundPoster(options.resolveHost);
+  const inFlight = createInFlightTracker(options.maxInFlight);
 
   async function deliver(userId: number, firstTarget: WebhookTarget, event: WebhookEventBody, maxAttempts: number): Promise<WebhookDelivery> {
     const body = JSON.stringify(event);
@@ -411,7 +273,7 @@ export function createWebhookNotificationsService(overrides: Partial<WebhookNoti
 
     while (attempts < maxAttempts) {
       if (attempts > 0) {
-        await delay(options.retryDelaysMs[attempts - 1] ?? 0);
+        await waitForDelay(options.retryDelaysMs[attempts - 1] ?? 0);
         // The owner may have removed, disabled or re-pointed the destination,
         // or rotated its secret, while this event waited. Retry only to the
         // same, still enabled URL, signed with the current secret; otherwise
@@ -451,7 +313,7 @@ export function createWebhookNotificationsService(overrides: Partial<WebhookNoti
         headers['webhook-signature'] = signWebhook(target.secret, event.id, timestamp, body);
       }
 
-      result = await postOnce(checked.url, body, headers, options.attemptTimeoutMs);
+      result = await postOnce(checked.url, body, { headers, timeoutMs: options.attemptTimeoutMs });
       if (!result.error || !result.retryable) {
         break;
       }
@@ -499,17 +361,8 @@ export function createWebhookNotificationsService(overrides: Partial<WebhookNoti
     }
   }
 
-  function track<T>(promise: Promise<T>): Promise<T> {
-    inFlight.add(promise);
-    const forget = () => {
-      inFlight.delete(promise);
-    };
-    void promise.then(forget, forget);
-    return promise;
-  }
-
   function startDelivery(userId: number, target: WebhookTarget, event: WebhookEventBody, maxAttempts: number): Promise<WebhookDelivery> {
-    if (inFlight.size >= options.maxInFlight) {
+    if (inFlight.isFull()) {
       const dropped: WebhookDelivery = {
         eventId: event.id,
         type: event.type,
@@ -523,7 +376,7 @@ export function createWebhookNotificationsService(overrides: Partial<WebhookNoti
       return Promise.resolve(dropped);
     }
 
-    return track(
+    return inFlight.track(
       deliver(userId, target, event, maxAttempts)
         .catch((): WebhookDelivery => ({
           eventId: event.id,
@@ -640,10 +493,8 @@ export function createWebhookNotificationsService(overrides: Partial<WebhookNoti
     },
 
     /** Resolves once every delivery started so far has finished. Used by tests. */
-    async waitForIdle(): Promise<void> {
-      while (inFlight.size > 0) {
-        await Promise.allSettled([...inFlight]);
-      }
+    waitForIdle(): Promise<void> {
+      return inFlight.waitForIdle();
     },
   };
 }

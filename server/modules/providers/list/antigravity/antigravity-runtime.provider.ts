@@ -674,7 +674,12 @@ async function runAntigravityTurn(
         sessionId: turn.sessionIdForChat(),
         kind: 'action_required',
         code: 'permission.required',
-        meta: { toolName, sessionName: sessionSummary },
+        meta: {
+          toolName,
+          // ACP's `switch_mode` kind is leaving plan mode: the plan is up for review.
+          ...(readObjectRecord(record.toolCall)?.kind === 'switch_mode' ? { decision: 'plan' } : {}),
+          sessionName: sessionSummary,
+        },
         severity: 'warning',
         requiresUserAction: true,
         dedupeKey: `antigravity:permission:${turn.sessionIdForChat()}:${requestId}`,

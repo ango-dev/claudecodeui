@@ -2097,3 +2097,38 @@ export type CliApplication = {
 export type SandboxCommandService = {
   execute(argumentsList: string[]): Promise<number>;
 };
+
+// ---------------------------
+//----------------- OUTBOUND NOTIFICATION DELIVERY TYPES ------------
+/**
+ * Why one outbound HTTP attempt of a notification channel failed.
+ *
+ * Produced by the notifications module's shared poster (outbound-delivery
+ * service) and stored, unchanged, in a channel's last delivery outcome, where
+ * the Settings client maps each value to a localized reason:
+ * - `blockedAddress`: the hostname resolved to a link-local, metadata,
+ *   multicast, unspecified or reserved address, so no socket was opened.
+ * - `timeout`: no full answer within the attempt's time budget.
+ * - `redirect`: a 3xx answer; redirects are never followed.
+ * - `httpStatus`: any other non-2xx answer (`status` holds it).
+ * - `network` / `tls`: the connection or its certificate failed.
+ */
+export type OutboundDeliveryAttemptError = 'blockedAddress' | 'timeout' | 'redirect' | 'httpStatus' | 'network' | 'tls';
+
+/**
+ * Result of one outbound HTTP attempt, as the webhook and Discord channels see it.
+ *
+ * `retryable` says whether the same request may be sent again (timeouts,
+ * network errors, 408, 429 and 5xx). `headers` is set whenever the receiver
+ * answered. `body` is set only when the caller asked to read the body for
+ * that status, holds at most a few kilobytes, and must never be logged or
+ * stored: it exists so a channel can read rate-limit hints such as Discord's
+ * `retry_after`.
+ */
+export type OutboundDeliveryAttempt = {
+  status: number | null;
+  error: OutboundDeliveryAttemptError | null;
+  retryable: boolean;
+  headers: Record<string, string | string[] | undefined> | null;
+  body: string | null;
+};

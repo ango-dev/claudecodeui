@@ -1718,7 +1718,7 @@ export type GithubCredentialItem = {
 
 //----------------- SETTINGS NOTIFICATION WEBHOOK ------------
 
-/** Why a webhook delivery failed, exactly as the server stores it; the webhook card maps each value to a localized reason. */
+/** Why a webhook or Discord delivery failed, exactly as the server stores it; the webhook and Discord cards map each value to a localized reason. */
 export type NotificationWebhookDeliveryError =
   | 'invalidUrl'
   | 'insecureUrl'
@@ -1749,6 +1749,61 @@ export type NotificationWebhookState = {
   allowHttp: boolean;
   hasSecret: boolean;
   lastDelivery: NotificationWebhookDelivery | null;
+};
+
+// ---------------------------
+
+//----------------- SETTINGS NOTIFICATION DISCORD ------------
+
+/** The events the owner can choose to post to Discord; `decision` covers every pending decision (tool approval, question, plan review, other prompts the chat waits on). */
+export type NotificationDiscordEvents = {
+  completed: boolean;
+  failed: boolean;
+  cancelled: boolean;
+  background: boolean;
+  decision: boolean;
+};
+
+/** The events on which the optional Discord mention (`<@id>`) is added. */
+export type NotificationDiscordMentionEvents = {
+  decision: boolean;
+  failed: boolean;
+};
+
+/** The outcome of the most recent Discord post, as the server records it; `type` is e.g. run.completed, decision.approval or discord.test. */
+export type NotificationDiscordDelivery = {
+  eventId: string;
+  type: string;
+  ok: boolean;
+  status: number | null;
+  error: NotificationWebhookDeliveryError | null;
+  attempts: number;
+  at: string;
+};
+
+/** The saved Discord webhook as the notifications API returns it. The webhook URL is a secret and never part of it: only its id and the token's last four characters (`tokenHint`). */
+export type NotificationDiscordState = {
+  configured: boolean;
+  enabled: boolean;
+  host: string;
+  webhookId: string;
+  tokenHint: string;
+  threadId: string | null;
+  events: NotificationDiscordEvents;
+  includeNames: boolean;
+  mentionUserId: string | null;
+  mentionOn: NotificationDiscordMentionEvents;
+  lastDelivery: NotificationDiscordDelivery | null;
+};
+
+/** What the Discord card sends to save its settings; `url` is sent only to add or replace the webhook, so the stored secret is never round-tripped. */
+export type NotificationDiscordSaveInput = {
+  url?: string;
+  enabled: boolean;
+  events: NotificationDiscordEvents;
+  includeNames: boolean;
+  mentionUserId: string | null;
+  mentionOn: NotificationDiscordMentionEvents;
 };
 
 // ---------------------------
