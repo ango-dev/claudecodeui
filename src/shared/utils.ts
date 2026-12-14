@@ -446,3 +446,150 @@ export function getLocalizedPluginText(
     description: t('description', { defaultValue: description, fallbackLng: false }),
   };
 }
+
+// ---------------------------
+
+//----------------- WEBSOCKET RECONNECTION ------------
+
+/**
+ * Timing and environment hooks for `createReconnectScheduler`. Every field is
+ * optional; tests pass fakes for the timers, `random` and `isOnline`.
+ */
+export type ReconnectSchedulerOptions = {
+  /** Opens a new socket. Called with no socket open or opening. */
+  reconnect: () => void;
+  /** Ceiling of the first delayed retry; each further failure doubles it. */
+  baseDelayMs?: number;
+  /** Largest delay between two retries, and the delay used while offline. */
+  maxDelayMs?: number;
+  /** Returns a number in [0, 1); spreads the retries of many tabs apart. */
+  random?: () => number;
+  /** False while the browser knows it has no network at all. */
+  isOnline?: () => boolean;
+  setTimer?: (callback: () => void, delayMs: number) => unknown;
+  clearTimer?: (timer: unknown) => void;
+};
+
+/** What a socket owner drives its reconnects with; see `createReconnectScheduler`. */
+export type ReconnectScheduler = {
+  /** The socket closed on its own (or a handshake failed): plan the next attempt. */
+  scheduleRetry: () => void;
+  /**
+   * A sign the connection can work again (back online, page shown again):
+   * makes a planned attempt now instead of waiting out its backoff. Does
+   * nothing when no attempt is planned, so it never opens a second socket.
+   */
+  retryNow: () => void;
+  /** A socket opened: the next drop retries immediately again. */
+  reset: () => void;
+  /** Drops a planned attempt (the owner unmounts or closes on purpose). */
+  cancel: () => void;
+  /** Whether an attempt is planned; read by tests and by resume handling. */
+  isRetryPending: () => boolean;
+};
+
+/**
+ * Plans the reconnects of one socket. The first retry after a socket that was
+ * open drops is immediate, so a blip (server restart already over, a proxy
+ * recycling the connection) costs one round trip. Each further failure waits
+ * longer: a delay drawn from [ceiling / 2, ceiling], where the ceiling starts
+ * at `baseDelayMs` and doubles up to `maxDelayMs`. The random half keeps many
+ * tabs from retrying in lockstep against a server that is down. The cap is
+ * low on purpose: a server restart that takes a few seconds must not be met
+ * by a long wait once it is back (the old fixed 3 s delay never waited more),
+ * and a failed attempt against a down server costs it nothing. While the
+ * browser reports itself offline the scheduler waits `maxDelayMs`, since
+ * nothing can connect until the `online` event, which should call `retryNow`.
+ *
+ * Used by the chat websocket provider and the shell socket.
+ */
+export function createReconnectScheduler({
+  reconnect,
+  baseDelayMs = 500,
+  maxDelayMs = 3_000,
+  random = Math.random,
+  isOnline = () => (typeof navigator === 'undefined' ? true : navigator.onLine !== false),
+  setTimer = (callback, delayMs) => setTimeout(callback, delayMs),
+  clearTimer = (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+}: ReconnectSchedulerOptions): ReconnectScheduler {
+  // Attempts since the last socket that opened; 0 means the next one is the first.
+  let failedAttempts = 0;
+  let pendingTimer: unknown = null;
+
+  const clearPending = () => {
+    if (pendingTimer !== null) {
+      clearTimer(pendingTimer);
+      pendingTimer = null;
+    }
+  };
+
+  const attempt = () => {
+    pendingTimer = null;
+    failedAttempts += 1;
+    reconnect();
+  };
+
+  return {
+    scheduleRetry() {
+      clearPending();
+      let delayMs: number;
+      if (!isOnline()) {
+        delayMs = maxDelayMs;
+      } else if (failedAttempts === 0) {
+        delayMs = 0;
+      } else {
+        const ceiling = Math.min(maxDelayMs, baseDelayMs * 2 ** (failedAttempts - 1));
+        delayMs = Math.round(ceiling / 2 + random() * (ceiling / 2));
+      }
+      pendingTimer = setTimer(attempt, delayMs);
+    },
+    retryNow() {
+      if (pendingTimer === null || !isOnline()) {
+        return;
+      }
+      clearPending();
+      attempt();
+    },
+    reset() {
+      clearPending();
+      failedAttempts = 0;
+    },
+    cancel() {
+      clearPending();
+    },
+    isRetryPending() {
+      return pendingTimer !== null;
+    },
+  };
+}
+
+/**
+ * Calls `onResume` whenever the page has reason to think its network
+ * connections may have died or can work again: the browser came back online,
+ * the page became visible, it was restored from the back/forward cache or an
+ * iOS home-screen app resumed (`pageshow`), or the window regained focus.
+ * Returns a function that removes the listeners.
+ *
+ * Used by the chat websocket provider and the shell socket to reconnect at
+ * once, or to check that a socket that still looks open answers.
+ */
+export function onConnectionResumeSignal(onResume: (reason: 'online' | 'visible' | 'pageshow' | 'focus') => void): () => void {
+  const handleOnline = () => onResume('online');
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible') {
+      onResume('visible');
+    }
+  };
+  const handlePageShow = () => onResume('pageshow');
+  const handleFocus = () => onResume('focus');
+  window.addEventListener('online', handleOnline);
+  document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener('pageshow', handlePageShow);
+  window.addEventListener('focus', handleFocus);
+  return () => {
+    window.removeEventListener('online', handleOnline);
+    document.removeEventListener('visibilitychange', handleVisibility);
+    window.removeEventListener('pageshow', handlePageShow);
+    window.removeEventListener('focus', handleFocus);
+  };
+}

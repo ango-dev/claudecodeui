@@ -1,17 +1,41 @@
 import { WifiOff } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 
 /**
+ * How long a drop must last before it is shown. The provider reconnects at
+ * once, so most drops (a server restart, a recycled connection) are over in
+ * well under this; showing them would only flash the pill.
+ */
+const LOST_CONNECTION_GRACE_MS = 1_000;
+
+/**
  * Rendered by WorkspaceHeader so that a lost chat connection is visible on
  * every tab: while the socket is down nothing typed into the chat can reach the
- * server. Shows nothing while connected or during the first handshake.
+ * server. Shows nothing while connected, during the first handshake, or for a
+ * drop the provider repairs within the grace period.
  */
 export default function WorkspaceConnectionStatus() {
   const { t } = useTranslation();
   const { connectionStatus } = useWebSocket();
-  const isDisconnected = connectionStatus === 'disconnected';
+  const isDropped = connectionStatus === 'disconnected';
+  // Whether the current drop has outlasted the grace period. Kept as state
+  // because it changes on a timer, not on any prop.
+  const [hasOutlastedGrace, setHasOutlastedGrace] = useState(false);
+  useEffect(() => {
+    if (!isDropped) {
+      return undefined;
+    }
+    const timer = setTimeout(() => setHasOutlastedGrace(true), LOST_CONNECTION_GRACE_MS);
+    // The drop is over: the next one gets its own grace period.
+    return () => {
+      clearTimeout(timer);
+      setHasOutlastedGrace(false);
+    };
+  }, [isDropped]);
+  const isDisconnected = isDropped && hasOutlastedGrace;
   // Names the chat connection, since the Shell tab shows its own socket's state.
   const description = t('status.chatConnectionLost');
 

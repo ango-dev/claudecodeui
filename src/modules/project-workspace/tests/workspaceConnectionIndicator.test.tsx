@@ -10,8 +10,10 @@ import type { AppTab, Project } from '@/shared/types';
  * Issue #582: a dropped chat socket changed nothing on screen, so the user kept
  * typing into a chat that could not reach the server. The workspace header now
  * says it is reconnecting for as long as the socket is down, on every tab, and
- * shows nothing during the first handshake. Wired as App wires it: the real
- * WebSocketProvider driving the real header.
+ * shows nothing during the first handshake. The provider reconnects at once,
+ * so a drop it repairs within a second is not shown at all (it would only
+ * flash). Wired as App wires it: the real WebSocketProvider driving the real
+ * header.
  */
 
 // Hoisted to a constant so `user` keeps one identity across renders; a fresh
@@ -134,7 +136,11 @@ test('the header says it is reconnecting while the chat socket is down, and clea
   act(() => latestSocket().serverOpens());
 
   act(() => latestSocket().serverDrops());
-  assert.equal(isIndicatorShown(), true, 'a dropped socket is shown');
+  assert.equal(isIndicatorShown(), false, 'a drop is not shown before its grace period ends');
+
+  // The immediate retry is still handshaking a second later: now it shows.
+  act(() => { vi.advanceTimersByTime(1000); });
+  assert.equal(isIndicatorShown(), true, 'a lasting drop is shown');
   assert.equal(liveRegionText(), 'Chat connection lost. Reconnecting...', 'and announced, naming the chat connection');
 
   // Still down while the retry handshakes, and on another tab too.
@@ -150,5 +156,25 @@ test('the header says it is reconnecting while the chat socket is down, and clea
 test('a first connection that fails is shown too', () => {
   render(header('chat'));
   act(() => latestSocket().serverDrops());
+  act(() => { vi.advanceTimersByTime(1000); });
+  assert.equal(isIndicatorShown(), true);
+});
+
+test('a drop repaired within the grace period is never shown, and the next drop gets its own', () => {
+  render(header('chat'));
+  act(() => latestSocket().serverOpens());
+
+  act(() => latestSocket().serverDrops());
+  // The immediate retry opens.
+  act(() => { vi.advanceTimersByTime(0); });
+  act(() => latestSocket().serverOpens());
+  act(() => { vi.advanceTimersByTime(5000); });
+  assert.equal(isIndicatorShown(), false);
+  assert.equal(liveRegionText(), '');
+
+  act(() => latestSocket().serverDrops());
+  act(() => { vi.advanceTimersByTime(999); });
+  assert.equal(isIndicatorShown(), false, 'the earlier drop did not use up this one\'s grace');
+  act(() => { vi.advanceTimersByTime(1); });
   assert.equal(isIndicatorShown(), true);
 });

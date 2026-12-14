@@ -1,9 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useAuth } from '@/modules/auth';
-import { IS_PLATFORM } from '@/shared/utils';
+import { IS_PLATFORM, createReconnectScheduler, onConnectionResumeSignal } from '@/shared/utils';
 import { expireAuthSession, isAuthTokenExpired } from '@/shared/authToken';
 import type { ServerEvent } from '@/shared/types';
+import type { ReconnectScheduler } from '@/shared/utils';
 
 
 type ServerEventListener = (event: ServerEvent) => void;
@@ -30,8 +31,8 @@ type WebSocketContextType = {
   subscribe: (listener: ServerEventListener) => () => void;
   isConnected: boolean;
   /**
-   * Lets the UI tell a lost connection (`disconnected`, reconnecting every few
-   * seconds) apart from the first handshake (`connecting`), so it can show the
+   * Lets the UI tell a lost connection (`disconnected`, reconnecting with
+   * backoff) apart from the first handshake (`connecting`), so it can show the
    * former without flashing on every page load. A socket the provider replaces
    * on purpose, such as on a token refresh, reports `connecting` until the new
    * one opens, never `disconnected`.
@@ -61,6 +62,26 @@ const readPagePresenceFrame = () => ({
   focused: document.hasFocus(),
 });
 
+/**
+ * Liveness checks. A phone that slept, or switched from Wi-Fi to cellular, can
+ * leave a socket that still reads as open but will never deliver another
+ * frame; the browser may take minutes to notice. The page therefore sends a
+ * `chat.ping` (the server answers `pong`) and treats a socket that stays
+ * silent past the timeout as dead.
+ */
+// When the page comes back (shown, focused, online), a socket that delivered
+// nothing for this long is checked before it is trusted.
+const RESUME_PROBE_IDLE_MS = 2_000;
+// Short: the user is looking at the page, and a live server answers within a
+// round trip. Too short only costs a needless reconnect, which replays losslessly.
+const RESUME_PROBE_TIMEOUT_MS = 2_000;
+// While the page is visible, a socket silent for this long is checked too, so
+// a dead one is replaced within about HEARTBEAT_IDLE_MS + HEARTBEAT_TIMEOUT_MS.
+// A ping is a few bytes; an idle visible page sends about one per 8 s.
+const HEARTBEAT_IDLE_MS = 8_000;
+const HEARTBEAT_CHECK_INTERVAL_MS = 2_000;
+const HEARTBEAT_TIMEOUT_MS = 4_000;
+
 const buildWebSocketUrl = (token: string | null) => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   if (IS_PLATFORM) return `${protocol}//${window.location.host}/ws`; // Platform mode: Use same domain as the page (goes through proxy)
@@ -86,8 +107,28 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   // Three values rather than a boolean: a first handshake still in flight must
   // not read as a lost connection, or every page load would flash the indicator.
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // The socket while it is open, else null; exposed as `ws`. State rather than
+  // the ref so every new socket yields a new context value even if React
+  // batches a drop and the reopen into one render: the chat module
+  // re-subscribes its session whenever `ws` changes.
+  const [openSocket, setOpenSocket] = useState<WebSocket | null>(null);
+  // When the open socket last delivered a frame; read by the liveness checks.
+  const lastFrameAtRef = useRef(0);
+  // The timer of the liveness check in flight, if any; any frame clears it.
+  const probeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { isLoading: isAuthLoading, token, user } = useAuth();
+  // Always the latest `connect`, so the scheduler (created once) opens sockets
+  // with the current credentials.
+  const connectRef = useRef<() => void>(() => undefined);
+  // One scheduler for the provider's lifetime: it keeps the backoff across
+  // sockets. Created on first use, outside render.
+  const schedulerRef = useRef<ReconnectScheduler | null>(null);
+  const getScheduler = useCallback(() => {
+    if (!schedulerRef.current) {
+      schedulerRef.current = createReconnectScheduler({ reconnect: () => connectRef.current() });
+    }
+    return schedulerRef.current;
+  }, []);
 
   const dispatch = useCallback((event: ServerEvent) => {
     for (const listener of listenersRef.current) {
@@ -99,8 +140,66 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     }
   }, []);
 
-  // Named function expression so the reconnect timer below can call itself
-  // without reading the `connect` binding while it is still initializing.
+  const clearProbe = useCallback(() => {
+    if (probeTimeoutRef.current) {
+      clearTimeout(probeTimeoutRef.current);
+      probeTimeoutRef.current = null;
+    }
+  }, []);
+
+  /**
+   * The socket ended on its own, or a liveness check gave up on it: report the
+   * lost connection and plan the reconnect. A socket the provider replaces on
+   * purpose never gets here (its handlers are detached first).
+   */
+  const handleSocketLost = useCallback((socket: WebSocket) => {
+    if (wsRef.current !== socket) {
+      return;
+    }
+    clearProbe();
+    setConnectionStatus('disconnected');
+    setOpenSocket(null);
+    wsRef.current = null;
+    if (!unmountedRef.current) {
+      getScheduler().scheduleRetry();
+    }
+  }, [clearProbe, getScheduler]);
+
+  /**
+   * Sends a `chat.ping` and gives up on the socket if nothing at all arrives
+   * within `timeoutMs`: its handlers are detached, it is closed, and a new one
+   * is opened at once instead of waiting for the browser to time it out.
+   */
+  const probeSocket = useCallback((timeoutMs: number) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN || probeTimeoutRef.current) {
+      return;
+    }
+    try {
+      socket.send(JSON.stringify({ type: 'chat.ping' }));
+    } catch {
+      // A send that throws means the socket is already gone; the check below ends it.
+    }
+    probeTimeoutRef.current = setTimeout(() => {
+      probeTimeoutRef.current = null;
+      if (wsRef.current !== socket) {
+        return;
+      }
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.onerror = null;
+      try {
+        socket.close();
+      } catch {
+        // Closing a dead socket may throw in some browsers; it is abandoned either way.
+      }
+      handleSocketLost(socket);
+    }, timeoutMs);
+  }, [handleSocketLost]);
+
+  // Opens one socket with the current credentials. Reconnects reach it through
+  // `connectRef`, so a retry planned before a token refresh uses the new token.
   const connect = useCallback(function connect() {
     if (unmountedRef.current) return; // Prevent connection if unmounted
     if (!IS_PLATFORM && (isAuthLoading || !user)) return;
@@ -116,7 +215,10 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       wsRef.current = websocket;
 
       websocket.onopen = () => {
+        getScheduler().reset();
+        lastFrameAtRef.current = Date.now();
         setConnectionStatus('connected');
+        setOpenSocket(websocket);
         // A new socket starts with no presence on the server; report it first.
         websocket.send(JSON.stringify(readPagePresenceFrame()));
         if (hasConnectedRef.current) {
@@ -127,30 +229,28 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       };
 
       websocket.onmessage = (event) => {
+        lastFrameAtRef.current = Date.now();
+        clearProbe();
         try {
           const data = JSON.parse(event.data) as ServerEvent;
+          // Liveness answers are this provider's business only. A server
+          // from before `chat.ping` refuses it instead, which answers too.
+          if (
+            data.kind === 'pong'
+            || (data.kind === 'protocol_error' && data.code === 'UNKNOWN_MESSAGE_TYPE' && String(data.error).includes('chat.ping'))
+          ) {
+            return;
+          }
           dispatch(data);
         } catch (error) {
           console.error('Error parsing WebSocket message:', error);
         }
       };
 
-      websocket.onclose = () => {
-        if (wsRef.current !== websocket) {
-          return;
-        }
-        // Also reached when the very first attempt fails, which is a lost
-        // connection too. The effect cleanup detaches this handler before
-        // closing a socket on purpose, so a token refresh never gets here.
-        setConnectionStatus('disconnected');
-        wsRef.current = null;
-
-        // Attempt to reconnect after 3 seconds
-        reconnectTimeoutRef.current = setTimeout(() => {
-          if (unmountedRef.current) return; // Prevent reconnection if unmounted
-          connect();
-        }, 3000);
-      };
+      // Also reached when the very first attempt fails, which is a lost
+      // connection too. The effect cleanup detaches this handler before
+      // closing a socket on purpose, so a token refresh never gets here.
+      websocket.onclose = () => handleSocketLost(websocket);
 
       websocket.onerror = (error) => {
         console.error('WebSocket error:', error);
@@ -159,12 +259,15 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     } catch (error) {
       console.error('Error creating WebSocket connection:', error);
     }
-  }, [dispatch, isAuthLoading, token, user]); // reconnect with current authentication state
+  }, [clearProbe, dispatch, handleSocketLost, isAuthLoading, getScheduler, token, user]); // reconnect with current authentication state
+  useEffect(() => {
+    connectRef.current = connect;
+  }, [connect]);
 
   // Declared after `connect` so the effect body does not reference it before
-  // initialization. `connect` is memoized on [dispatch, isAuthLoading, token,
-  // user] and `dispatch` is stable, so depending on it reconnects on exactly
-  // the same transitions as the previous [isAuthLoading, token, user] list.
+  // initialization. `connect` is memoized on the auth state (the other
+  // dependencies are stable), so depending on it reconnects on exactly the
+  // transitions of the auth state: sign-in, sign-out and token refresh.
   useEffect(() => {
     // The cleanup below sets unmountedRef = true. Without this reset, every
     // re-run of the effect (e.g. on token refresh) would short-circuit connect()
@@ -173,13 +276,13 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     if (!IS_PLATFORM && (isAuthLoading || !user)) {
       return undefined;
     }
+    getScheduler().reset();
     connect();
 
     return () => {
       unmountedRef.current = true;
-      if (reconnectTimeoutRef.current) {
-        clearTimeout(reconnectTimeoutRef.current);
-      }
+      getScheduler().cancel();
+      clearProbe();
       const activeSocket = wsRef.current;
       if (activeSocket) {
         // Prevent the intentionally closed, old-token socket from scheduling
@@ -196,8 +299,42 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       // handshake: the socket closed here is no longer live, and a drop seen
       // before must not show as "Reconnecting" after the next sign-in.
       setConnectionStatus('connecting');
+      setOpenSocket(null);
     };
-  }, [connect, isAuthLoading, user]); // reconnect after authentication or token refresh
+  }, [clearProbe, connect, isAuthLoading, getScheduler, user]); // reconnect after authentication or token refresh
+
+  // Recover as soon as the page has reason to: back online, shown again
+  // (including an iOS home-screen app resuming, which fires `pageshow`), or
+  // focused. With no socket, the planned reconnect runs now instead of after
+  // its backoff; an open socket that has been quiet is checked, since after
+  // sleep or a network switch it may be dead while still reading as open.
+  useEffect(() => onConnectionResumeSignal(() => {
+    const socket = wsRef.current;
+    if (!socket) {
+      getScheduler().retryNow();
+      return;
+    }
+    if (socket.readyState === WebSocket.OPEN && Date.now() - lastFrameAtRef.current > RESUME_PROBE_IDLE_MS) {
+      probeSocket(RESUME_PROBE_TIMEOUT_MS);
+    }
+  }), [probeSocket, getScheduler]);
+
+  // While the page is visible, check a socket that has gone quiet, so a dead
+  // connection is replaced within seconds rather than when the browser gives
+  // up on it (minutes, on mobile). A hidden page is checked when it returns.
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const socket = wsRef.current;
+      if (
+        document.visibilityState === 'visible'
+        && socket?.readyState === WebSocket.OPEN
+        && Date.now() - lastFrameAtRef.current >= HEARTBEAT_IDLE_MS
+      ) {
+        probeSocket(HEARTBEAT_TIMEOUT_MS);
+      }
+    }, HEARTBEAT_CHECK_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [probeSocket]);
 
   // Keep the server's view of this page current as the user switches tabs,
   // windows or apps, so a finished turn dings where they are looking. Only an
@@ -237,12 +374,12 @@ const useWebSocketProviderState = (): WebSocketContextType => {
 
   const value: WebSocketContextType = useMemo(() =>
   ({
-    ws: wsRef.current,
+    ws: openSocket,
     sendMessage,
     subscribe,
     isConnected: connectionStatus === 'connected',
     connectionStatus,
-  }), [sendMessage, subscribe, connectionStatus]);
+  }), [sendMessage, subscribe, connectionStatus, openSocket]);
 
   return value;
 };
