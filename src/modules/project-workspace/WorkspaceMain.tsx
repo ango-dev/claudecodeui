@@ -1,11 +1,8 @@
-import React, { useCallback, useEffect, type Dispatch, type SetStateAction, useState } from 'react';
+import React, { lazy, useCallback, useEffect, type Dispatch, type SetStateAction, useState } from 'react';
 
 import { ChatInterface } from '@/modules/chat';
-import { FileTree } from '@/modules/file-tree';
-import { StandaloneShell } from '@/modules/standalone-shell';
-import { GitPanel } from '@/modules/git-panel';
 import { PluginTabContent } from '@/modules/plugins';
-import { BrowserUsePanel, useBrowserUseEnabled } from '@/modules/browser-use';
+import { useBrowserUseEnabled } from '@/modules/browser-use';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { TaskMasterPanel, useTaskMasterProjectSync, useTasksSettings } from '@/modules/task-master';
 import type { AppTab, DirectoryRevealRequest, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
@@ -16,6 +13,14 @@ import { EditorSidebar, useEditorSidebar } from '@/modules/code-editor';
 import WorkspaceHeader from '@/modules/project-workspace/WorkspaceHeader';
 import WorkspaceStateView from '@/modules/project-workspace/WorkspaceStateView';
 import WorkspaceErrorBoundary from '@/modules/project-workspace/WorkspaceErrorBoundary';
+import { LazyPanel } from '@/shared/ui';
+
+// The non-chat tabs load on first open: the terminal (xterm), file tree and
+// git panel were a large share of the entry chunk, and most visits only chat.
+const FileTree = lazy(() => import('@/modules/file-tree').then((module) => ({ default: module.FileTree })));
+const StandaloneShell = lazy(() => import('@/modules/standalone-shell').then((module) => ({ default: module.StandaloneShell })));
+const GitPanel = lazy(() => import('@/modules/git-panel').then((module) => ({ default: module.GitPanel })));
+const BrowserUsePanel = lazy(() => import('@/modules/browser-use').then((module) => ({ default: module.BrowserUsePanel })));
 
 type WorkspaceMainProps = {
   selectedProject: Project | null;
@@ -202,34 +207,40 @@ function WorkspaceMain({
               stays mounted (and still) underneath. */}
           {activeTab === 'files' && (
             <div className="motion-fade h-full overflow-hidden">
-              <FileTree
-                selectedProject={selectedProject}
-                onFileOpen={handleFileOpen}
-                revealDirectory={revealDirectory}
-              />
+              <LazyPanel>
+                <FileTree
+                  selectedProject={selectedProject}
+                  onFileOpen={handleFileOpen}
+                  revealDirectory={revealDirectory}
+                />
+              </LazyPanel>
             </div>
           )}
 
           {activeTab === 'shell' && (
             <div className="motion-fade h-full w-full overflow-hidden">
-              <StandaloneShell
-                project={selectedProject}
-                session={selectedSession}
-                showHeader={false}
-                isActive={activeTab === 'shell'}
-              />
+              <LazyPanel>
+                <StandaloneShell
+                  project={selectedProject}
+                  session={selectedSession}
+                  showHeader={false}
+                  isActive={activeTab === 'shell'}
+                />
+              </LazyPanel>
             </div>
           )}
 
           {activeTab === 'git' && (
             <div className="motion-fade h-full overflow-hidden">
-              <GitPanel
-                selectedProject={selectedProject}
-                isMobile={isMobile}
-                onFileOpen={handleFileOpen}
-                onProjectSelect={onProjectSelect}
-                onProjectsRefresh={onProjectsRefresh}
-              />
+              <LazyPanel>
+                <GitPanel
+                  selectedProject={selectedProject}
+                  isMobile={isMobile}
+                  onFileOpen={handleFileOpen}
+                  onProjectSelect={onProjectSelect}
+                  onProjectsRefresh={onProjectsRefresh}
+                />
+              </LazyPanel>
             </div>
           )}
 
@@ -237,7 +248,9 @@ function WorkspaceMain({
 
           {shouldShowBrowserTab && activeTab === 'browser' && (
             <div className="motion-fade h-full overflow-hidden">
-              <BrowserUsePanel isVisible={activeTab === 'browser'} onShowSettings={onShowSettings} />
+              <LazyPanel>
+                <BrowserUsePanel isVisible={activeTab === 'browser'} onShowSettings={onShowSettings} />
+              </LazyPanel>
             </div>
           )}
 

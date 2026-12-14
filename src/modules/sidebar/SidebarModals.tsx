@@ -1,14 +1,17 @@
-import { useMemo } from 'react';
+import { lazy, useMemo } from 'react';
 import ReactDOM from 'react-dom';
 import { AlertTriangle, EyeOff, Trash2 } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
-import { Button } from '@/shared/ui';
-import { Settings } from '@/modules/settings';
+import { Button, LazyPanel } from '@/shared/ui';
 import { VersionUpgradeModal } from '@/modules/version-upgrade';
 import type { InstallMode, PendingSidebarDeletion, Project, ReleaseInfo, SettingsProject } from '@/shared/types';
 import { normalizeProjectForSettings } from '@/modules/sidebar/utils/sidebarProjectFormatting';
-import { ProjectCreationWizard } from '@/modules/project-creation-wizard';
+
+// Settings (with its MCP, skills and plugin tabs) and the new-project wizard
+// load the first time they are opened rather than with the app shell.
+const Settings = lazy(() => import('@/modules/settings').then((module) => ({ default: module.Settings })));
+const ProjectCreationWizard = lazy(() => import('@/modules/project-creation-wizard').then((module) => ({ default: module.ProjectCreationWizard })));
 
 type SidebarModalsProps = {
   projects: Project[];
@@ -79,21 +82,25 @@ export default function SidebarModals({
     <>
       {showNewProject &&
         ReactDOM.createPortal(
-          <ProjectCreationWizard
-            onClose={onCloseNewProject}
-            onProjectCreated={onProjectCreated}
-          />,
+          <LazyPanel>
+            <ProjectCreationWizard
+              onClose={onCloseNewProject}
+              onProjectCreated={onProjectCreated}
+            />
+          </LazyPanel>,
           document.body,
         )}
 
       {showSettings &&
         ReactDOM.createPortal(
-          <TypedSettings
-            isOpen={showSettings}
-            onClose={onCloseSettings}
-            projects={settingsProjects}
-            initialTab={settingsInitialTab}
-          />,
+          <LazyPanel>
+            <TypedSettings
+              isOpen={showSettings}
+              onClose={onCloseSettings}
+              projects={settingsProjects}
+              initialTab={settingsInitialTab}
+            />
+          </LazyPanel>,
           document.body,
         )}
 

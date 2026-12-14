@@ -1,8 +1,12 @@
-import { useCallback, useState, useEffect, useRef } from 'react';
+import { lazy, useCallback, useState, useEffect, useRef } from 'react';
 import type { MouseEvent, MutableRefObject } from 'react';
 
 import type { CodeEditorFile } from '@/shared/types';
-import CodeEditor from '@/modules/code-editor/CodeEditor';
+import { LazyPanel } from '@/shared/ui';
+
+// CodeMirror and its language packs load with the first opened file instead of
+// being preloaded with the app shell.
+const CodeEditor = lazy(() => import('@/modules/code-editor/CodeEditor'));
 
 type EditorSidebarProps = {
   editingFile: CodeEditorFile | null;
@@ -136,16 +140,18 @@ export default function EditorSidebar({
           : `h-full overflow-hidden border-l border-gray-200 dark:border-gray-700 ${useFlexLayout ? 'min-w-0 flex-1' : ''}`}
         style={isFloating || useFlexLayout ? undefined : { width: `${effectiveWidth}px`, minWidth: `${MIN_EDITOR_WIDTH}px` }}
       >
-        <CodeEditor
-          file={editingFile}
-          onClose={handleClose}
-          onUnsavedChangesChange={onUnsavedChangesChange}
-          projectPath={projectPath}
-          isSidebar={!isFloating}
-          isExpanded={!isFloating && editorExpanded}
-          onToggleExpand={isFloating ? null : onToggleEditorExpand}
-          onPopOut={isFloating ? null : handlePopOut}
-        />
+        <LazyPanel>
+          <CodeEditor
+            file={editingFile}
+            onClose={handleClose}
+            onUnsavedChangesChange={onUnsavedChangesChange}
+            projectPath={projectPath}
+            isSidebar={!isFloating}
+            isExpanded={!isFloating && editorExpanded}
+            onToggleExpand={isFloating ? null : onToggleEditorExpand}
+            onPopOut={isFloating ? null : handlePopOut}
+          />
+        </LazyPanel>
       </div>
     </div>
   );

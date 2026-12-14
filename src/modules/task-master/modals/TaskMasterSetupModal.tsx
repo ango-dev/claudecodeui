@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { lazy, useState } from 'react';
 import { Plus, Terminal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/shared/utils';
-import { Shell } from '@/modules/shell';
 import type { TaskMasterProject } from '@/shared/types';
+import { LazyPanel } from '@/shared/ui';
+
+// xterm loads with the terminal, not with the app.
+const Shell = lazy(() => import('@/modules/shell').then((module) => ({ default: module.Shell })));
 
 type TaskMasterSetupModalProps = {
   isOpen: boolean;
@@ -57,18 +60,20 @@ export default function TaskMasterSetupModal({ isOpen, project, onClose, onAfter
 
         <div className="flex-1 p-4">
           <div className="h-full overflow-hidden rounded-lg bg-black">
-            <Shell
-              selectedProject={project}
-              selectedSession={null}
-              initialCommand="npx task-master init"
-              isPlainShell
-              isActive
-              onProcessComplete={(exitCode) => {
-                if (exitCode === 0) {
-                  setIsTaskMasterComplete(true);
-                }
-              }}
-            />
+            <LazyPanel>
+              <Shell
+                selectedProject={project}
+                selectedSession={null}
+                initialCommand="npx task-master init"
+                isPlainShell
+                isActive
+                onProcessComplete={(exitCode) => {
+                  if (exitCode === 0) {
+                    setIsTaskMasterComplete(true);
+                  }
+                }}
+              />
+            </LazyPanel>
           </div>
         </div>
 

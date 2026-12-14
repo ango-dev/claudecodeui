@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useRef, useState } from 'react';
 
-import { PRDEditor } from '@/modules/prd-editor';
 import { useTaskMaster } from '@/modules/task-master/context/TaskMasterContext';
 import { useProjectPrdFiles } from '@/modules/task-master/hooks/useProjectPrdFiles';
 import type { PrdFile, TaskMasterTask, TaskSelection } from '@/shared/types';
 import TaskBoard from '@/modules/task-master/TaskBoard';
 import TaskDetailModal from '@/modules/task-master/modals/TaskDetailModal';
+import { LazyPanel } from '@/shared/ui';
+
+// The PRD editor is a CodeMirror editor; it loads when a PRD is first opened.
+const PRDEditor = lazy(() => import('@/modules/prd-editor').then((module) => ({ default: module.PRDEditor })));
 
 type TaskMasterPanelProps = {
   isVisible: boolean;
@@ -115,26 +118,28 @@ export default function TaskMasterPanel({ isVisible }: TaskMasterPanelProps) {
       />
 
       {isPrdEditorOpen && (
-        <PRDEditor
-          project={currentProject}
-          projectPath={currentProject?.fullPath || currentProject?.path}
-          onClose={() => {
-            setIsPrdEditorOpen(false);
-            setSelectedPrd(null);
-          }}
-          isNewFile={!selectedPrd?.isExisting}
-          file={{
-            name: selectedPrd?.name || 'prd.txt',
-            content: selectedPrd?.content || '',
-            isExisting: selectedPrd?.isExisting,
-          }}
-          onSave={async () => {
-            setIsPrdEditorOpen(false);
-            setSelectedPrd(null);
-            await refreshPrdData(true);
-            await refreshTasks();
-          }}
-        />
+        <LazyPanel>
+          <PRDEditor
+            project={currentProject}
+            projectPath={currentProject?.fullPath || currentProject?.path}
+            onClose={() => {
+              setIsPrdEditorOpen(false);
+              setSelectedPrd(null);
+            }}
+            isNewFile={!selectedPrd?.isExisting}
+            file={{
+              name: selectedPrd?.name || 'prd.txt',
+              content: selectedPrd?.content || '',
+              isExisting: selectedPrd?.isExisting,
+            }}
+            onSave={async () => {
+              setIsPrdEditorOpen(false);
+              setSelectedPrd(null);
+              await refreshPrdData(true);
+              await refreshTasks();
+            }}
+          />
+        </LazyPanel>
       )}
 
       {prdNotification && (

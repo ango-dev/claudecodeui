@@ -58,19 +58,24 @@ export default defineConfig(({ mode }) => {
       chunkSizeWarningLimit: 1000,
       rollupOptions: {
         output: {
-          manualChunks: {
-            'vendor-react': ['react', 'react-dom', 'react-router-dom'],
-            'vendor-codemirror': [
-              '@uiw/react-codemirror',
-              '@codemirror/lang-css',
-              '@codemirror/lang-html',
-              '@codemirror/lang-javascript',
-              '@codemirror/lang-json',
-              '@codemirror/lang-markdown',
-              '@codemirror/lang-python',
-              '@codemirror/theme-one-dark'
-            ],
-            'vendor-xterm': ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-clipboard', '@xterm/addon-webgl']
+          // Matched by path rather than listed by entry package: the listed form
+          // also swept the packages' shared dependencies (react/jsx-runtime,
+          // @babel/runtime) into vendor-codemirror, so the app entry imported
+          // from it and the whole editor was preloaded on every page load.
+          manualChunks(id) {
+            if (!id.includes('/node_modules/')) return undefined
+            // @babel/runtime helpers are shared by both groups; they live with React,
+            // which every chunk already loads.
+            if (/\/node_modules\/(react|react-dom|react-router|react-router-dom|@remix-run\/router|scheduler|@babel\/runtime)\//.test(id)) {
+              return 'vendor-react'
+            }
+            if (/\/node_modules\/(@codemirror|@lezer|@uiw\/react-codemirror|@uiw\/codemirror-[^/]+|@replit\/codemirror-[^/]+|@marijn|style-mod|w3c-keyname|crelt)\//.test(id)) {
+              return 'vendor-codemirror'
+            }
+            if (/\/node_modules\/@xterm\//.test(id)) {
+              return 'vendor-xterm'
+            }
+            return undefined
           }
         }
       }

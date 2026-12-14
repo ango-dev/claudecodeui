@@ -1,9 +1,13 @@
+import { lazy } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 
-import { StandaloneShell } from '@/modules/standalone-shell';
 import { IS_PLATFORM } from '@/shared/utils';
 import type { LLMProvider } from '@/shared/types';
+import { LazyPanel } from '@/shared/ui';
+
+// The login terminal (xterm) loads when a login is started, not with the app.
+const StandaloneShell = lazy(() => import('@/modules/standalone-shell').then((module) => ({ default: module.StandaloneShell })));
 
 /**
  * For empty shell instances where no project is provided,
@@ -150,7 +154,9 @@ export default function ProviderLoginModal({
         )}
 
         <div className="flex-1 overflow-hidden">
-          <StandaloneShell project={DEFAULT_PROJECT_FOR_EMPTY_SHELL} command={command} onComplete={handleComplete} minimal={true} />
+          <LazyPanel>
+            <StandaloneShell project={DEFAULT_PROJECT_FOR_EMPTY_SHELL} command={command} onComplete={handleComplete} minimal={true} />
+          </LazyPanel>
         </div>
       </div>
     </div>

@@ -1,11 +1,15 @@
+import { lazy } from 'react';
 import type { ReactNode } from 'react';
 
 import { IS_PLATFORM } from '@/shared/utils';
 import { useAuth } from '@/modules/auth/context/AuthContext';
-import { Onboarding } from '@/modules/onboarding';
 import AuthLoadingScreen from '@/modules/auth/AuthLoadingScreen';
 import LoginForm from '@/modules/auth/LoginForm';
 import SetupForm from '@/modules/auth/SetupForm';
+import { LazyPanel } from '@/shared/ui';
+
+// Onboarding runs once per install, so it is not part of the app shell.
+const Onboarding = lazy(() => import('@/modules/onboarding').then((module) => ({ default: module.Onboarding })));
 
 type ProtectedRouteProps = {
   children: ReactNode;
@@ -21,7 +25,11 @@ export default function ProtectedRoute({ children }: ProtectedRouteProps) {
 
   if (IS_PLATFORM) {
     if (!hasCompletedOnboarding) {
-      return <Onboarding onComplete={refreshOnboardingStatus} />;
+      return (
+        <LazyPanel fallback={<AuthLoadingScreen />}>
+          <Onboarding onComplete={refreshOnboardingStatus} />
+        </LazyPanel>
+      );
     }
 
     return <>{children}</>;
@@ -36,7 +44,11 @@ export default function ProtectedRoute({ children }: ProtectedRouteProps) {
   }
 
   if (!hasCompletedOnboarding) {
-    return <Onboarding onComplete={refreshOnboardingStatus} />;
+    return (
+      <LazyPanel fallback={<AuthLoadingScreen />}>
+        <Onboarding onComplete={refreshOnboardingStatus} />
+      </LazyPanel>
+    );
   }
 
   return <>{children}</>;

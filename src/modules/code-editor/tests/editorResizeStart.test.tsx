@@ -34,6 +34,9 @@ vi.mock('@uiw/react-codemirror', () => {
 });
 
 const { default: EditorSidebar } = await import('@/modules/code-editor/EditorSidebar');
+// EditorSidebar loads CodeEditor lazily; load it up front so the first test
+// is not timed against transforming the editor module.
+await import('@/modules/code-editor/CodeEditor');
 const { useEditorSidebar } = await import('@/modules/code-editor/hooks/useEditorSidebar');
 
 // Wide enough that the sidebar stays docked and its ceiling never clamps the

@@ -62,6 +62,9 @@ vi.mock('@/modules/code-editor/utils/editorToolbarPanel', () => ({
 }));
 
 const { default: EditorSidebar } = await import('@/modules/code-editor/EditorSidebar');
+// EditorSidebar loads CodeEditor lazily; load it up front so the first test
+// is not timed against transforming the editor module.
+await import('@/modules/code-editor/CodeEditor');
 
 const file: CodeEditorFile = { name: 'a.txt', path: '/repo/a.txt', projectId: 'p1' };
 

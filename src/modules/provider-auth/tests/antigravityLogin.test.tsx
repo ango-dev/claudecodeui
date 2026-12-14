@@ -19,21 +19,22 @@ vi.mock('@/modules/standalone-shell', () => ({
 const { ProviderLoginModal } = await import('@/modules/provider-auth');
 
 describe('ProviderLoginModal for Antigravity', () => {
-  it('runs agy under its own title and shows how to install it', () => {
+  // The terminal is lazily loaded, so it appears a tick after the modal.
+  it('runs agy under its own title and shows how to install it', async () => {
     render(<ProviderLoginModal isOpen provider="antigravity" onClose={() => {}} />);
 
     expect(screen.getByRole('heading', { name: 'Antigravity CLI Login' })).toBeTruthy();
-    expect(screen.getByTestId('shell').textContent).toBe('agy');
+    expect((await screen.findByTestId('shell')).textContent).toBe('agy');
 
     const hint = screen.getByTestId('provider-login-install-hint');
     expect(hint.textContent).toContain('curl -fsSL https://antigravity.google/cli/install.sh | bash');
     expect(hint.textContent).toContain('irm https://antigravity.google/cli/install.ps1 | iex');
   });
 
-  it('leaves the install hint out for the CLIs that need none', () => {
+  it('leaves the install hint out for the CLIs that need none', async () => {
     render(<ProviderLoginModal isOpen provider="opencode" onClose={() => {}} />);
 
-    expect(screen.getByTestId('shell').textContent).toBe('opencode auth login');
+    expect((await screen.findByTestId('shell')).textContent).toBe('opencode auth login');
     expect(screen.queryByTestId('provider-login-install-hint')).toBeNull();
   });
 });

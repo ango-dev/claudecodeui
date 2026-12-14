@@ -389,7 +389,9 @@
     "unknownProvider": "Unknown",
     "browseFolders": "Browse folders",
     "closeLoginModal": "Close login modal",
-    "pluginLoadFailed": "Plugin failed to load: {{error}}"
+    "pluginLoadFailed": "Plugin failed to load: {{error}}",
+    "panelUpdated": "CloudCLI was updated since this page loaded. Reload to open this panel.",
+    "reloadPage": "Reload"
   },
   "workflow": {
     "title": "Workflow",
