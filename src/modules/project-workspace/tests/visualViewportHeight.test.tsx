@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { render } from '@testing-library/react';
 
@@ -9,8 +10,9 @@ const SCREEN = { width: 1194, height: 834 };
 const STATUS_BAR = 24;
 
 function Probe() {
-  useVisualViewportKeyboardOffset();
-  return null;
+  const shellRef = useRef<HTMLDivElement>(null);
+  useVisualViewportKeyboardOffset(shellRef);
+  return <div ref={shellRef} data-testid="shell" />;
 }
 
 const setStatusBarStyle = (content: string) => {
@@ -23,7 +25,8 @@ const setStatusBarStyle = (content: string) => {
   meta.setAttribute('content', content);
 };
 
-const appHeight = () => document.documentElement.style.getPropertyValue('--app-height');
+// The hook writes the height on the shell element, not <html> (see the hook).
+const appHeight = () => (document.querySelector('[data-testid="shell"]') as HTMLElement | null)?.style.getPropertyValue('--app-height') ?? '';
 
 describe('home-screen app height', () => {
   const originalScreen = window.screen;
@@ -38,7 +41,6 @@ describe('home-screen app height', () => {
 
   afterEach(() => {
     Object.defineProperty(window, 'screen', { configurable: true, value: originalScreen });
-    document.documentElement.style.removeProperty('--app-height');
     document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.remove();
   });
 
