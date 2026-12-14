@@ -573,7 +573,11 @@ export default function ChatComposer({
         <PromptInput
           onSubmit={onSubmit as (event: FormEvent<HTMLFormElement>) => void}
           status={isLoading ? 'streaming' : 'ready'}
-          className="overflow-visible rounded-none border-0 bg-transparent shadow-none backdrop-blur-none focus-within:border-transparent focus-within:shadow-none focus-within:ring-0"
+          // `transition-none`: this form draws nothing itself, yet the shell's
+          // focus transition still ran (its ring colour changes under a ring of
+          // no width) and repainted the composer on every frame of it, which is
+          // every time focus moved between the composer and one of its menus.
+          className="overflow-visible rounded-none border-0 bg-transparent shadow-none backdrop-blur-none transition-none focus-within:border-transparent focus-within:shadow-none focus-within:ring-0"
           {...getRootProps()}
         >
           <div

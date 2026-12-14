@@ -40,23 +40,23 @@ export function useComposerMenuAnchor(
     const bottom = window.innerHeight - rect.top + MENU_GAP;
     const maxHeight = Math.max(160, rect.top - MENU_GAP - VIEWPORT_MARGIN);
     const opensRightward = rect.left + rect.width / 2 < window.innerWidth / 2;
-    if (opensRightward) {
-      const left = Math.max(VIEWPORT_MARGIN, rect.left);
-      setAnchor({
-        left,
-        bottom,
-        maxHeight,
-        maxWidth: Math.min(preferredWidth, window.innerWidth - left - VIEWPORT_MARGIN),
-      });
-      return;
-    }
-    const right = Math.max(VIEWPORT_MARGIN, window.innerWidth - rect.right);
-    setAnchor({
-      right,
-      bottom,
-      maxHeight,
-      maxWidth: Math.min(preferredWidth, window.innerWidth - right - VIEWPORT_MARGIN),
-    });
+    const left = opensRightward ? Math.max(VIEWPORT_MARGIN, rect.left) : undefined;
+    const right = opensRightward ? undefined : Math.max(VIEWPORT_MARGIN, window.innerWidth - rect.right);
+    const maxWidth = Math.min(preferredWidth, window.innerWidth - (left ?? right ?? 0) - VIEWPORT_MARGIN);
+    // This runs on the opening click, again once the menu has mounted, and on
+    // every scroll anywhere in the window (a streaming transcript, the menu's
+    // own list). Keeping the same object while the trigger has not moved keeps
+    // those from re-rendering the menu, least of all while it animates in.
+    setAnchor((current) => (
+      current
+      && current.left === left
+      && current.right === right
+      && current.bottom === bottom
+      && current.maxHeight === maxHeight
+      && current.maxWidth === maxWidth
+        ? current
+        : { left, right, bottom, maxHeight, maxWidth }
+    ));
   }, [preferredWidth]);
 
   useEffect(() => {
