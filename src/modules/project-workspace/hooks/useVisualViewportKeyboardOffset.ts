@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import type { RefObject } from 'react';
 
 // A software keyboard is far taller than this; smaller differences between the
 // layout and visual viewport (the iPad keyboard shortcut bar, status-bar
@@ -58,19 +59,29 @@ const getStandaloneScreenHeight = (): number | null => {
 
 /**
  * Places the workspace shell over what is actually on screen, through
- * `--app-offset-top` (in page coordinates) and `--app-height` (see
- * ProjectWorkspaceShell, which is absolutely positioned in the page).
+ * `--app-offset-top` (in page coordinates) and `--app-height` on the shell
+ * element itself (see ProjectWorkspaceShell, which is absolutely positioned
+ * in the page).
  *
  * With the iOS keyboard up the shell follows the visual viewport: iOS also
  * scrolls the page to keep the focused input in view, so lifting the shell by
  * the keyboard height on top of that pushed the whole app off the top of the
  * screen. With the keyboard down it fills the window, or the whole screen in
  * an iOS home-screen app.
+ *
+ * The variables used to be written on <html>. Custom properties inherit, so
+ * every change restyled every element of the app, and they change on each
+ * visual-viewport event while the keyboard slides in or out. Written on the
+ * shell and registered as non-inherited (index.css), a change restyles the
+ * shell alone.
  */
-export function useVisualViewportKeyboardOffset() {
+export function useVisualViewportKeyboardOffset(shellRef: RefObject<HTMLElement>) {
   useEffect(() => {
     const visualViewport = window.visualViewport;
-    const root = document.documentElement;
+    const shell = shellRef.current;
+    if (!shell) {
+      return undefined;
+    }
     let keyboardWasOpen = false;
 
     const update = () => {
@@ -81,8 +92,8 @@ export function useVisualViewportKeyboardOffset() {
       const keyboardOpen = !isZoomed && window.innerHeight - viewportHeight >= MIN_KEYBOARD_HEIGHT_PX;
 
       if (keyboardOpen) {
-        root.style.setProperty('--app-offset-top', `${visualViewport?.pageTop ?? window.scrollY}px`);
-        root.style.setProperty('--app-height', `${viewportHeight}px`);
+        shell.style.setProperty('--app-offset-top', `${visualViewport?.pageTop ?? window.scrollY}px`);
+        shell.style.setProperty('--app-height', `${viewportHeight}px`);
       } else {
         // iOS can leave the page scrolled after the keyboard goes; the document
         // never scrolls on purpose (html and body clip), so put it back.
@@ -91,8 +102,8 @@ export function useVisualViewportKeyboardOffset() {
         }
         // Wherever the page is scrolled (iOS can scroll it even though it
         // clips), the shell sits at the top of what is on screen.
-        root.style.setProperty('--app-offset-top', `${window.scrollY}px`);
-        root.style.setProperty('--app-height', `${getStandaloneScreenHeight() ?? window.innerHeight}px`);
+        shell.style.setProperty('--app-offset-top', `${window.scrollY}px`);
+        shell.style.setProperty('--app-height', `${getStandaloneScreenHeight() ?? window.innerHeight}px`);
       }
       keyboardWasOpen = keyboardOpen;
     };
@@ -116,5 +127,5 @@ export function useVisualViewportKeyboardOffset() {
       window.removeEventListener('orientationchange', update);
       window.removeEventListener('pageshow', update);
     };
-  }, []);
+  }, [shellRef]);
 }

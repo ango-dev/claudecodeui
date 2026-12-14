@@ -633,6 +633,20 @@
   initial-value: 0px;
 }
 
+/* The same for the workspace shell's place on screen, which
+   useVisualViewportKeyboardOffset writes on the shell on every visual-viewport
+   event while the iOS keyboard moves. Universal syntax, so until the first
+   write the shell's own fallbacks apply. */
+@property --app-offset-top {
+  syntax: '*';
+  inherits: false;
+}
+
+@property --app-height {
+  syntax: '*';
+  inherits: false;
+}
+
 /* Mobile optimizations and components */
 @layer components {
   .chat-messages-pane {

@@ -10,7 +10,6 @@ import {
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import { isPhoneSizedScreen, useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
 import { useUiPreferences } from '@/shared/context/UiPreferencesContext';
-import { useVisualViewportKeyboardOffset } from '@/modules/project-workspace/hooks/useVisualViewportKeyboardOffset';
 import ProjectWorkspaceShell from '@/modules/project-workspace/ProjectWorkspaceShell';
 
 const MemoizedProjectWorkspaceRouteContent = memo(ProjectWorkspaceRouteContent);
@@ -33,8 +32,6 @@ function ProjectWorkspaceRouteContent() {
   const { sidebarAsDrawer } = useUiPreferences();
   const { ws, sendMessage, subscribe } = useWebSocket();
   const { isSessionProcessing } = useSessionProtectionActions();
-
-  useVisualViewportKeyboardOffset();
 
   return (
     <ProjectsStateProvider
