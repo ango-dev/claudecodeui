@@ -14,6 +14,7 @@ import { EraserIcon, PlusIcon, Loader2, ArrowUpIcon, PencilIcon } from 'lucide-r
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
+import { PopoverSurface } from '@/shared/ui';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
 import type { AttachmentRejection, BackgroundSendChoice, BackgroundSendPrompt, PastedText, PendingSteer, QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption, LLMProvider } from '@/shared/types';
 import { formatShortcut, isQueuedDraftSentAlone, pastedTextFileName } from '@/shared/utils';
@@ -463,9 +464,14 @@ export default function ChatComposer({
 
       {!hasQuestionPanel && <div className="chat-composer-width relative mx-auto">
         {showFileDropdown && filteredFiles.length > 0 && (
-          <div
+          // Opaque, with no backdrop blur: the transcript scrolls behind it.
+          <PopoverSurface
             ref={fileDropdownRef}
-            className="absolute bottom-full left-0 right-0 z-50 mb-2 max-h-48 overflow-y-auto rounded-xl border border-border/50 bg-card/95 shadow-lg backdrop-blur-md"
+            side="top"
+            align="start"
+            // It closes as the user types on; see PopoverSurface.
+            animatesOut={false}
+            className="absolute bottom-full left-0 right-0 z-50 mb-2 max-h-48 overflow-y-auto rounded-xl border border-border bg-popover shadow-lg"
           >
             {filteredFiles.map((file, index) => (
               <div
@@ -490,7 +496,7 @@ export default function ChatComposer({
                 <div className="font-mono text-xs text-muted-foreground">{file.path}</div>
               </div>
             ))}
-          </div>
+          </PopoverSurface>
         )}
 
         <CommandMenu
@@ -522,7 +528,7 @@ export default function ChatComposer({
             ].filter(Boolean).join(' ')}
           >
           {isDragActive && (
-            <div className="absolute inset-0 z-50 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary/50 bg-primary/15">
+            <div className="motion-fade absolute inset-0 z-50 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary/50 bg-primary/15">
               <div className="rounded-xl border border-border/30 bg-card p-4 shadow-lg">
                 <svg className="mx-auto mb-2 h-8 w-8 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path

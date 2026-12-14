@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 
 import type { ComposerMenuAnchor } from '@/shared/types';
 
@@ -15,11 +16,16 @@ const MENU_GAP = 8;
  *
  * Anchoring with `bottom` rather than `top` lets the menu grow upward without
  * measuring itself first, so it never paints in the wrong spot for a frame.
+ *
+ * `flyoutRef` is a second surface that belongs to the menu but is rendered
+ * beside it (the model menu's "More models"): a press in it is not a press
+ * outside.
  */
 export function useComposerMenuAnchor(
   isOpen: boolean,
   onClose: () => void,
   preferredWidth = 320,
+  flyoutRef?: RefObject<HTMLElement | null>,
 ) {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -60,7 +66,11 @@ export function useComposerMenuAnchor(
 
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
-      if (!triggerRef.current?.contains(target) && !menuRef.current?.contains(target)) {
+      if (
+        !triggerRef.current?.contains(target)
+        && !menuRef.current?.contains(target)
+        && !flyoutRef?.current?.contains(target)
+      ) {
         onClose();
       }
     };
@@ -87,7 +97,7 @@ export function useComposerMenuAnchor(
       window.removeEventListener('scroll', updateAnchor, true);
       window.removeEventListener('keydown', handleKeyDown, { capture: true });
     };
-  }, [isOpen, onClose, updateAnchor]);
+  }, [isOpen, onClose, updateAnchor, flyoutRef]);
 
   return { triggerRef, menuRef, anchor, updateAnchor };
 }

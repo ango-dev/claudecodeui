@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 import { convertMarkdownToPlainText, copyTextToClipboard } from '@/shared/utils';
+import { PopoverSurface } from '@/shared/ui';
 
 const COPY_SUCCESS_TIMEOUT_MS = 2000;
 
@@ -206,8 +207,11 @@ const MessageCopyControl = ({
           </button>
 
           {isDropdownOpen && createPortal(
-            <div
+            <PopoverSurface
               ref={menuRef}
+              // Flipped above its trigger when there was no room below.
+              side={menuStyle.bottom === undefined ? 'bottom' : 'top'}
+              align="end"
               style={menuStyle}
               className="min-w-36 rounded-md border border-border bg-popover p-1 shadow-lg"
             >
@@ -227,7 +231,7 @@ const MessageCopyControl = ({
                   </button>
                 );
               })}
-            </div>,
+            </PopoverSurface>,
             document.body,
           )}
         </>

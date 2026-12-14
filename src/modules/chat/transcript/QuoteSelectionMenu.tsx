@@ -6,6 +6,7 @@ import { CopyIcon, MessageSquarePlusIcon, TextQuoteIcon } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 import { copyTextToClipboard } from '@/shared/utils';
+import { PopoverSurface } from '@/shared/ui';
 
 /** The gap kept between the menu and the edge of the window. */
 const VIEWPORT_PADDING_PX = 8;
@@ -469,7 +470,10 @@ export default function QuoteSelectionMenu({
     if (!menu || !element) {
       return;
     }
-    const { width, height } = element.getBoundingClientRect();
+    // Its laid-out size: the bounding rect would be the size it has scaled to
+    // so far in its opening animation.
+    const width = element.offsetWidth;
+    const height = element.offsetHeight;
 
     let left: number;
     let top: number;
@@ -492,6 +496,9 @@ export default function QuoteSelectionMenu({
       // A highlight that fills the transcript leaves no room on either side;
       // the toolbar then sits at the bottom edge, over its last lines.
       top = goesBelow ? Math.min(topBelow, lowestTop) : topAbove;
+      // It grows out of the edge that faces the highlight (see `.motion-popover`).
+      element.dataset.side = goesBelow ? 'bottom' : 'top';
+      element.dataset.align = anchor.byTouch ? 'center' : 'start';
     }
 
     left = Math.min(left, window.innerWidth - width - VIEWPORT_PADDING_PX);
@@ -534,13 +541,16 @@ export default function QuoteSelectionMenu({
 
   if (menu.kind === 'selection') {
     return createPortal(
-      <div
+      <PopoverSurface
         ref={menuRef}
+        // Which side it really takes is set when it is placed, above.
+        side="top"
+        align="start"
         role="toolbar"
         aria-label={t('quote.menuLabel')}
         style={{ position: 'fixed', left: 0, top: 0, zIndex: 9999 }}
         // Wraps onto a second row rather than run off a narrow screen.
-        className="motion-fade flex max-w-[calc(100vw-16px)] flex-wrap items-center gap-0.5 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+        className="flex max-w-[calc(100vw-16px)] flex-wrap items-center gap-0.5 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
         // Keeps the selection highlighted while a button is being pressed.
         onMouseDown={(event) => event.preventDefault()}
       >
@@ -555,7 +565,7 @@ export default function QuoteSelectionMenu({
             <span>{action.label}</span>
           </button>
         ))}
-      </div>,
+      </PopoverSurface>,
       document.body,
     );
   }
@@ -575,12 +585,15 @@ export default function QuoteSelectionMenu({
   ];
 
   return createPortal(
-    <div
+    <PopoverSurface
       ref={menuRef}
+      // Opens at the pointer, as a context menu does.
+      side="bottom"
+      align="start"
       role="menu"
       aria-label={t('quote.menuLabel')}
       style={{ position: 'fixed', left: 0, top: 0, zIndex: 9999 }}
-      className="motion-fade min-w-[200px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+      className="min-w-[200px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
       // Keeps the selection highlighted while an item is being clicked.
       onMouseDown={(event) => event.preventDefault()}
       onContextMenu={(event) => event.preventDefault()}
@@ -599,7 +612,7 @@ export default function QuoteSelectionMenu({
           </button>
         </div>
       ))}
-    </div>,
+    </PopoverSurface>,
     document.body,
   );
 }

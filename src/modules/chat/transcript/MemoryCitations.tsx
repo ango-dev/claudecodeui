@@ -38,7 +38,7 @@ export const MemoryCitations = memo(({ citations }: { citations: MemoryCitation[
       </button>
 
       {isOpen && (
-        <ul className="mt-1 space-y-1 border-l border-border/60 pl-2.5">
+        <ul className="motion-collapse mt-1 space-y-1 border-l border-border/60 pl-2.5">
           {citations.map((citation) => (
             <li key={citation.source} className="text-[11px] leading-snug">
               <span className="font-mono text-muted-foreground">{citation.source}</span>

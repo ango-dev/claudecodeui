@@ -5,7 +5,7 @@ import { Check, ChevronRight } from 'lucide-react';
 
 import type { LLMProvider, ProviderModelOption } from '@/shared/types';
 import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
-import { LLMProviderLogo } from '@/shared/ui';
+import { LLMProviderLogo, PopoverSurface } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
 import { findModelOption } from '@/modules/chat/utils/modelOptions';
@@ -74,10 +74,11 @@ function ModelPicker({
 }: Pick<ComposerModelMenuProps, 'provider' | 'providerLabel' | 'model' | 'modelOptions' | 'onSelectModel' | 'modelsLoading'>) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
-  const [flyout, setFlyout] = useState<{ left: number; bottom: number } | null>(null);
+  const [flyout, setFlyout] = useState<{ left: number; bottom: number; side: 'left' | 'right' } | null>(null);
   const moreRowRef = useRef<HTMLButtonElement | null>(null);
+  const flyoutRef = useRef<HTMLDivElement | null>(null);
   const close = useCallback(() => setIsOpen(false), []);
-  const { triggerRef, menuRef, anchor, updateAnchor } = useComposerMenuAnchor(isOpen, close, 280);
+  const { triggerRef, menuRef, anchor, updateAnchor } = useComposerMenuAnchor(isOpen, close, 280, flyoutRef);
 
   const primaryOptions = useMemo(() => modelOptions.filter((option) => option.group !== 'more'), [modelOptions]);
   const moreOptions = useMemo(() => modelOptions.filter((option) => option.group === 'more'), [modelOptions]);
@@ -125,6 +126,8 @@ function ModelPicker({
     setFlyout({
       left: fitsRight ? rect.right + 4 : Math.max(8, rect.left - 4 - FLYOUT_WIDTH),
       bottom: Math.max(8, window.innerHeight - rect.bottom - 4),
+      // The side of the menu it opened on: it grows out of that edge.
+      side: fitsRight ? 'right' : 'left',
     });
   };
 
@@ -152,63 +155,69 @@ function ModelPicker({
       </button>
 
       {isOpen && anchor && createPortal(
-        <ComposerMenuSurface anchor={anchor} menuRef={menuRef} ariaLabel={ariaLabel} hostsFixedFlyout={moreOptions.length > 0}>
-          {modelOptions.length === 0 && (
-            <p className="px-2.5 py-1.5 text-sm text-muted-foreground">
-              {t('composer.loadingModels', { defaultValue: 'Loading models…' })}
-            </p>
-          )}
-          {primaryOptions.map((option, index) => (
-            <ComposerMenuItem
-              key={option.value}
-              label={option.label || option.value}
-              isSelected={option === selectedOption}
-              onSelect={() => select(option.value)}
-              trailing={option === selectedOption
-                ? <Check className="h-3.5 w-3.5 text-[#4176ce]" />
-                : index < 9 ? <span className="text-xs text-muted-foreground">{index + 1}</span> : null}
-            />
-          ))}
+        <>
+          <ComposerMenuSurface anchor={anchor} menuRef={menuRef} ariaLabel={ariaLabel}>
+            {modelOptions.length === 0 && (
+              <p className="px-2.5 py-1.5 text-sm text-muted-foreground">
+                {t('composer.loadingModels', { defaultValue: 'Loading models…' })}
+              </p>
+            )}
+            {primaryOptions.map((option, index) => (
+              <ComposerMenuItem
+                key={option.value}
+                label={option.label || option.value}
+                isSelected={option === selectedOption}
+                onSelect={() => select(option.value)}
+                trailing={option === selectedOption
+                  ? <Check className="h-3.5 w-3.5 text-[#4176ce]" />
+                  : index < 9 ? <span className="text-xs text-muted-foreground">{index + 1}</span> : null}
+              />
+            ))}
 
-          {moreOptions.length > 0 && (
-            <>
-              <ComposerMenuSeparator />
-              <button
-                ref={moreRowRef}
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                aria-expanded={Boolean(flyout)}
-                onClick={toggleFlyout}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm text-foreground/90 transition-colors hover:bg-accent aria-expanded:bg-accent"
-              >
-                <span className="min-w-0 flex-1 truncate">
-                  {t('composer.moreModels', { defaultValue: 'More models' })}
-                </span>
-                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-              </button>
-
-              {/* Fixed, but inside the menu's DOM, so a click in it is not a click outside. */}
-              {flyout && (
-                <div
-                  role="menu"
-                  aria-label={t('composer.moreModels', { defaultValue: 'More models' })}
-                  className="motion-fade fixed z-[101] max-h-[60vh] overflow-y-auto rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl"
-                  style={{ left: flyout.left, bottom: flyout.bottom, width: FLYOUT_WIDTH }}
+            {moreOptions.length > 0 && (
+              <>
+                <ComposerMenuSeparator />
+                <button
+                  ref={moreRowRef}
+                  type="button"
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-expanded={Boolean(flyout)}
+                  onClick={toggleFlyout}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm text-foreground/90 transition-colors hover:bg-accent aria-expanded:bg-accent"
                 >
-                  {moreOptions.map((option) => (
-                    <ComposerMenuItem
-                      key={option.value}
-                      label={option.label || option.value}
-                      isSelected={option === selectedOption}
-                      onSelect={() => select(option.value)}
-                    />
-                  ))}
-                </div>
-              )}
-            </>
+                  <span className="min-w-0 flex-1 truncate">
+                    {t('composer.moreModels', { defaultValue: 'More models' })}
+                  </span>
+                  <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                </button>
+              </>
+            )}
+          </ComposerMenuSurface>
+          {/* Beside the menu, not inside it: a `fixed` surface inside one that is
+              scaling would be placed against that menu, not the window. The
+              anchor hook is told about it so a press here is not a press outside. */}
+          {flyout && (
+            <PopoverSurface
+              ref={flyoutRef}
+              side={flyout.side}
+              align="end"
+              role="menu"
+              aria-label={t('composer.moreModels', { defaultValue: 'More models' })}
+              className="fixed z-[101] max-h-[60vh] overflow-y-auto rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl"
+              style={{ left: flyout.left, bottom: flyout.bottom, width: FLYOUT_WIDTH }}
+            >
+              {moreOptions.map((option) => (
+                <ComposerMenuItem
+                  key={option.value}
+                  label={option.label || option.value}
+                  isSelected={option === selectedOption}
+                  onSelect={() => select(option.value)}
+                />
+              ))}
+            </PopoverSurface>
           )}
-        </ComposerMenuSurface>,
+        </>,
         document.body,
       )}
     </>

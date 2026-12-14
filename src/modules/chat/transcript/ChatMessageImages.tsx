@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 import { api } from '@/shared/api';
+import { ModalOverlay } from '@/shared/ui';
 import type { ChatImage } from '@/shared/types';
 
 type ChatMessageImagesProps = {
@@ -103,7 +104,7 @@ export function ImageLightbox({ src, alt, onClose }: { src: string; alt: string;
   }, [onClose]);
 
   return createPortal(
-    <div
+    <ModalOverlay
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-sm"
       onClick={onClose}
       role="dialog"
@@ -122,9 +123,9 @@ export function ImageLightbox({ src, alt, onClose }: { src: string; alt: string;
         src={src}
         alt={alt}
         onClick={(event) => event.stopPropagation()}
-        className="max-h-[90vh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
+        className="motion-dialog max-h-[90vh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
       />
-    </div>,
+    </ModalOverlay>,
     document.body,
   );
 }

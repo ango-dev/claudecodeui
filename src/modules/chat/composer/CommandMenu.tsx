@@ -14,6 +14,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 
+import { PopoverSurface } from '@/shared/ui';
+
 type CommandMenuCommand = {
   name: string;
   description?: string;
@@ -47,8 +49,6 @@ const menuBaseStyle: CSSProperties = {
   boxShadow: '0 24px 60px rgba(17, 17, 17, 0.38), 0 0 0 1px rgba(163, 161, 156, 0.12)',
   zIndex: 1000,
   padding: '6px',
-  transition: 'opacity 150ms ease-in-out, transform 150ms ease-in-out',
-  backdropFilter: 'blur(12px)',
 };
 
 const namespaceLabels: Record<string, string> = {
@@ -249,31 +249,40 @@ export default function CommandMenu({
 
   if (commands.length === 0) {
     return renderInPortal(
-      <div
+      <PopoverSurface
         ref={menuRef}
-        className="command-menu command-menu-empty border border-border bg-popover/95 text-sm text-muted-foreground"
+        side="top"
+        align="start"
+        animatesOut={false}
+        className="command-menu command-menu-empty border border-border bg-popover text-sm text-muted-foreground"
         style={{
           ...menuBaseStyle,
           ...menuPosition,
           overflowY: 'hidden',
           padding: '20px',
-          opacity: 1,
-          transform: 'translateY(0)',
           textAlign: 'center',
         }}
       >
         No commands available
-      </div>
+      </PopoverSurface>
     );
   }
 
   return renderInPortal(
-    <div
+    // Grows out of the corner by the caret's line. It is fixed above the
+    // composer and animates scale and opacity only, so the text being typed
+    // never moves for it, and goes at once, so typing past it costs nothing.
+    // Opaque, with no backdrop blur: the transcript scrolls behind it while a
+    // reply streams.
+    <PopoverSurface
       ref={menuRef}
+      side="top"
+      align="start"
+      animatesOut={false}
       role="listbox"
       aria-label={t('chat:misc.availableCommands')}
-      className="command-menu border border-border bg-popover/95 text-popover-foreground"
-      style={{ ...menuBaseStyle, ...menuPosition, opacity: 1, transform: 'translateY(0)' }}
+      className="command-menu border border-border bg-popover text-popover-foreground"
+      style={{ ...menuBaseStyle, ...menuPosition }}
     >
       {orderedNamespaces.map((namespace) => (
         <div key={namespace} className="command-group">
@@ -340,6 +349,6 @@ export default function CommandMenu({
           })}
         </div>
       ))}
-    </div>
+    </PopoverSurface>
   );
 }
