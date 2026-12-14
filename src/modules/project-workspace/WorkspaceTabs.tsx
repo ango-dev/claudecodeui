@@ -8,6 +8,7 @@ import { cn } from '@/shared/utils';
 import type { AppTab } from '@/shared/types';
 import { getLocalizedPluginText } from '@/shared/utils';
 import { usePlugins, PluginIcon } from '@/modules/plugins';
+import { prefetchWorkspacePanel } from '@/modules/project-workspace/utils/workspacePanelLoaders';
 
 type WorkspaceTabsProps = {
   activeTab: AppTab;
@@ -122,6 +123,11 @@ export default function WorkspaceTabs({
                 isActive={isActive}
                 onClick={() => setActiveTab(tab.id)}
                 onKeyDown={handleTabKeyDown}
+                // A tab's code starts loading as the pointer reaches it (or
+                // a finger lands, or focus arrives), ahead of the click.
+                onPointerEnter={() => prefetchWorkspacePanel(tab.id)}
+                onPointerDown={() => prefetchWorkspacePanel(tab.id)}
+                onFocus={() => prefetchWorkspacePanel(tab.id)}
                 // Flat tabs: the active one is a filled gray chip, the rest are plain.
                 className={cn(
                   'h-8 max-w-44 px-2.5 py-[5px] font-normal',

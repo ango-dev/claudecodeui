@@ -12,8 +12,8 @@ type NetworkInformationLike = {
 
 /**
  * Used by the project-workspace and sidebar modules to download the chunks of
- * the panels they load on demand (the Files, Shell and Git tabs, Settings)
- * once the page has settled. Their first open then shows the panel at once
+ * the panels they load on demand (the Files and Git tabs, Settings) once the
+ * page has settled. Their first open then shows the panel at once
  * instead of a blank pane for a round trip and a parse. Nothing is fetched
  * when the browser asks to save data or reports a 2G-class connection, and a
  * failed fetch is left for the panel's own load to retry and report.
@@ -29,8 +29,8 @@ export function useIdlePrefetch(loaders: ReadonlyArray<() => Promise<unknown>>):
     }
 
     // One chunk per idle period: each is downloaded, parsed and run as its
-    // module loads, and the shell's terminal alone is a long task on a phone,
-    // so taking them together would make one long stall out of several short ones.
+    // module loads, so taking them together would make one long stall out of
+    // several short ones.
     let cancelled = false;
     let idleHandle: number | null = null;
     let timer: number | null = null;

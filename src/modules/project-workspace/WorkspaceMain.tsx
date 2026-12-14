@@ -15,17 +15,20 @@ import WorkspaceStateView from '@/modules/project-workspace/WorkspaceStateView';
 import WorkspaceErrorBoundary from '@/modules/project-workspace/WorkspaceErrorBoundary';
 import { LazyPanel } from '@/shared/ui';
 import { useIdlePrefetch } from '@/shared/hooks/useIdlePrefetch';
+import {
+  IDLE_PREFETCHED_PANELS,
+  loadFileTree,
+  loadGitPanel,
+  loadStandaloneShell,
+} from '@/modules/project-workspace/utils/workspacePanelLoaders';
 
 // The non-chat tabs load on first open: the terminal (xterm), file tree and
 // git panel were a large share of the entry chunk, and most visits only chat.
-const loadFileTree = () => import('@/modules/file-tree');
-const loadStandaloneShell = () => import('@/modules/standalone-shell');
-const loadGitPanel = () => import('@/modules/git-panel');
+// Each one's code is fetched ahead of its first open, when the workspace has
+// settled or when its tab is reached for (see workspacePanelLoaders).
 const FileTree = lazy(() => loadFileTree().then((module) => ({ default: module.FileTree })));
 const StandaloneShell = lazy(() => loadStandaloneShell().then((module) => ({ default: module.StandaloneShell })));
 const GitPanel = lazy(() => loadGitPanel().then((module) => ({ default: module.GitPanel })));
-/** Fetched once the workspace has settled, so a tab's first open does not wait on the network. */
-const PREFETCHED_PANELS = [loadFileTree, loadGitPanel, loadStandaloneShell];
 const BrowserUsePanel = lazy(() => import('@/modules/browser-use').then((module) => ({ default: module.BrowserUsePanel })));
 
 type WorkspaceMainProps = {
@@ -83,7 +86,7 @@ function WorkspaceMain({
   const { showRawParameters, showThinking, sendByCtrlEnter, combineQueuedMessages } = preferences;
 
   const { tasksEnabled, isTaskMasterInstalled } = useTasksSettings();
-  useIdlePrefetch(PREFETCHED_PANELS);
+  useIdlePrefetch(IDLE_PREFETCHED_PANELS);
   const browserUseEnabled = useBrowserUseEnabled();
 
   useTaskMasterProjectSync(selectedProject);
