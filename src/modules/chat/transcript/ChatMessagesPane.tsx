@@ -15,6 +15,7 @@ import { groupConsecutiveTools, isToolGroupItem } from '@/modules/chat/utils/too
 import { countInitiallyMountedTailRows } from '@/modules/chat/utils/initialTailRows';
 import { useLazyRowObserver } from '@/modules/chat/hooks/useLazyRowObserver';
 import { useScrollAnchorFallback, usesScrollAnchorFallback } from '@/modules/chat/hooks/useScrollAnchorFallback';
+import { useFollowLiveOutput } from '@/modules/chat/hooks/useFollowLiveOutput';
 import LazyMessageRow from '@/modules/chat/transcript/LazyMessageRow';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import ProviderSelectionEmptyState from '@/modules/chat/transcript/ProviderSelectionEmptyState';
@@ -109,6 +110,55 @@ type ChatMessagesPaneProps = {
 };
 
 /**
+ * More replies than this changing key in one commit is a transcript being
+ * reloaded, not replies being finalized; each then keeps its own key.
+ */
+const MAX_REPLIES_REKEYED_TOGETHER = 40;
+
+/** What the last commit drew, for a reply to take over the key of the row it replaces. */
+type KeyedCommit = {
+  sessionKey: string | null;
+  /** Every key a row was drawn under. */
+  keys: Set<string>;
+  /** The replies drawn, by the key each was drawn under. */
+  replies: Map<string, ChatMessage>;
+  /** A row's own key to the key it is drawn under instead. */
+  inheritedKeys: Map<string, string>;
+};
+
+/** Holds the last commit's keys for one pane; see `keyedHistory` in ChatMessagesPane. */
+function createKeyedHistory(sessionKey: string | null) {
+  let lastCommit: KeyedCommit = { sessionKey, keys: new Set(), replies: new Map(), inheritedKeys: new Map() };
+  return {
+    read: () => lastCommit,
+    record: (commit: KeyedCommit) => {
+      lastCommit = commit;
+    },
+  };
+}
+
+/** An assistant reply in prose: the row whose text streams, settles and is saved under changing keys. */
+const isReplyRow = (message: ChatMessage): boolean =>
+  message.type === 'assistant'
+  && !message.isToolUse
+  && !message.isThinking
+  && !message.sideQuestion
+  && typeof message.content === 'string'
+  && message.content.trim().length > 0;
+
+/**
+ * True when `next` is `previous` at a later moment of its life: the same text,
+ * or, for a reply that was still streaming, text one of them begins the other
+ * with (the stream grew, or its final row dropped a trailing tag).
+ */
+const isSameReply = (previous: ChatMessage, next: ChatMessage): boolean => {
+  const before = String(previous.content).trim();
+  const after = String(next.content).trim();
+  if (before === after) return true;
+  return Boolean(previous.isStreaming) && (after.startsWith(before) || before.startsWith(after));
+};
+
+/**
  * Keys for the rows inside a collapsed tool group. They only have to be unique
  * among that group's own rows (ToolGroupContainer disambiguates repeats), so
  * they do not depend on the pane's per-render key map — and being a module
@@ -178,6 +228,7 @@ function ChatMessagesPane({
   const lazyRows = useLazyRowObserver(scrollContainerRef);
   const transcriptContentRef = useRef<HTMLDivElement>(null);
   useScrollAnchorFallback(scrollContainerRef, transcriptContentRef);
+  useFollowLiveOutput(scrollContainerRef, transcriptContentRef, isProcessing);
   const groupedVisibleMessages = useMemo(
     () => groupConsecutiveTools(visibleMessages, Boolean(showThinking)),
     [visibleMessages, showThinking],
@@ -275,14 +326,30 @@ function ChatMessagesPane({
   // Deriving keys from this render's ordered messages (intrinsic key,
   // disambiguated by occurrence index on collision) preserves existing DOM
   // nodes and component state when older history is prepended.
-  const messageKeyMap = useMemo(() => {
+  //
+  // A reply's own key does not last its lifetime, though: it is made of the
+  // row's timestamp and opening words, and both change under it — while its
+  // first words stream in, when the provider's final row takes the stream's
+  // place, and again when the saved copy retires the live row. Each change
+  // remounted the reply: its DOM rebuilt, a selection in it lost, and a reveal
+  // in progress cut short. So a reply that appears under a new key exactly as
+  // one with the same text disappears keeps that one's key (`inheritedKeys`),
+  // for as long as the row is drawn.
+  // What the last commit drew: written after each commit, read by the next
+  // render. Kept outside React state because recording it must not render.
+  const [keyedHistory] = useState(() => createKeyedHistory(transcriptSessionKey));
+  const keyedMessages = useMemo(() => {
     const keys = new WeakMap<ChatMessage, string>();
     const occurrences = new Map<string, number>();
+    const lastCommit = keyedHistory.read();
+    const isSameSession = lastCommit.sessionKey === transcriptSessionKey || lastCommit.sessionKey === null;
+    const inheritedKeys = new Map<string, string>();
+    const ownKeys = new Map<ChatMessage, string>();
     const assign = (message: ChatMessage) => {
       const intrinsicKey = getIntrinsicMessageKey(message) ?? 'message-generated';
       const seen = occurrences.get(intrinsicKey) ?? 0;
       occurrences.set(intrinsicKey, seen + 1);
-      keys.set(message, seen === 0 ? intrinsicKey : `${intrinsicKey}__${seen}`);
+      ownKeys.set(message, seen === 0 ? intrinsicKey : `${intrinsicKey}__${seen}`);
     };
     for (const item of groupedVisibleMessages) {
       if (isToolGroupItem(item)) {
@@ -291,8 +358,47 @@ function ChatMessagesPane({
         assign(item);
       }
     }
-    return keys;
-  }, [groupedVisibleMessages]);
+
+    // The keys the rows are drawn under: an inherited one where the row had
+    // one in the last commit, its own otherwise.
+    const drawnKeys = new Set<string>();
+    for (const [message, ownKey] of ownKeys) {
+      const inherited = isSameSession ? lastCommit.inheritedKeys.get(ownKey) : undefined;
+      if (inherited !== undefined) inheritedKeys.set(ownKey, inherited);
+      const key = inherited ?? ownKey;
+      keys.set(message, key);
+      drawnKeys.add(key);
+    }
+
+    const replies = new Map<string, ChatMessage>();
+    const newReplies: ChatMessage[] = [];
+    for (const item of groupedVisibleMessages) {
+      if (isToolGroupItem(item) || !isReplyRow(item)) continue;
+      const key = keys.get(item)!;
+      replies.set(key, item);
+      if (isSameSession && !lastCommit.keys.has(key)) newReplies.push(item);
+    }
+    if (newReplies.length > 0 && newReplies.length <= MAX_REPLIES_REKEYED_TOGETHER) {
+      const gone = [...lastCommit.replies].filter(([key]) => !drawnKeys.has(key));
+      for (const reply of newReplies) {
+        const match = gone.findIndex(([, previous]) => isSameReply(previous, reply));
+        if (match < 0) continue;
+        const [previousKey] = gone.splice(match, 1)[0];
+        const ownKey = ownKeys.get(reply)!;
+        inheritedKeys.set(ownKey, previousKey);
+        replies.delete(keys.get(reply)!);
+        replies.set(previousKey, reply);
+        drawnKeys.delete(keys.get(reply)!);
+        drawnKeys.add(previousKey);
+        keys.set(reply, previousKey);
+      }
+    }
+    return { keys, commit: { sessionKey: transcriptSessionKey, keys: drawnKeys, replies, inheritedKeys } };
+  }, [groupedVisibleMessages, transcriptSessionKey, keyedHistory]);
+  const messageKeyMap = keyedMessages.keys;
+  useEffect(() => {
+    keyedHistory.record(keyedMessages.commit);
+  }, [keyedMessages, keyedHistory]);
 
   const getMessageKey = useCallback(
     (message: ChatMessage) =>

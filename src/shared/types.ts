@@ -654,6 +654,14 @@ export type NormalizedMessage = {
    * is the sender's echo id when a tab sent the turn.
    */
   isTurnPrompt?: boolean;
+  /**
+   * Set on the live row that completes text the run has been streaming as
+   * `stream_delta` frames: the row is the final form of that stream, so a
+   * client replaces the stream in progress with it instead of showing both.
+   * Live-only. The `stream_end` that follows closes the stream for a client
+   * that does not know the flag.
+   */
+  streamed?: boolean;
   /** On a turn-prompt row, the queued messages the turn took, so their queue cards drop as it starts. */
   queuedMessageIds?: string[];
   toolName?: string;
@@ -1059,6 +1067,13 @@ export type DiffStats = {
 export type QuoteReference = {
   quote: string;
   sessionId: string | null;
+};
+
+/** One step of the progressive reveal of a live reply: the stretch of the reply's markdown the step drew (`from` to `to`, as offsets) and how long the reveal takes to pass over it. Produced by useTextReveal and read by StreamingMarkdown, which hands each block its steps so a word fades in after the share of `durationMs` that lies before it. */
+export type RevealStep = {
+  from: number;
+  to: number;
+  durationMs: number;
 };
 
 // ---------------------------

@@ -18,6 +18,7 @@ import { usePaletteOps } from '@/modules/command-palette';
 import { buildSyntaxTheme } from '@/modules/chat/utils/syntaxHighlightTheme';
 import type { PrismStyleSheet } from '@/modules/chat/utils/syntaxHighlightTheme';
 import { isQuoteAttribution, parseQuoteSourceHref } from '@/modules/chat/utils/quoteReply';
+import { rehypeRevealFade } from '@/modules/chat/utils/rehypeRevealFade';
 import type { QuoteReference } from '@/shared/types';
 
 type MarkdownProps = {
@@ -31,6 +32,14 @@ type MarkdownProps = {
    * transcript; a blockquote the model wrote has no source to go to.
    */
   onQuoteClick?: (reference: QuoteReference) => void;
+  /**
+   * Set by StreamingMarkdown for a block of a reply being revealed: the offset
+   * in this block's text from which words are new and fade in as they are
+   * inserted. Absent everywhere else, which renders exactly as before.
+   */
+  revealFrom?: number;
+  /** With `revealFrom`: the steps the block was drawn in, which time each new word's fade (see rehypeRevealFade). */
+  revealSteps?: string;
 };
 
 /** Marks a link to a session, carrying the id of the session it names. */
@@ -282,6 +291,24 @@ type CodeBlockProps = {
   forceBlock?: boolean;
 };
 
+const CODE_BLOCK_STYLE: React.CSSProperties = {
+  margin: 0,
+  borderRadius: 0,
+  fontSize: '0.8125rem',
+  lineHeight: 1.6,
+  padding: '0.5rem 1rem 1rem',
+  // The container owns the background so the label row and code read as one panel.
+  background: 'transparent',
+};
+
+const CODE_TAG_PROPS = {
+  style: {
+    fontFamily:
+      'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+    background: 'transparent',
+  },
+};
+
 // `node` is destructured out so react-markdown's hast node never reaches the DOM.
 const CodeBlock = ({ node: _node, className, children, forceBlock, ...props }: CodeBlockProps) => {
   const { t } = useTranslation('chat');
@@ -292,6 +319,22 @@ const CodeBlock = ({ node: _node, className, children, forceBlock, ...props }: C
   // react-markdown v9+ dropped the `inline` prop: block code is whatever the
   // `pre` renderer hands us (forceBlock). Multiline is kept as a safety net.
   const shouldInline = !forceBlock && !/[\r\n]/.test(raw);
+  const language = /language-(\w+)/.exec(className || '')?.[1] ?? 'text';
+  // The highlighted code, kept while the code is the same. The markdown around
+  // a block is parsed again whenever the reply it is in gains text (many times
+  // a second while it streams or is revealed), which re-rendered this
+  // component and tokenized every finished code block of the reply each time.
+  // Handing React the same element lets it skip the highlighter entirely.
+  const highlightedCode = useMemo(() => (shouldInline || language === 'mermaid' ? null : (
+    <SyntaxHighlighter
+      language={language}
+      style={syntaxTheme.style}
+      customStyle={CODE_BLOCK_STYLE}
+      codeTagProps={CODE_TAG_PROPS}
+    >
+      {raw}
+    </SyntaxHighlighter>
+  )), [language, raw, shouldInline]);
 
   if (shouldInline) {
     return (
@@ -305,8 +348,6 @@ const CodeBlock = ({ node: _node, className, children, forceBlock, ...props }: C
     );
   }
 
-  const match = /language-(\w+)/.exec(className || '');
-  const language = match ? match[1] : 'text';
   const languageLabel = language.charAt(0).toUpperCase() + language.slice(1);
 
   if (language === 'mermaid') {
@@ -360,28 +401,7 @@ const CodeBlock = ({ node: _node, className, children, forceBlock, ...props }: C
         </button>
       </div>
 
-      <SyntaxHighlighter
-        language={language}
-        style={syntaxTheme.style}
-        customStyle={{
-          margin: 0,
-          borderRadius: 0,
-          fontSize: '0.8125rem',
-          lineHeight: 1.6,
-          padding: '0.5rem 1rem 1rem',
-          // The container owns the background so the label row and code read as one panel.
-          background: 'transparent',
-        }}
-        codeTagProps={{
-          style: {
-            fontFamily:
-              'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
-            background: 'transparent',
-          },
-        }}
-      >
-        {raw}
-      </SyntaxHighlighter>
+      {highlightedCode}
     </div>
   );
 };
@@ -478,7 +498,7 @@ const markdownComponents = {
  * render model-authored markdown with this module's shared prose styling,
  * code highlighting and table rules.
  */
-function MarkdownBodyRenderer({ children, breaks = false, onQuoteClick }: Omit<MarkdownProps, 'className'>) {
+function MarkdownBodyRenderer({ children, breaks = false, onQuoteClick, revealFrom, revealSteps }: Omit<MarkdownProps, 'className'>) {
   const content = useMemo(
     // The LaTeX pass runs second because it reads the code spans the fence pass
     // normalizes, and must leave the LaTeX inside them literal.
@@ -524,8 +544,15 @@ function MarkdownBodyRenderer({ children, breaks = false, onQuoteClick }: Omit<M
   );
   const rehypePlugins = useMemo(() => {
     const mathPlugin = rendersMath ? getLoadedMathPlugin() : null;
-    return mathPlugin ? readMathRehypePlugins(mathPlugin) : EMPTY_PLUGINS;
-  }, [rendersMath]);
+    if (revealFrom === undefined) {
+      return mathPlugin ? readMathRehypePlugins(mathPlugin) : EMPTY_PLUGINS;
+    }
+    // A list of its own, which also keeps a reveal's output out of the render
+    // cache below. Before the math plugin, while a formula is still one code
+    // node to skip.
+    const revealPlugin = [rehypeRevealFade, { from: revealFrom, steps: revealSteps }];
+    return (mathPlugin ? [revealPlugin, mathPlugin] : [revealPlugin]) as RehypePluginList;
+  }, [rendersMath, revealFrom, revealSteps]);
   const { openFileInEditor, openDirectory } = usePaletteOps();
 
   const components = useMemo(
@@ -643,11 +670,11 @@ function MarkdownBodyRenderer({ children, breaks = false, onQuoteClick }: Omit<M
 }
 
 /**
- * Markdown blocks without the prose wrapper. Used by StreamingMarkdown so a
- * streamed reply's settled and pending halves render as siblings inside ONE
- * prose container — Tailwind Typography's `> :first-child`/`> :last-child`
- * margin rules are per-container, so two containers would zero the gap at the
- * seam and make it pop back when the boundary moves.
+ * Markdown blocks without the prose wrapper. Used by StreamingMarkdown so the
+ * blocks a live reply is rendered in are siblings inside ONE prose container
+ * — Tailwind Typography's `> :first-child`/`> :last-child` margin rules are
+ * per-container, so a container each would zero the gap at every seam and
+ * make it pop back when a boundary moves.
  *
  * Memoized so a re-render does not re-run remark, rehype, KaTeX and Prism over
  * text that has not changed.

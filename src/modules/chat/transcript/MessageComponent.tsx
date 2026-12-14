@@ -553,6 +553,8 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                     <StreamingMarkdown
                       content={content}
                       isStreaming={Boolean(message.isStreaming)}
+                      // Live text is revealed as it arrives; a document render shows it whole.
+                      arrivalStamp={isExporting ? undefined : message.timestamp}
                       className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert"
                     />
                   ) : (

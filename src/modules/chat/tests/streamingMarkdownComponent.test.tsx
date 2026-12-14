@@ -14,9 +14,9 @@ vi.mock('@/modules/chat/utils/streamingMarkdown', async (importOriginal) => {
   const actual = await importOriginal<typeof StreamingMarkdownUtils>();
   return {
     ...actual,
-    splitStreamingMarkdown: (content: string) => {
+    splitMarkdownBlocks: (content: string) => {
       splitCalls.push(content);
-      return actual.splitStreamingMarkdown(content);
+      return actual.splitMarkdownBlocks(content);
     },
   };
 });
@@ -115,7 +115,7 @@ test('the finished reply renders exactly what <Markdown> would', () => {
   assert.equal(normalize(settled.container.innerHTML), normalize(whole.container.innerHTML));
 });
 
-test('a finished reply is rendered whole, not split into two parses', () => {
+test('a reply that is only read is rendered whole, not split into several parses', () => {
   // The DOM is identical either way — the equivalence tests above are exactly
   // that guarantee — so this asserts the work instead. Splitting a completed
   // reply hands remark two documents where one would do, and a loaded

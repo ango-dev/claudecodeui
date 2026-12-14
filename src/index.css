@@ -1378,6 +1378,36 @@
     box-shadow: 0 1px 2px hsl(var(--shadow-color) / 0.04), 0 0 0 3px hsl(var(--muted-foreground) / 0.12);
   }
 
+  /* A reply being written: each word fades in as the reveal reaches it, so
+     text flows onto the screen instead of jumping there. The spans come from
+     rehypeRevealFade and animate once, on insertion. Opacity only (and a
+     filter, below): the words take their final space from the first frame, so
+     nothing below them, and no scroll position, moves for the fade. */
+  .text-reveal-word {
+    animation: motion-fade var(--motion-base) var(--motion-ease) backwards;
+  }
+
+  /* With a mouse the words also sharpen as they land. Not on touch devices:
+     a filter is repainted on the main thread every frame, for every word in
+     flight, which phones pay for in dropped frames. */
+  @media (hover: hover) and (pointer: fine) {
+    .text-reveal-word {
+      animation-name: text-reveal-word;
+    }
+  }
+
+  /* A code block or table that appears whole, and each row a table gains. */
+  .text-reveal-block > *,
+  .text-reveal-block tr {
+    animation: motion-fade var(--motion-base) var(--motion-ease) backwards;
+    /* The wrapper carries the block's turn in its step; see rehypeRevealFade. */
+    animation-delay: inherit;
+  }
+
+  @keyframes text-reveal-word {
+    from { opacity: 0; filter: blur(2px); }
+  }
+
   @keyframes motion-pop {
     from { opacity: 0; transform: scale(0.94); }
     40% { opacity: 1; }

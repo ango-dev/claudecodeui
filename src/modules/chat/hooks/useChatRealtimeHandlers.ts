@@ -8,6 +8,7 @@ import { forgetSentQueuedMessages } from '@/shared/chatDrafts';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import { sideQuestionStore } from '@/modules/chat/hooks/useSideQuestions';
+import { expectReplayedText, markLiveTextArrival } from '@/modules/chat/utils/liveTextArrivals';
 import { collectRunningBackgroundTasks, listRunningBackgroundLaunches, readBackgroundTaskId, readBackgroundTaskStatus } from '@/modules/chat/utils/backgroundTasks';
 
 const isActionablePermissionRequest = (request: { toolName?: unknown } | null | undefined): boolean => {
@@ -203,6 +204,27 @@ export function useChatRealtimeHandlers({
       sessionStore.finalizeStreaming(sessionId);
     };
 
+    // Ends a session's stream with the row the provider sent as its final
+    // form: the streaming row becomes that row. False when no streaming row
+    // was written yet (the stream was shorter than a flush), which leaves the
+    // row to be appended like any other.
+    const settleSessionStream = (sessionId: string, isViewedSession: boolean, finalMessage: NormalizedMessage): boolean => {
+      if (isViewedSession) {
+        if (streamTimerRef.current) {
+          clearTimeout(streamTimerRef.current);
+          streamTimerRef.current = null;
+        }
+        accumulatedStreamRef.current = '';
+      }
+      const offscreenTimer = offscreenStreamTimersRef.current.get(sessionId);
+      if (offscreenTimer !== undefined) {
+        clearTimeout(offscreenTimer);
+        offscreenStreamTimersRef.current.delete(sessionId);
+      }
+      streamsBySessionRef.current.delete(sessionId);
+      return sessionStore.settleStreaming(sessionId, finalMessage);
+    };
+
     const handleEvent = (msg: ServerEvent) => {
       if (!msg.kind) {
         return;
@@ -267,6 +289,8 @@ export function useChatRealtimeHandlers({
 
           if (msg.isProcessing) {
             onSessionProcessing?.(sid);
+            // The run so far is replayed next; that is not text arriving now.
+            expectReplayedText(sid);
           } else {
             // Idle ack: ignore it if a newer request started after the
             // subscribe was sent — the ack describes the older state.
@@ -428,6 +452,10 @@ export function useChatRealtimeHandlers({
         // The open session's buffer is its whole stream so far, so a reply
         // that began while another session was open, or before a session
         // switch emptied the buffer, keeps its beginning.
+        if (sessionStream.text.length === text.length) {
+          // A stream starting in front of the reader is revealed from its first word.
+          markLiveTextArrival(streamSessionId, sessionStream.startedAt);
+        }
         accumulatedStreamRef.current = sessionStream.text;
         streamStartedAtRef.current = sessionStream.startedAt;
         if (!streamTimerRef.current) {
@@ -456,7 +484,18 @@ export function useChatRealtimeHandlers({
         && msg.kind !== 'permission_cancelled';
 
       if (sid && shouldPersist) {
-        sessionStore.appendRealtime(sid, msg as unknown as NormalizedMessage);
+        // The final row of the text that has been streaming takes the stream's
+        // place, and is drawn by the row already revealing it.
+        const settledStream = msg.streamed === true
+          && streamsBySessionRef.current.has(sid)
+          && settleSessionStream(sid, isFromViewedSession, msg as unknown as NormalizedMessage);
+        if (!settledStream) {
+          if (msg.kind === 'text' && msg.role === 'assistant' && isFromViewedSession) {
+            // A reply that arrives whole is revealed by the row drawn for it.
+            markLiveTextArrival(sid, typeof msg.timestamp === 'string' ? msg.timestamp : null);
+          }
+          sessionStore.appendRealtime(sid, msg as unknown as NormalizedMessage);
+        }
       }
 
       // A user message on the live stream is either a steered message the

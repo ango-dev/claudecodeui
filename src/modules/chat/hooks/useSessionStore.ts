@@ -1032,6 +1032,30 @@ export function useSessionStore() {
   }, [notify]);
 
   /**
+   * Ends a stream with the provider's own final row for it (`streamed`): the
+   * streaming row becomes that row, in place, so the reply is one row the
+   * whole time and its saved copy retires it by id. False when no streaming
+   * row is stored, in which case the caller appends the row as any other.
+   */
+  const settleStreaming = useCallback((sessionId: string, finalMessage: NormalizedMessage): boolean => {
+    const slot = storeRef.current.get(sessionId);
+    if (!slot) return false;
+    const streamId = `__streaming_${sessionId}`;
+    const idx = slot.realtimeMessages.findIndex(m => m.id === streamId);
+    if (idx < 0) return false;
+    const { liveSortFloor, liveSortAnchorId } = slot.realtimeMessages[idx] as LiveRow;
+    slot.realtimeMessages = [...slot.realtimeMessages];
+    slot.realtimeMessages[idx] = withLiveOrder(
+      finalMessage.sessionId === sessionId ? finalMessage : { ...finalMessage, sessionId },
+      liveSortFloor,
+      liveSortAnchorId,
+    );
+    recomputeMergedIfNeeded(slot);
+    notify(sessionId);
+    return true;
+  }, [notify]);
+
+  /**
    * Get merged messages for a session (for rendering).
    */
   const getMessages = useCallback((sessionId: string): NormalizedMessage[] => {
@@ -1055,11 +1079,12 @@ export function useSessionStore() {
     isStale,
     updateStreaming,
     finalizeStreaming,
+    settleStreaming,
     getMessages,
     getSessionSlot,
   }), [
     fetchFromServer, fetchMore, appendRealtime, truncateAt, refreshLatestFromServer,
-    setActiveSession, isStale, updateStreaming, finalizeStreaming,
+    setActiveSession, isStale, updateStreaming, finalizeStreaming, settleStreaming,
     getMessages, getSessionSlot,
   ]);
 }

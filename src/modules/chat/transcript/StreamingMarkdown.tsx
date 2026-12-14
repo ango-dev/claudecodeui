@@ -1,63 +1,96 @@
 import { useMemo } from 'react';
 
+import type { ChatMessage, RevealStep } from '@/shared/types';
 import { MarkdownBody } from '@/modules/chat/transcript/Markdown';
-import { splitStreamingMarkdown } from '@/modules/chat/utils/streamingMarkdown';
+import { useTextReveal } from '@/modules/chat/hooks/useTextReveal';
+import { splitMarkdownBlocks } from '@/modules/chat/utils/streamingMarkdown';
+
+/**
+ * The reveal steps that drew part of one block, with offsets counted from the
+ * block's start, in the form MarkdownBody's `revealSteps` takes. A string so
+ * that a block no step touches any more keeps an equal prop, and its memoized
+ * render, while later blocks are revealed.
+ */
+function describeBlockSteps(steps: readonly RevealStep[], blockStart: number, blockLength: number): string | undefined {
+  const blockEnd = blockStart + blockLength;
+  let described = '';
+  // Steps are in order and a block is near the end of them while it matters.
+  for (let index = steps.length - 1; index >= 0 && steps[index].to > blockStart; index--) {
+    const step = steps[index];
+    if (step.from < blockEnd) {
+      const entry = `${step.from - blockStart}:${step.to - blockStart}:${Math.round(step.durationMs)}`;
+      described = described ? `${entry},${described}` : entry;
+    }
+  }
+  return described || undefined;
+}
 
 type StreamingMarkdownProps = {
   content: string;
-  /** False once the reply is complete, which stops the splitting. */
+  /** False once the reply is complete. */
   isStreaming: boolean;
   className?: string;
+  /**
+   * The reply's timestamp, given by the live transcript so text that arrives
+   * while the reader watches is revealed progressively (see useTextReveal).
+   * Left out where nothing may animate, such as an exported document.
+   */
+  arrivalStamp?: ChatMessage['timestamp'];
 };
 
 /**
  * Used by chat's MessageComponent for an assistant reply, streaming or not.
  *
- * The realtime handler republishes the whole accumulated reply every 100ms, so
- * a single <Markdown> would re-parse the entire message ten times a second.
- * Splitting at a block boundary keeps the settled half's props stable, so
- * memo(MarkdownBody) skips it and only the block still being written is
- * re-parsed. Markdown blocks are independent across the boundaries
- * splitStreamingMarkdown chooses, so the rendered output matches the unsplit
- * document — including block spacing, because both halves are siblings inside
- * the single prose container below.
+ * A reply that is only being read (history, an older page, another session
+ * opened) is one markdown document, rendered once.
  *
- * It renders the finished reply too, with isStreaming false and no split at all
- * — there is nothing left to grow, so a second parse buys nothing. The reason it
- * handles that case rather than deferring to <Markdown> is that MessageComponent
- * used to switch between the two at that position, and React treats a different
- * element type in the same position as a different component: every completed
- * reply threw away its DOM and rebuilt it, losing any selection the user had
- * started making inside it. One component there means the nodes are reconciled.
- * messageStreamEnd.test.tsx pins that.
+ * A live reply (one that streams, or arrived, while this row was mounted) is
+ * rendered block by block instead: it is split at every boundary across which
+ * markdown blocks are independent (splitMarkdownBlocks), and each piece goes
+ * through its own memo(MarkdownBody), keyed by where it starts. Text is added
+ * many times a second, by the stream and by the reveal that paces it onto the
+ * screen, and only the piece being written is parsed again; the pieces before
+ * it keep their props, and so their DOM, their selection and a code block's
+ * "Copied" tick. The pieces are siblings inside the single prose container
+ * below, so block spacing matches the unsplit document.
  *
- * A block changes parent when it crosses from pending to settled, so its DOM is
- * recreated at that moment, dropping transient in-block state (a code block's
- * "Copied" tick, a text selection).
+ * The reply keeps that shape when it completes. MessageComponent used to
+ * switch components at that moment, and this component used to fall back to
+ * one document: either way the finished reply threw away its DOM and rebuilt
+ * it. messageStreamEnd.test.tsx pins that it does not.
  *
- * That crossing is not one-way. The boundary is recomputed from scratch on each
- * tick, so an already-settled block returns to pending whenever the text that
- * follows it makes the old boundary unsafe to split at — a soft-wrapped line, or
- * a list, table or blockquote starting after it. Retracting is what keeps the
- * two halves rendering identically to the unsplit document, so it is correct,
- * not a bug; measured on realistic replies at streaming speed it happens for
- * about a third of them, once. Only blocks in a message still being streamed are
- * affected.
+ * A boundary is not final while text follows it: a list, table or blockquote
+ * starting after a blank line makes that line unsafe to split at, and the two
+ * pieces it separated become one again (the later one remounts inside the
+ * earlier). That is what keeps the pieces equal to the unsplit document.
  */
 export default function StreamingMarkdown({
   content,
   isStreaming,
   className,
+  arrivalStamp,
 }: StreamingMarkdownProps) {
-  const { settled, pending } = useMemo(
-    () => (isStreaming ? splitStreamingMarkdown(content) : { settled: content, pending: '' }),
-    [content, isStreaming],
+  const { visibleContent, fadeFrom, steps, isLive } = useTextReveal(content, isStreaming, arrivalStamp);
+  const blocks = useMemo(
+    () => (isLive ? splitMarkdownBlocks(visibleContent) : [{ start: 0, text: visibleContent }]),
+    [visibleContent, isLive],
   );
 
   return (
     <div className={className}>
-      {settled && <MarkdownBody>{settled}</MarkdownBody>}
-      {pending && <MarkdownBody>{pending}</MarkdownBody>}
+      {blocks.map((block) => {
+        // Only blocks holding text newer than the mount fade their words in.
+        const fades = fadeFrom !== null && block.start + block.text.length > fadeFrom;
+        return block.text && (
+          <MarkdownBody
+            key={block.start}
+            revealFrom={fades ? Math.max(0, fadeFrom - block.start) : undefined}
+            revealSteps={fades ? describeBlockSteps(steps, block.start, block.text.length) : undefined}
+          >
+            {block.text}
+          </MarkdownBody>
+        );
+      })}
     </div>
   );
 }
