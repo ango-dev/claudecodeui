@@ -126,6 +126,32 @@ export const summarizeDiff = (diffLines: DiffLine[]): DiffStats => {
  * `ToolRenderer` did that inline and the tool-group header did not, which is
  * why per-card diff stats rendered and the group total silently did not.
  */
+/**
+ * What each agent's result says when a call was cut short by the user's Stop
+ * rather than failing: Claude's CLI interrupt result (current wording, and the
+ * older bracketed notice), agy's cancelled command, and the output Codex
+ * records for a call its interrupted turn left unfinished.
+ */
+const STOPPED_RESULT_PATTERNS = [
+  /this call was stopped while running/i,
+  /^\[request interrupted by user/i,
+  /^command was terminated by signal or canceled/i,
+  /^aborted(?: by user)?\.?$/i,
+];
+
+/**
+ * Whether a tool result reports a call the user stopped. Used by the tool row
+ * (ToolRenderer) and the transcript's result row (MessageComponent), which
+ * show such a call as stopped, not as an error: the run ended cleanly.
+ */
+export const isStoppedToolResult = (toolResult: { content?: unknown; isError?: boolean } | null | undefined): boolean => {
+  if (!toolResult?.isError) {
+    return false;
+  }
+  const content = String(toolResult.content ?? '').trim();
+  return STOPPED_RESULT_PATTERNS.some((pattern) => pattern.test(content));
+};
+
 export const parseToolPayload = (payload: unknown): unknown => {
   if (typeof payload !== 'string') {
     return payload;

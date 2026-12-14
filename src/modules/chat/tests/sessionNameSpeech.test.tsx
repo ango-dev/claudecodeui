@@ -71,6 +71,7 @@ const renderHandlers = () => {
       getMessages: () => stored,
       updateStreaming: () => {},
       finalizeStreaming: () => {},
+      settleStoppedTools: () => {},
     } as unknown as SessionStore,
   }));
 

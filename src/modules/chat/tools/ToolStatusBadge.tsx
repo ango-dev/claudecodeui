@@ -19,6 +19,10 @@ const STATUS_CONFIG: Record<ToolStatus, { label: string; className: string }> = 
     label: 'Denied',
     className: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300',
   },
+  stopped: {
+    label: 'Stopped',
+    className: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300',
+  },
 };
 
 type ToolStatusBadgeProps = {
@@ -28,7 +32,7 @@ type ToolStatusBadgeProps = {
 
 /**
  * Used by chat's ToolRenderer, BashCommandDisplay and OneLineDisplay to label a
- * tool call's pending, running, error or denied state.
+ * tool call's pending, running, error, denied or stopped state.
  */
 export function ToolStatusBadge({ status, className }: ToolStatusBadgeProps) {
   const config = STATUS_CONFIG[status];

@@ -16,7 +16,7 @@ import { QuestionAnswerContent } from '@/modules/chat/tools/ContentRenderers/Que
 import { PlanDisplay } from '@/modules/chat/tools/PlanDisplay';
 import { ToolStatusBadge } from '@/modules/chat/tools/ToolStatusBadge';
 import { DiffStatsBadge } from '@/modules/chat/tools/DiffStatsBadge';
-import { parseToolPayload, summarizeDiff } from '@/modules/chat/utils/messageTransforms';
+import { isStoppedToolResult, parseToolPayload, summarizeDiff } from '@/modules/chat/utils/messageTransforms';
 import { PluginToolRenderer, findToolRendererPlugin, useOptionalPlugins } from '@/modules/plugins';
 
 type ToolRendererProps = {
@@ -61,7 +61,12 @@ function deriveToolStatus(toolResult: any, reportedStatus?: string): ToolStatus 
   // while its output is still streaming in rather than only once it finishes.
   if (reportedStatus === 'in_progress') return 'running';
   if (reportedStatus === 'failed') return 'error';
+  // Set by the chat on a call still open when the user stopped the run.
+  if (reportedStatus === 'stopped') return 'stopped';
   if (!toolResult) return 'running';
+  if (isStoppedToolResult(toolResult)) {
+    return 'stopped';
+  }
   if (toolResult.isError) {
     const content = String(toolResult.content || '').toLowerCase().trim();
     if (CLAUDE_DENIAL_MESSAGES.some((msg) => content.includes(msg))) {
@@ -178,7 +183,8 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
           command={command}
           description={description}
           output={output}
-          isError={Boolean(toolResult?.isError)}
+          // A stopped command is not a failure, so it is not outlined as one.
+          isError={Boolean(toolResult?.isError) && toolStatus !== 'stopped'}
           status={toolStatus !== 'completed' ? toolStatus : undefined}
           // Commands stay collapsed by default — including failures; the status
           // badge marks errors and the output expands via the chevron.

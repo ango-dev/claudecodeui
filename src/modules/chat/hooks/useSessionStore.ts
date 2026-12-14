@@ -13,6 +13,7 @@ import { api } from '@/shared/api';
 import type { LLMProvider, NormalizedMessage } from '@/shared/types';
 import { sideQuestionStore } from '@/modules/chat/hooks/useSideQuestions';
 import { matchOptimisticUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
+import { parseToolPayload } from '@/modules/chat/utils/messageTransforms';
 import {
   hasReachedCachedTailTimeBoundary,
   mergeLatestServerPage,
@@ -410,10 +411,11 @@ function pruneRealtimeSupersededByServer(
   /** Each kept row as it was, and as it is about to be stored. */
   const kept: Array<{ original: LiveRow; row: LiveRow }> = [];
   let retiredFloor = Number.NEGATIVE_INFINITY;
+  const toolCopyClaims = createToolCopyClaims(serverMessages, realtimeMessages);
 
   for (const { message, persistedCopy, floor } of placements) {
     const standIn = persistedCopy
-      ?? findPersistedStandIn(message, serverMessages, contexts.get(message)?.turnStart ?? null);
+      ?? findPersistedStandIn(message, serverMessages, contexts.get(message)?.turnStart ?? null, toolCopyClaims);
     if (standIn) {
       retiredFloor = Math.max(retiredFloor, readMessageTime(standIn) ?? Number.NEGATIVE_INFINITY);
       continue;
@@ -454,15 +456,93 @@ function withLiveOrder(message: LiveRow, liveSortFloor: number | undefined, live
 }
 
 /**
+ * The saved tool calls a refresh may still pair with a live call by what it
+ * did rather than by its id. A saved call that carries the id of a live one
+ * belongs to that one, and each is paired once, so a turn that runs the same
+ * command twice keeps two rows.
+ */
+type ToolCopyClaims = {
+  claimed: Set<NormalizedMessage>;
+};
+
+function createToolCopyClaims(
+  serverMessages: NormalizedMessage[],
+  realtimeMessages: NormalizedMessage[],
+): ToolCopyClaims {
+  const liveToolIds = new Set(realtimeMessages
+    .filter((message) => message.kind === 'tool_use' && message.toolId)
+    .map((message) => message.toolId));
+  return {
+    claimed: new Set(serverMessages.filter((message) => (
+      message.kind === 'tool_use' && message.toolId !== undefined && liveToolIds.has(message.toolId)
+    ))),
+  };
+}
+
+/**
+ * A tool call's arguments as comparable text. The live frame carries them as
+ * an object and some history readers as the JSON text of one (Codex), so both
+ * are parsed and written back with their keys in one order.
+ */
+function readToolInputKey(toolInput: unknown): string {
+  const sortKeys = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(sortKeys);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortKeys((value as Record<string, unknown>)[key])]));
+    }
+    return value;
+  };
+  return JSON.stringify(sortKeys(parseToolPayload(toolInput ?? null))) ?? '';
+}
+
+/**
+ * The saved copy of a live tool call read back under another id than it
+ * streamed with: Codex streams a command under the app-server's item id and
+ * reads it back under the rollout's call id, and a plan likewise. The copy is
+ * the first unclaimed call of the same tool with the same arguments in the
+ * turn the live row is drawn in.
+ */
+function findSavedToolCopyInTurn(
+  message: NormalizedMessage,
+  serverMessages: NormalizedMessage[],
+  turnStart: number | null,
+  claims: ToolCopyClaims,
+): NormalizedMessage | null {
+  if (turnStart === null) {
+    return null;
+  }
+  const inputKey = readToolInputKey(message.toolInput);
+  for (let index = turnStart + 1; index < serverMessages.length; index++) {
+    const serverMessage = serverMessages[index];
+    if (isUserTurnRow(serverMessage) && !serverMessage.parentToolUseId) {
+      break;
+    }
+    if (
+      serverMessage.kind === 'tool_use'
+      && !claims.claimed.has(serverMessage)
+      && serverMessage.toolName === message.toolName
+      && (serverMessage.parentToolUseId ?? null) === (message.parentToolUseId ?? null)
+      && readToolInputKey(serverMessage.toolInput) === inputKey
+    ) {
+      claims.claimed.add(serverMessage);
+      return serverMessage;
+    }
+  }
+  return null;
+}
+
+/**
  * The persisted row that stands for a live one, or `null` while the live row
  * is still the only copy: a reply or thought by its text within its turn, a
- * tool call by its id. A user row is retired only by the copy
+ * tool call by its id — or, read back under another id, by its tool and
+ * arguments within its turn. A user row is retired only by the copy
  * `placeLiveRows` pairs it with.
  */
 function findPersistedStandIn(
   message: NormalizedMessage,
   serverMessages: NormalizedMessage[],
   turnStart: number | null,
+  toolCopyClaims: ToolCopyClaims,
 ): NormalizedMessage | null {
   if (
     message.kind === 'stream_delta'
@@ -476,7 +556,7 @@ function findPersistedStandIn(
   if (message.kind === 'tool_use' && message.toolId) {
     return serverMessages.find((serverMessage) => (
       serverMessage.kind === 'tool_use' && serverMessage.toolId === message.toolId
-    )) ?? null;
+    )) ?? findSavedToolCopyInTurn(message, serverMessages, turnStart, toolCopyClaims);
   }
 
   return null;
@@ -692,6 +772,52 @@ function adoptTurnPromptTime(slot: SessionSlot, echoIndex: number, turnPrompt: N
     index === echoIndex ? { ...message, timestamp: turnPrompt.timestamp } : message
   ));
   return recomputeMergedIfNeeded(slot);
+}
+
+/**
+ * Ties a row arriving live to the bottom of the persisted transcript it
+ * arrives below.
+ *
+ * Its own time keeps it there only while the history keeps its times. Cursor
+ * and Antigravity stamp their whole history at the moment it is read, so the
+ * next read put every row of it after a reply that streamed in between two
+ * reads — the reply jumped above the prompt it answers, where its saved copy
+ * (looked for within the turn it is drawn in) could not retire it. The
+ * persisted row it was drawn under is read again on every refresh, as the
+ * anchors a refresh records are (see `LiveRow`).
+ *
+ * Only a row drawn below the whole transcript is tied: one that sorts among
+ * the persisted rows (a replay of earlier frames) keeps sorting by its time,
+ * and the echo of an edit is placed by the cut it replaces.
+ */
+function anchorBelowPersistedTail(slot: SessionSlot, message: LiveRow): LiveRow {
+  const tail = slot.serverMessages[slot.serverMessages.length - 1];
+  const ownTime = readMessageTime(message);
+  if (
+    !tail
+    || ownTime === null
+    || message.replacesAnchorId
+    || message.liveSortAnchorId !== undefined
+    || message.liveSortFloor !== undefined
+    || ownTime < readNewestServerTime(slot.serverMessages)
+  ) {
+    return message;
+  }
+  return withLiveOrder(message, undefined, tail.id);
+}
+
+/**
+ * The live row a frame reports on again, or -1: a tool call by its tool id,
+ * a tool result by its own id. Anything else is a row of its own.
+ */
+function findLiveRowToUpdate(realtimeMessages: NormalizedMessage[], message: NormalizedMessage): number {
+  if (message.kind === 'tool_use' && message.toolId) {
+    return realtimeMessages.findIndex((existing) => existing.kind === 'tool_use' && existing.toolId === message.toolId);
+  }
+  if (message.kind === 'tool_result' && message.id) {
+    return realtimeMessages.findIndex((existing) => existing.kind === 'tool_result' && existing.id === message.id);
+  }
+  return -1;
 }
 
 // ─── Stale threshold ─────────────────────────────────────────────────────────
@@ -918,10 +1044,27 @@ export function useSessionStore() {
         return;
       }
     }
-    const normalizedMessage =
-      msg.sessionId === sessionId
-        ? msg
-        : { ...msg, sessionId };
+    const sessionMessage = msg.sessionId === sessionId ? msg : { ...msg, sessionId };
+    // A tool call is reported again as it progresses — Codex sends a command
+    // when it starts and when it ends under the same id, and its output (for
+    // a long command, more than once) under one result id — so a frame for a
+    // row already held updates that row where it is instead of adding one.
+    const updatedIndex = findLiveRowToUpdate(slot.realtimeMessages, sessionMessage);
+    if (updatedIndex >= 0) {
+      const previous = slot.realtimeMessages[updatedIndex] as LiveRow;
+      slot.realtimeMessages = slot.realtimeMessages.map((message, index) => (
+        index === updatedIndex
+          // Keeps the place the row was drawn in (its first time, and any
+          // order a history read recorded on it) and what the newer frame
+          // does not repeat.
+          ? withLiveOrder({ ...previous, ...sessionMessage, timestamp: previous.timestamp }, previous.liveSortFloor, previous.liveSortAnchorId)
+          : message
+      ));
+      recomputeMergedIfNeeded(slot);
+      notify(sessionId);
+      return;
+    }
+    const normalizedMessage = anchorBelowPersistedTail(slot, sessionMessage);
     let updated = [...slot.realtimeMessages, normalizedMessage];
     if (updated.length > MAX_REALTIME_MESSAGES) {
       updated = updated.slice(-MAX_REALTIME_MESSAGES);
@@ -1002,7 +1145,7 @@ export function useSessionStore() {
       slot.realtimeMessages = [...slot.realtimeMessages];
       slot.realtimeMessages[idx] = withLiveOrder(msg, liveSortFloor, liveSortAnchorId);
     } else {
-      slot.realtimeMessages = [...slot.realtimeMessages, msg];
+      slot.realtimeMessages = [...slot.realtimeMessages, anchorBelowPersistedTail(slot, msg)];
     }
     recomputeMergedIfNeeded(slot);
     notify(sessionId);
@@ -1056,6 +1199,32 @@ export function useSessionStore() {
   }, [notify]);
 
   /**
+   * Marks the session's live tool calls still open when the user stopped the
+   * run as stopped. Codex never reports the end of a command its interrupted
+   * turn leaves behind, so without this the row kept spinning as running.
+   * A call that has a result already reports its own end and is left alone.
+   */
+  const settleStoppedTools = useCallback((sessionId: string) => {
+    const slot = storeRef.current.get(sessionId);
+    if (!slot) return;
+    const answeredToolIds = new Set(slot.realtimeMessages
+      .filter((message) => message.kind === 'tool_result' && message.toolId)
+      .map((message) => message.toolId));
+    const isOpenCall = (message: NormalizedMessage) => (
+      message.kind === 'tool_use'
+      && !message.toolResult
+      && !(message.toolId && answeredToolIds.has(message.toolId))
+      && (message.status === undefined || message.status === 'in_progress' || message.status === 'running')
+    );
+    if (!slot.realtimeMessages.some(isOpenCall)) return;
+    slot.realtimeMessages = slot.realtimeMessages.map((message) => (
+      isOpenCall(message) ? { ...message, status: 'stopped' } : message
+    ));
+    recomputeMergedIfNeeded(slot);
+    notify(sessionId);
+  }, [notify]);
+
+  /**
    * Get merged messages for a session (for rendering).
    */
   const getMessages = useCallback((sessionId: string): NormalizedMessage[] => {
@@ -1080,12 +1249,13 @@ export function useSessionStore() {
     updateStreaming,
     finalizeStreaming,
     settleStreaming,
+    settleStoppedTools,
     getMessages,
     getSessionSlot,
   }), [
     fetchFromServer, fetchMore, appendRealtime, truncateAt, refreshLatestFromServer,
     setActiveSession, isStale, updateStreaming, finalizeStreaming, settleStreaming,
-    getMessages, getSessionSlot,
+    settleStoppedTools, getMessages, getSessionSlot,
   ]);
 }
 

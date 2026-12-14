@@ -94,10 +94,15 @@ function findServerEchoForLocalUser(
 
 /**
  * Pairs each live-only user row with the persisted turn that now stands for
- * it: this client's optimistic echoes (`local_` ids) and the turn-prompt rows
+ * it: this client's optimistic echoes (`local_` ids), the turn-prompt rows
  * the server opens every run with (`isTurnPrompt`), which stand in for the
- * prompt the same way for tabs that did not send it. Matches are one-to-one so
- * repeated sends cannot claim one row.
+ * prompt the same way for tabs that did not send it, and the messages steered
+ * into a running turn, which reach every tab under the id the composer gave
+ * them. Providers that read their history back under ids of their own (Codex,
+ * Cursor, OpenCode, Antigravity) never repeat any of those ids, so text is
+ * what pairs them. Matches are one-to-one so repeated sends cannot claim one
+ * row. A live row the transcript already holds under its own id is left to
+ * that copy, and claims nothing here.
  *
  * The session store reads the pairs to drop the live row and to keep the
  * replies that arrived after it below the persisted copy that replaced it.
@@ -107,10 +112,11 @@ export function matchOptimisticUserEchoes(
   realtimeMessages: NormalizedMessage[],
 ): Map<NormalizedMessage, NormalizedMessage> {
   const claimedServerIds = new Set<string>();
+  const serverIds = new Set(serverMessages.map((message) => message.id));
   const persistedCopies = new Map<NormalizedMessage, NormalizedMessage>();
 
   for (const message of realtimeMessages) {
-    if (!message.id.startsWith('local_') && message.isTurnPrompt !== true) {
+    if (serverIds.has(message.id)) {
       continue;
     }
 

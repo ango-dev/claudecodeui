@@ -77,11 +77,13 @@ const MessageCopyControl = ({
     : t('copyMessage.textShort', { defaultValue: 'TXT' });
 
   const copyPayload = useMemo(() => {
-    if (selectedFormat === 'markdown') {
+    // What the user typed is plain text already (the chat shows it as typed),
+    // and reading it as Markdown would strip `i*i` down to `ii`.
+    if (selectedFormat === 'markdown' || messageType === 'user') {
       return content;
     }
     return convertMarkdownToPlainText(content);
-  }, [content, selectedFormat]);
+  }, [content, messageType, selectedFormat]);
 
   useEffect(() => {
     setSelectedFormat(defaultFormat);

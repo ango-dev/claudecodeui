@@ -1,6 +1,7 @@
 import type { ChatMessage, DiffLine, LLMProvider } from '@/shared/types';
 import { getToolConfig } from '@/modules/chat/tools';
 import { parseToolPayload, summarizeDiff } from '@/modules/chat/utils/messageTransforms';
+import { splitUserMessageQuotes } from '@/modules/chat/utils/quoteReply';
 
 type BuildTranscriptMarkdownInput = {
   messages: ChatMessage[];
@@ -36,6 +37,37 @@ function readString(value: unknown): string {
   if (typeof value === 'string') return value;
   if (value === undefined || value === null) return '';
   return JSON.stringify(value, null, 2);
+}
+
+/**
+ * Typed text written so a Markdown renderer shows it as typed, as the chat
+ * does: what Markdown could read as markup is escaped (so `i*i` stays `i*i`
+ * rather than turning into italics, and `# note` is not a heading), leading
+ * spaces are kept, and every line break within a paragraph is a hard one.
+ * Only what needs it is escaped, so the file still reads in a text editor.
+ */
+function escapeTypedText(text: string): string {
+  const escapeLine = (line: string): string => line
+    .replace(/[\\`*_[\]<>~|&]/g, '\\$&')
+    // What opens a block only at the start of a line: a heading, a list item,
+    // a numbered item, a quote, a setext underline.
+    .replace(/^(\s*)([#+\-=>])/, '$1\\$2')
+    .replace(/^(\s*\d+)([.)])/, '$1\\$2')
+    .replace(/^ +/, (spaces) => '&nbsp;'.repeat(spaces.length));
+  return text
+    .split(/\n[ \t]*\n/)
+    .map((paragraph) => paragraph.split('\n').map(escapeLine).join('\\\n'))
+    .join('\n\n');
+}
+
+/**
+ * A user's message for the export: quotes taken from the transcript stay
+ * Markdown quotes, and what the user typed reads as typed.
+ */
+function renderUserText(content: string): string {
+  return splitUserMessageQuotes(content)
+    .map((part) => (part.isQuote ? part.text : escapeTypedText(part.text)))
+    .join('\n\n');
 }
 
 /**
@@ -111,7 +143,7 @@ export function buildTranscriptMarkdown(input: BuildTranscriptMarkdownInput): st
 
     if (message.type === 'user') {
       sections.push(`### You`);
-      sections.push('', readString(message.content));
+      sections.push('', renderUserText(readString(message.content)));
       if (message.images?.length) {
         sections.push('', `_${message.images.length} image attachment(s)_`);
       }

@@ -65,6 +65,7 @@ const renderPage = () => {
       getMessages: () => stored,
       updateStreaming: () => {},
       finalizeStreaming: () => {},
+      settleStoppedTools: () => {},
     } as unknown as SessionStore,
   }));
 

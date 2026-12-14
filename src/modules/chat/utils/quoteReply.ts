@@ -146,3 +146,33 @@ export function takePendingQuoteJump(sessionId: string | null | undefined): Quot
   pendingQuoteJump = null;
   return Date.now() - requestedAt <= PENDING_QUOTE_JUMP_TTL_MS ? { quote, quotedAt } : null;
 }
+
+/**
+ * Splits a user message into the quotes taken from the transcript and the
+ * user's own text, in order. A quote is a run of lines that open with `>`, as
+ * `buildQuoteBlock` writes every line of one; it is markdown and is drawn as
+ * a quote. Everything else is what the user typed, shown as typed. The blank
+ * lines that separate the parts are dropped.
+ *
+ * Used by the transcript's user bubble and by the Markdown export, so a quote
+ * stays a quote in both while the typed text stays literal.
+ */
+export function splitUserMessageQuotes(content: string): Array<{ isQuote: boolean; text: string }> {
+  const parts: Array<{ isQuote: boolean; lines: string[] }> = [];
+  for (const line of content.replace(/\r\n?/g, '\n').split('\n')) {
+    const isQuote = /^ {0,3}>/.test(line);
+    const current = parts[parts.length - 1];
+    if (current && current.isQuote === isQuote) {
+      current.lines.push(line);
+    } else {
+      parts.push({ isQuote, lines: [line] });
+    }
+  }
+  return parts
+    .map(({ isQuote, lines }) => ({
+      isQuote,
+      // Blank lines around a part only separate it from its neighbours.
+      text: lines.join('\n').replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, ''),
+    }))
+    .filter(({ isQuote, text }) => isQuote || text.trim().length > 0);
+}

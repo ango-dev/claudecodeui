@@ -303,7 +303,12 @@ for (const [name, state] of [
     assert.equal(view.result.current.input, '', 'the composer is cleared');
   });
 
-  test(`Option/Alt+Enter ${name} without side-question support sends nothing, keeps the input and says why`, async () => {
+  // The shortcut follows the capability the way the send menu does: for an
+  // agent that cannot answer side questions (Antigravity, Cursor) the menu
+  // has no side-question row, and Option/Alt+Enter is no side question
+  // either. It used to write the "cannot answer side questions" error row
+  // into the transcript for a keypress the agent never saw.
+  test(`Option/Alt+Enter ${name} without side-question support does nothing: no frame, no error row, input kept`, async () => {
     const { view, types, promptsSeen, added } = render({ ...state, supportsSideQuestions: false });
     await act(async () => { view.result.current.setInput('what does this flag do?'); });
 
@@ -314,9 +319,7 @@ for (const [name, state] of [
     assert.deepEqual(view.result.current.queuedDrafts, []);
     assert.equal(promptsSeen.length, 0, 'no background-work dialog');
     assert.equal(view.result.current.input, 'what does this flag do?', 'the typed text stays');
-    const errors = added.filter((row) => row.type === 'error');
-    assert.equal(errors.length, 1, 'one error row');
-    assert.equal(errors[0]?.content, UNSUPPORTED);
+    assert.deepEqual(added, [], 'nothing is added to the transcript');
   });
 }
 
@@ -474,3 +477,4 @@ test('/btw is refused when the supportsSideQuestions option is left out, since t
   assert.equal(view.result.current.input, '/btw why is this test slow?');
   assert.deepEqual(added.filter((row) => row.type === 'error').map((row) => row.content), [UNSUPPORTED]);
 });
+

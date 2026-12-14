@@ -577,8 +577,12 @@ export function useChatRealtimeHandlers({
           }
 
           if (msg.aborted) {
-            // Abort was requested — the complete event confirms it. No
-            // further UI action is needed beyond clearing the entry above.
+            // Abort was requested — the complete event confirms it. The calls
+            // it cut short are stopped, not still running (Codex never
+            // reports their end) and not failed.
+            if (sid) {
+              sessionStore.settleStoppedTools(sid);
+            }
             break;
           }
 

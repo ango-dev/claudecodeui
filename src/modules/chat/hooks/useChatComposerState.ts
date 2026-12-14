@@ -2198,7 +2198,13 @@ export function useChatComposerState({
         // or mention instead of asking the side question.
         if (event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
           event.preventDefault();
-          askSideQuestionAndClear(sessionKey, inputValueRef.current);
+          // An agent that cannot answer side questions has no side-question
+          // row in the send menu, and the shortcut follows it: nothing is
+          // sent and nothing is written into the transcript, which an error
+          // row about a keypress the agent never saw would otherwise be.
+          if (supportsSideQuestions) {
+            askSideQuestionAndClear(sessionKey, inputValueRef.current);
+          }
           return;
         }
       }
@@ -2251,6 +2257,7 @@ export function useChatComposerState({
       sessionKey,
       showCommandMenu,
       showFileDropdown,
+      supportsSideQuestions,
     ],
   );
 

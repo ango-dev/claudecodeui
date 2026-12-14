@@ -15,7 +15,8 @@ export type PluginToolContext = {
   toolId: string | null;
   toolInput: unknown;
   toolResult: { content: unknown; isError: boolean } | null;
-  status: 'running' | 'completed' | 'error' | 'denied';
+  /** `stopped`: the user stopped the run while the call ran; not a failure. */
+  status: 'running' | 'completed' | 'error' | 'denied' | 'stopped';
   theme: 'dark' | 'light';
   project: { name: string; path: string } | null;
   /** App session id of the conversation this row belongs to. */

@@ -36,7 +36,8 @@
     "readFile": "Read file",
     "updateTodo": "Update todo list",
     "readTodo": "Read todo list",
-    "searchResults": "results"
+    "searchResults": "results",
+    "stopped": "Stopped"
   },
   "search": {
     "found": "Found {{count}} {{type}}",
@@ -149,10 +150,10 @@
       "plan": "Plan Mode"
     },
     "descriptions": {
-      "default": "Only trusted commands (ls, cat, grep, git status, etc.) run automatically. Other commands are skipped. Can write to workspace.",
+      "default": "Asks before file edits and before commands that are not already allowed.",
       "auto": "A model classifier decides per tool call whether to approve or deny. Hands-off, but safer than Bypass — denials still happen.",
-      "acceptEdits": "All commands run automatically within the workspace. Full auto mode with sandboxed execution.",
-      "bypassPermissions": "Full system access with no restrictions. All commands run automatically with full disk and network access. Use with caution.",
+      "acceptEdits": "File edits are approved automatically. Commands may still ask first, depending on the agent.",
+      "bypassPermissions": "Nothing asks first. All commands run with full disk and network access. Use with caution.",
       "plan": "Planning mode - no commands are executed"
     },
     "technicalDetails": "Technical details"
@@ -256,6 +257,35 @@
     "permissionHeading": "How should {{provider}} actions be approved?",
     "permissionCycleHint": "Press Tab in the message box to switch modes",
     "permissionTriggerLabel": "{{mode}}: {{heading}}",
+    "permissionModeDescriptions": {
+      "claude": {
+        "default": "Asks before file edits and before any command or tool you have not allowed yet. Reading the project never asks.",
+        "auto": "A model classifier decides each tool call that would otherwise ask. Hands-off, but safer than Bypass: it can still deny.",
+        "acceptEdits": "File edits (and simple file commands such as mkdir or touch) are approved automatically. Other commands still ask first.",
+        "bypassPermissions": "Nothing asks first: every tool and command runs, with full disk and network access. Use with caution.",
+        "plan": "Claude reads and plans only. It edits no files and runs no commands until you approve the plan."
+      },
+      "codex": {
+        "default": "Only known-safe read-only commands run by themselves. Every other command and every file edit asks first.",
+        "auto": "Edits and commands run in the workspace sandbox. Requests to leave it are decided by Codex's auto-review agent instead of you.",
+        "acceptEdits": "Edits and commands run by themselves inside the workspace sandbox. Codex asks first to reach the network or write outside the project.",
+        "bypassPermissions": "No sandbox and no prompts: full disk and network access. Use with caution.",
+        "plan": "Codex plans in a read-only sandbox and may ask you questions. Nothing is changed."
+      },
+      "antigravity": {
+        "default": "Asks before file edits and before every command.",
+        "auto": "Antigravity's terminal sandbox runs commands without asking. Where that sandbox is unavailable, this runs as Accept Edits and commands ask first.",
+        "acceptEdits": "File edits are approved automatically. Every command still asks first.",
+        "bypassPermissions": "Starts Antigravity with --dangerously-skip-permissions: nothing asks first. Use with caution.",
+        "plan": "Antigravity plans only. It edits no files and runs no commands."
+      },
+      "opencode": {
+        "default": "Asks before file edits, commands and every other action OpenCode requests permission for.",
+        "acceptEdits": "File edits are approved automatically. Commands and other requests still ask first.",
+        "bypassPermissions": "Every permission request is approved: nothing asks first. Use with caution.",
+        "plan": "Runs OpenCode's plan agent, which plans without changing files."
+      }
+    },
     "editing": {
       "title": "Replacing an earlier message",
       "filesNotReverted": "files the agent already changed are not reverted",

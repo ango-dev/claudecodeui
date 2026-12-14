@@ -692,6 +692,7 @@ export default function ChatComposer({
               permissionMode={permissionMode}
               permissionModes={availablePermissionModes}
               onSelectPermissionMode={onSelectPermissionMode}
+              provider={provider}
               providerLabel={providerLabel}
             />
 

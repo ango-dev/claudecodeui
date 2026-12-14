@@ -13,6 +13,8 @@ import ChatMessageImages from '@/modules/chat/transcript/ChatMessageImages';
 import ChatMessageFiles from '@/modules/chat/transcript/ChatMessageFiles';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
 import StreamingMarkdown from '@/modules/chat/transcript/StreamingMarkdown';
+import { UserMessageText } from '@/modules/chat/transcript/UserMessageText';
+import { isStoppedToolResult } from '@/modules/chat/utils/messageTransforms';
 import MessageCopyControl from '@/modules/chat/transcript/MessageCopyControl';
 import MessageModelLabel from '@/modules/chat/transcript/MessageModelLabel';
 import MessageSpeakControl from '@/modules/chat/transcript/MessageSpeakControl';
@@ -196,9 +198,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 dir="auto"
                 className="max-w-[85%] break-words rounded-2xl rounded-br-md border border-border bg-muted px-3 py-2 text-sm text-foreground shadow-sm dark:bg-gray-800"
               >
-                <Markdown breaks className="prose prose-sm max-w-none dark:prose-invert">
-                  {message.content}
-                </Markdown>
+                <UserMessageText content={String(message.content ?? '')} />
               </div>
             </div>
           </div>
@@ -225,7 +225,10 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             {
               key: 'copy',
               label: t('message.copyMessage', { defaultValue: 'Copy message' }),
-              onSelect: () => { void copyTextToClipboard(convertMarkdownToPlainText(contextMenuContent)); },
+              // A user's message is copied as typed: it is shown as typed, not as Markdown.
+              onSelect: () => {
+                void copyTextToClipboard(message.type === 'user' ? contextMenuContent : convertMarkdownToPlainText(contextMenuContent));
+              },
             },
             {
               key: 'copy-markdown',
@@ -263,13 +266,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             {userCopyContent.trim().length > 0 || (!message.images?.length && !message.files?.length) ? (
               <div className="group max-w-full rounded-2xl rounded-br-md border border-border/60 bg-muted/60 px-3 py-2 text-foreground shadow-sm dark:bg-gray-800/60 sm:px-4">
                 <div dir="auto" className="break-words font-serif text-sm">
-                  <Markdown
-                    breaks
-                    className="prose prose-sm max-w-none font-serif dark:prose-invert"
-                    onQuoteClick={handleQuoteClick}
-                  >
-                    {message.content}
-                  </Markdown>
+                  <UserMessageText content={String(message.content ?? '')} onQuoteClick={handleQuoteClick} />
                 </div>
                 <div className="mt-1 flex items-center justify-end gap-1 text-xs text-muted-foreground">
                   {/* With a mouse the right-click menu offers these; touch
@@ -463,8 +460,11 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                     // Error results — collapsed red row that expands to the content
                     <div id={`tool-result-${message.toolId}`} className="scroll-mt-4">
                       <ToolErrorDisplay
-                        label={t('messageTypes.error')}
+                        label={isStoppedToolResult(message.toolResult)
+                          ? t('tools.stopped', { defaultValue: 'Stopped' })
+                          : t('messageTypes.error')}
                         content={String(message.toolResult.content || '')}
+                        stopped={isStoppedToolResult(message.toolResult)}
                       />
                     </div>
                   ) : (

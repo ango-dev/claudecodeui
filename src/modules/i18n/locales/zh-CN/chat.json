@@ -36,7 +36,8 @@
     "readFile": "读取文件",
     "updateTodo": "更新待办列表",
     "readTodo": "读取待办列表",
-    "searchResults": "结果"
+    "searchResults": "结果",
+    "stopped": "已停止"
   },
   "search": {
     "found": "找到 {{count}} 个{{type}}",
@@ -119,10 +120,10 @@
       "plan": "计划模式"
     },
     "descriptions": {
-      "default": "只有受信任的命令（ls、cat、grep、git status 等）自动运行。其他命令将被跳过。可以写入工作区。",
+      "default": "编辑文件和运行尚未允许的命令前会先询问。",
       "auto": "由模型分类器针对每次工具调用决定批准或拒绝。无需手动操作，但比无限制模式更安全——仍可能被拒绝。",
-      "acceptEdits": "工作区内的所有命令自动运行。完全自动模式，具有沙盒执行功能。",
-      "bypassPermissions": "完全的系统访问，无限制。所有命令自动运行，具有完整的磁盘和网络访问权限。请谨慎使用。",
+      "acceptEdits": "文件编辑自动批准。视代理而定，命令仍可能先询问。",
+      "bypassPermissions": "不再询问。所有命令都以完整的磁盘和网络访问权限运行。请谨慎使用。",
       "plan": "计划模式 - 不执行任何命令"
     },
     "technicalDetails": "技术细节"
@@ -336,6 +337,35 @@
     "permissionHeading": "如何批准 {{provider}} 的操作？",
     "permissionCycleHint": "在输入框中按 Tab 切换模式",
     "permissionTriggerLabel": "{{mode}}：{{heading}}",
+    "permissionModeDescriptions": {
+      "claude": {
+        "default": "编辑文件，以及运行尚未允许的命令或工具前都会先询问。读取项目不会询问。",
+        "auto": "由模型分类器决定每次原本需要询问的工具调用。无需手动操作，但比无限制模式更安全——仍可能被拒绝。",
+        "acceptEdits": "文件编辑（以及 mkdir、touch 等简单文件命令）自动批准。其他命令仍会先询问。",
+        "bypassPermissions": "不再询问：所有工具和命令都会运行，具有完整的磁盘和网络访问权限。请谨慎使用。",
+        "plan": "Claude 只阅读和制定计划。在你批准计划前不会编辑文件或运行命令。"
+      },
+      "codex": {
+        "default": "只有已知安全的只读命令会自动运行。其他所有命令和文件编辑都会先询问。",
+        "auto": "编辑和命令在工作区沙盒中运行。离开沙盒的请求由 Codex 的自动审核代理决定，而不是你。",
+        "acceptEdits": "编辑和命令在工作区沙盒内自动运行。访问网络或写入项目以外的位置前，Codex 会先询问。",
+        "bypassPermissions": "没有沙盒，也不询问：具有完整的磁盘和网络访问权限。请谨慎使用。",
+        "plan": "Codex 在只读沙盒中制定计划，可能会向你提问。不会做任何更改。"
+      },
+      "antigravity": {
+        "default": "编辑文件和运行每条命令前都会先询问。",
+        "auto": "Antigravity 的终端沙盒会直接运行命令而不询问。沙盒不可用时按“接受编辑”模式运行，命令仍会先询问。",
+        "acceptEdits": "文件编辑自动批准。每条命令仍会先询问。",
+        "bypassPermissions": "以 --dangerously-skip-permissions 启动 Antigravity：不再询问。请谨慎使用。",
+        "plan": "Antigravity 只制定计划，不编辑文件也不运行命令。"
+      },
+      "opencode": {
+        "default": "编辑文件、运行命令以及 OpenCode 请求权限的其他操作前都会先询问。",
+        "acceptEdits": "文件编辑自动批准。命令和其他请求仍会先询问。",
+        "bypassPermissions": "批准所有权限请求：不再询问。请谨慎使用。",
+        "plan": "运行 OpenCode 的计划代理，只制定计划，不修改文件。"
+      }
+    },
     "editing": {
       "title": "正在替换先前的消息",
       "filesNotReverted": "已修改的文件不会被还原",
