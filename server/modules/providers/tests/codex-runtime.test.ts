@@ -23,6 +23,7 @@ const {
   codexRuntime,
   extractCodexTokenBudget,
   mapPermissionModeToCodexPolicy,
+  readStreamableCodexReply,
   transformCodexPlanUpdate,
   transformCodexThreadItem,
   unwrapCodexShellCommand,
@@ -271,6 +272,76 @@ test('Codex streams items, plan, command output and token usage into chat messag
   const reply = frames.find((frame) => frame.kind === 'text' && frame.role === 'assistant');
   assert.equal(reply?.content, 'All tests pass.');
   assert.ok(frames.indexOf(reply!) < frames.findIndex((frame) => frame.kind === 'complete'));
+});
+
+const agentMessage = (id: string, text: string) => ({ type: 'agentMessage', id, text, phase: 'final_answer', memoryCitation: null, delivery: null, questions: null, moderation: null });
+const agentDelta = (itemId: string, delta: string) => ({ type: 'notify', method: 'item/agentMessage/delta', params: item({ itemId, delta }) });
+/** The frames a reply is made of, in order: `kind:content`, the stream's final row starred. */
+const replyFrames = (frames: Frame[]) => frames
+  .filter((frame) => ['stream_delta', 'stream_end', 'text', 'tool_use', 'complete'].includes(frame.kind))
+  .map((frame) => (frame.kind === 'text' || frame.kind === 'stream_delta' ? `${frame.kind}${frame.streamed ? '*' : ''}:${frame.content}` : frame.kind));
+
+test('a Codex reply streams while it is written and ends with its whole row, flagged as the stream\'s', async () => {
+  useFakeAppServer({
+    steps: [
+      { type: 'notify', method: 'item/started', params: item({ item: agentMessage('msg-1', ''), startedAtMs: 0 }) },
+      agentDelta('msg-1', 'All '),
+      agentDelta('msg-1', 'tests '),
+      { type: 'pause', ms: 150 },
+      agentDelta('msg-1', 'pass.'),
+      // A sub-agent's thread streams on the same connection.
+      { type: 'notify', method: 'item/agentMessage/delta', params: { threadId: 'thread-sub', turnId: 't', itemId: 'sub', delta: 'NOT THIS THREAD' } },
+      { type: 'notify', method: 'item/completed', params: item({ item: agentMessage('msg-1', 'All tests pass.') }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('run the tests', { sessionId: 'app-reply-stream', cwd: tempRoot }, writer, createContext());
+
+  assert.ok(!frames.some((frame) => String(frame.content).includes('NOT THIS THREAD')));
+  const deltas = frames.filter((frame) => frame.kind === 'stream_delta');
+  assert.equal(deltas.length, 1, 'the tokens before the pause are gathered into one frame; the row carries the rest');
+  assert.equal(deltas[0].content, 'All tests ');
+  assert.ok('All tests pass.'.startsWith(deltas.map((frame) => frame.content).join('')));
+  assert.deepEqual(replyFrames(frames).slice(deltas.length), ['text*:All tests pass.', 'stream_end', 'complete']);
+  assert.equal(frames.find((frame) => frame.kind === 'text')?.id, 'msg-1', 'the final row keeps the item id history reads it back with');
+});
+
+test('a Codex plan and a memory citation never stream as raw tags', async () => {
+  const cited = 'Use pnpm.\n\n<oai-mem-citation>\n<citation_entries>\nMEMORY.md:1-2|note=[tooling]\n</citation_entries>\n</oai-mem-citation>';
+  useFakeAppServer({
+    steps: [
+      agentDelta('plan-msg', '<proposed'),
+      agentDelta('plan-msg', '_plan>\n1. Ship it\n</proposed_plan>'),
+      { type: 'notify', method: 'item/completed', params: item({ item: agentMessage('plan-msg', '<proposed_plan>\n1. Ship it\n</proposed_plan>') }) },
+      agentDelta('cited-msg', 'Use pnpm.\n\n<oai-mem'),
+      { type: 'pause', ms: 150 },
+      agentDelta('cited-msg', cited.slice('Use pnpm.\n\n<oai-mem'.length)),
+      { type: 'notify', method: 'item/completed', params: item({ item: agentMessage('cited-msg', cited) }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('plan it', { sessionId: 'app-reply-tags', cwd: tempRoot }, writer, createContext());
+
+  const streamed = frames.filter((frame) => frame.kind === 'stream_delta').map((frame) => frame.content).join('');
+  assert.equal(streamed.trim(), 'Use pnpm.', 'only prose streams');
+  const plan = frames.find((frame) => frame.kind === 'tool_use' && frame.toolName === 'ExitPlanMode');
+  assert.ok(plan && !plan.streamed, 'a plan that streamed nothing is sent as usual');
+  const reply = frames.find((frame) => frame.kind === 'text' && frame.role === 'assistant');
+  assert.equal(reply?.content, 'Use pnpm.');
+  assert.equal(reply?.streamed, true);
+  assert.deepEqual(reply?.memoryCitations, [{ source: 'MEMORY.md:1-2', note: 'tooling' }]);
+});
+
+test('how much of a Codex reply in progress may be shown', () => {
+  assert.equal(readStreamableCodexReply('Plain text so far'), 'Plain text so far');
+  assert.equal(readStreamableCodexReply('<'), '', 'may still become a plan');
+  assert.equal(readStreamableCodexReply('  <proposed_plan>\n1.'), '');
+  assert.equal(readStreamableCodexReply('<p>html</p>'), '<p>html</p>');
+  assert.equal(readStreamableCodexReply('Done. <oai-'), 'Done. ');
+  assert.equal(readStreamableCodexReply('Done. <oai-mem-citation><citation'), 'Done. ');
+  assert.equal(readStreamableCodexReply('a < b and c'), 'a < b and c');
 });
 
 test('a failed Codex turn shows its error once and completes with exit code 1', async () => {

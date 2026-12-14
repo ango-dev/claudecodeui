@@ -312,6 +312,57 @@ test('startRun rejects a second concurrent run for the same session', async () =
   });
 });
 
+test('streamed text is buffered for replay as its whole row once that arrives, and as its deltas until then', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-run-streamed', 'claude', '/workspace/demo');
+    const connection = new FakeConnection();
+    const run = chatRunRegistry.startRun({
+      appSessionId: 'app-run-streamed',
+      provider: 'claude',
+      providerSessionId: null,
+      connection,
+      userId: null,
+    });
+    assert.ok(run);
+
+    const frame = (fields: Record<string, unknown>) => ({ provider: 'claude', sessionId: 'native', ...fields }) as never;
+    const delta = (content: string) => frame({ kind: 'stream_delta', content });
+    const replayedRows = () => chatRunRegistry.replayEvents('app-run-streamed', 0)
+      .map((event) => `${event.kind}${event.streamed ? '*' : ''}:${event.content ?? ''}`);
+
+    run.writer.send(frame({ kind: 'text', role: 'user', content: 'check it' }));
+    run.writer.send(delta('Let me '));
+    run.writer.send(delta('check.'));
+    run.writer.send(frame({ kind: 'text', role: 'assistant', id: 'reply-1', content: 'Let me check.', streamed: true }));
+    run.writer.send(frame({ kind: 'stream_end' }));
+    run.writer.send(frame({ kind: 'tool_use', id: 'tool-1', toolId: 'tool-1', toolName: 'Bash', toolInput: { command: 'ls' } }));
+    run.writer.send(delta('All '));
+    // A status frame in the middle of a stream stays where it was.
+    run.writer.send(frame({ kind: 'status', text: 'token_budget', tokenBudget: { used: 1 } }));
+    run.writer.send(delta('good'));
+
+    assert.equal(connection.frames.length, 9, 'every frame still went out live');
+    assert.deepEqual(replayedRows(), [
+      'text:check it',
+      'text*:Let me check.',
+      'stream_end:',
+      'tool_use:',
+      'stream_delta:All ',
+      'status:',
+      'stream_delta:good',
+    ], 'the finished reply is one row; the one still being written keeps its deltas');
+
+    run.writer.send(frame({ kind: 'text', role: 'assistant', id: 'reply-2', content: 'All good.', streamed: true }));
+    run.writer.send(frame({ kind: 'stream_end' }));
+    assert.deepEqual(replayedRows().slice(3), ['tool_use:', 'status:', 'text*:All good.', 'stream_end:']);
+    // A client that had seen the first delta catches up from the row.
+    assert.deepEqual(
+      chatRunRegistry.replayEvents('app-run-streamed', 7).map((event) => event.kind),
+      ['status', 'text', 'stream_end'],
+    );
+  });
+});
+
 test('a tool row re-sent while it runs is buffered once for replay: its latest output, and its first in-progress row', async () => {
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('app-run-partial', 'codex', '/workspace/demo');

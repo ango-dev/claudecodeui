@@ -33,6 +33,7 @@ type Step =
   /** Ends the turn with `turn/completed`. */
   | { type: 'complete'; status?: 'completed' | 'failed'; error?: string }
   /** Never ends the turn; only `turn/interrupt` (or a kill) does. */
+  | { type: 'pause'; ms?: number }
   | { type: 'hang' };
 
 type Scenario = {
@@ -107,6 +108,9 @@ async function runSteps() {
           requestWaiters.set(step.method, [...(requestWaiters.get(step.method) ?? []), resolve]);
         });
       }
+    } else if (step.type === 'pause') {
+      // Lets time pass mid-turn, as a model writing a reply does.
+      await new Promise((resolve) => setTimeout(resolve, step.ms ?? 100));
     } else if (step.type === 'complete') {
       completeTurn(step.status ?? 'completed', step.error
         ? { message: step.error, codexErrorInfo: null, additionalDetails: null, misalignment: null }

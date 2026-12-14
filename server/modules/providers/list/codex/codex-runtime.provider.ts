@@ -39,6 +39,7 @@ import {
   normalizeImageDescriptors,
   createCompleteMessage,
   createNormalizedMessage,
+  createStreamDeltaRelay,
 } from '@/shared/index.js';
 import {
   createNotificationEvent,
@@ -308,6 +309,38 @@ const COMMAND_STATUS: Record<string, string> = {
 };
 
 const readCommandStatus = (status: unknown): string => COMMAND_STATUS[String(status)] ?? 'completed';
+
+/** The tags Codex wraps parts of an agent message in that the chat never shows as text. */
+const CODEX_PLAN_OPENING_TAG = '<proposed_plan>';
+const CODEX_CITATION_OPENING_TAG = '<oai-mem-citation';
+
+/**
+ * How much of an agent message still being written may be shown as it streams.
+ *
+ * The finished message is not always its raw text: one that opens with
+ * `<proposed_plan>` becomes a plan card, and a trailing `<oai-mem-citation>`
+ * block is lifted out as a footnote. So a message that may still turn out to
+ * be a plan streams nothing, and the text stops short of a citation block, or
+ * of a last few characters that may be the start of one.
+ *
+ * Exported for tests.
+ */
+export function readStreamableCodexReply(text: string): string {
+  const opening = text.trimStart().slice(0, CODEX_PLAN_OPENING_TAG.length).toLowerCase();
+  if (opening && CODEX_PLAN_OPENING_TAG.startsWith(opening)) {
+    return '';
+  }
+  const lower = text.toLowerCase();
+  const citationAt = lower.indexOf(CODEX_CITATION_OPENING_TAG);
+  if (citationAt >= 0) {
+    return text.slice(0, citationAt);
+  }
+  const lastTagAt = lower.lastIndexOf('<');
+  if (lastTagAt >= 0 && CODEX_CITATION_OPENING_TAG.startsWith(lower.slice(lastTagAt))) {
+    return text.slice(0, lastTagAt);
+  }
+  return text;
+}
 
 /**
  * Translates one app-server `ThreadItem` into the live event shape the Codex
@@ -893,6 +926,17 @@ async function queryCodex(
       const streamedOutput = new Map<string, StreamedCommandOutput>();
       const lastOutputSentAt = new Map<string, number>();
 
+      // The agent message being written, shown while it streams: its text so
+      // far and how much of that has been passed on. Its `item/completed` is
+      // the stream's final row.
+      let streamingReply: { itemId: string; text: string; sentLength: number } | null = null;
+      const replyStream = createStreamDeltaRelay({
+        send,
+        provider: PROVIDER,
+        getSessionId: chatSessionId,
+        isStopped: () => session.status === 'aborted',
+      });
+
       const forward = (transformed: AnyRecord | null) => {
         if (!transformed) {
           return;
@@ -903,6 +947,8 @@ async function queryCodex(
       };
 
       const removeExitListener = onExit((reason) => {
+        streamingReply = null;
+        replyStream.finish();
         if (!session.turnEnded) {
           rejectTurn(new Error(`Codex exited before the turn finished (${reason}).`));
         }
@@ -934,10 +980,46 @@ async function queryCodex(
             if (method === 'item/started' && item.type !== 'commandExecution' && item.type !== 'mcpToolCall') {
               return;
             }
+            if (method === 'item/completed' && streamingReply?.itemId === itemId) {
+              // The message that has been streaming, whole: its first row takes
+              // the stream's place (nothing streamed of a plan, whose row is
+              // then sent as usual).
+              streamingReply = null;
+              const transformed = transformCodexThreadItem(item);
+              const rows = transformed ? context.normalizeMessage(transformed, chatSessionId()) : [];
+              rows.forEach((row, index) => {
+                if (index > 0 || !replyStream.finish(row)) {
+                  send(row);
+                }
+              });
+              replyStream.finish();
+              return;
+            }
+            // Anything else means the message that was streaming is over.
+            streamingReply = null;
+            replyStream.finish();
             forward(transformCodexThreadItem(item, renderStreamedOutput(streamedOutput.get(itemId))));
             if (method === 'item/completed') {
               streamedOutput.delete(itemId);
               lastOutputSentAt.delete(itemId);
+            }
+            return;
+          }
+          case 'item/agentMessage/delta': {
+            const itemId = readOptionalString(params.itemId);
+            if (!itemId || typeof params.delta !== 'string') {
+              return;
+            }
+            if (streamingReply?.itemId !== itemId) {
+              // A new message; one before it that never completed stands as streamed.
+              replyStream.finish();
+              streamingReply = { itemId, text: '', sentLength: 0 };
+            }
+            streamingReply.text += params.delta;
+            const streamable = readStreamableCodexReply(streamingReply.text);
+            if (streamable.length > streamingReply.sentLength) {
+              replyStream.push(streamable.slice(streamingReply.sentLength));
+              streamingReply.sentLength = streamable.length;
             }
             return;
           }
@@ -985,6 +1067,8 @@ async function queryCodex(
               return;
             }
             session.turnEnded = true;
+            streamingReply = null;
+            replyStream.finish();
             if (turn?.status === 'failed') {
               const message = readOptionalString(readObjectRecord(turn.error)?.message) ?? 'Codex reported the turn as failed.';
               terminalFailure = { message };

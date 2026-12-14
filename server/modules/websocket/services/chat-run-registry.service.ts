@@ -271,6 +271,12 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
  *   copy is buffered as usual).
  * Every copy still goes out live with its own `seq`; a client that missed
  * some catches up from the copies that remain.
+ *
+ * Text a runtime streams and then sends whole (Claude, Codex: the row flagged
+ * `streamed`) is redundant in the same way, and at some 25 frames a second it
+ * is what would fill the buffer: when the whole row arrives, the deltas of its
+ * stream are dropped from the buffer. A client that replays from before them
+ * gets the row, which is all it draws in the end.
  */
 function bufferForReplay(run: ChatRun, event: NormalizedMessage): void {
   if (event.kind === 'tool_result' && event.id && event.toolId) {
@@ -292,6 +298,14 @@ function bufferForReplay(run: ChatRun, event: NormalizedMessage): void {
     if (alreadyBuffered) {
       return;
     }
+  } else if (event.streamed === true) {
+    // The stream this row completes: the deltas since the last stream ended.
+    let streamStart = run.events.length;
+    while (streamStart > 0 && run.events[streamStart - 1].kind !== 'stream_end') {
+      streamStart -= 1;
+    }
+    const kept = run.events.slice(streamStart).filter((buffered) => buffered.kind !== 'stream_delta');
+    run.events.splice(streamStart, run.events.length - streamStart, ...kept);
   }
   run.events.push(event);
 }

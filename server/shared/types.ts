@@ -657,6 +657,14 @@ export type NormalizedMessage = {
    */
   isTurnPrompt?: boolean;
   /**
+   * Set on the live row that completes text the run has been streaming as
+   * `stream_delta` frames: the row is the final form of that stream, so a
+   * client replaces the stream in progress with it instead of showing both.
+   * Live-only. The `stream_end` that follows closes the stream for a client
+   * that does not know the flag.
+   */
+  streamed?: boolean;
+  /**
    * On a turn-prompt row, the ids of the queued messages the turn was made of
    * (a queued turn can combine several), so clients drop their queue cards
    * as soon as the turn starts.

@@ -619,6 +619,112 @@ export function createNormalizedMessage(fields: NormalizedMessageInput): Normali
 }
 
 /**
+ * How long streamed text is gathered before it is sent as one `stream_delta`.
+ * A model emits a delta every few milliseconds; each frame sent is sequenced,
+ * buffered for replay and parsed by every client watching, and the client
+ * paces what it draws anyway, so 25 frames a second lose nothing visible.
+ */
+const STREAM_DELTA_INTERVAL_MS = 40;
+
+/**
+ * Relays a provider's token deltas to the chat as `stream_delta` frames,
+ * gathered into one frame per STREAM_DELTA_INTERVAL_MS, and closes the stream
+ * the way clients expect.
+ *
+ * Used by the Claude and Codex runtimes, whose providers report an assistant
+ * message both as deltas while it is written and as one final row when it is
+ * done. `push` takes each delta. `finish` must be called before anything else
+ * of the run is sent once text has streamed, so frames keep the provider's
+ * order: with the final row, that row is sent flagged `streamed` (a client
+ * swaps the stream in progress for it, so the reply is one row with the row's
+ * own id) followed by `stream_end`; without one (the run moved on or ended
+ * with no final row for the text) what was gathered is sent and the stream is
+ * closed, leaving the streamed text as the reply. Text not yet sent when the
+ * final row arrives is dropped, since the row carries it. `finish` returns
+ * whether it dealt with the final row: false, having sent nothing, when no
+ * stream is open, and the caller then sends its row as it always did.
+ */
+export function createStreamDeltaRelay(options: {
+  send: (message: NormalizedMessage) => void;
+  provider: NormalizedMessage['provider'];
+  /** Read at send time: a new session learns its id only after the run has begun. */
+  getSessionId: () => string | null;
+  /**
+   * True once the run has been stopped. Its terminal `complete` is sent the
+   * moment the user stops it, while the provider may still emit for a moment;
+   * streamed text sent after that would open a stream nothing ever closes.
+   */
+  isStopped?: () => boolean;
+}): {
+  push: (text: string) => void;
+  finish: (finalMessage?: NormalizedMessage) => boolean;
+} {
+  let pendingText = '';
+  let isOpen = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const sendPending = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const content = pendingText;
+    pendingText = '';
+    if (!content || options.isStopped?.()) {
+      return;
+    }
+    options.send(createNormalizedMessage({
+      kind: 'stream_delta',
+      content,
+      sessionId: options.getSessionId(),
+      provider: options.provider,
+    }));
+  };
+
+  return {
+    push(text) {
+      if (!text || options.isStopped?.()) {
+        return;
+      }
+      isOpen = true;
+      pendingText += text;
+      if (!timer) {
+        timer = setTimeout(sendPending, STREAM_DELTA_INTERVAL_MS);
+        timer.unref?.();
+      }
+    },
+    finish(finalMessage) {
+      if (!isOpen) {
+        return false;
+      }
+      isOpen = false;
+      if (options.isStopped?.()) {
+        // The client closed the stream on the run's `complete`, keeping what
+        // had streamed; the row for the same text would now be a second copy.
+        sendPending();
+        return finalMessage !== undefined;
+      }
+      if (finalMessage) {
+        pendingText = '';
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        options.send({ ...finalMessage, streamed: true });
+      } else {
+        sendPending();
+      }
+      options.send(createNormalizedMessage({
+        kind: 'stream_end',
+        sessionId: options.getSessionId(),
+        provider: options.provider,
+      }));
+      return true;
+    },
+  };
+}
+
+/**
  * Build the unified terminal `complete` lifecycle message.
  *
  * Contract: every provider run ends with exactly one `complete` (the

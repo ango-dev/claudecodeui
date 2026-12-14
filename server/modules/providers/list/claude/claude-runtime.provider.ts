@@ -49,7 +49,7 @@ import {
   rememberClaudeContextWindows,
   resolveClaudeContextWindow,
 } from '@/modules/providers/services/provider-token-usage.service.js';
-import { createCompleteMessage, createNormalizedMessage, errorMessage } from '@/shared/utils.js';
+import { createCompleteMessage, createNormalizedMessage, createStreamDeltaRelay, errorMessage } from '@/shared/utils.js';
 import type {
   AnyRecord,
   BackgroundTaskSummary,
@@ -552,6 +552,10 @@ export function mapCliOptionsToSDK(options: AnyRecord = {}) {
   };
 
   sdkOptions.settingSources = ['project', 'user', 'local'];
+
+  // Token deltas (`stream_event` messages) next to the whole messages, so a
+  // reply is shown while it is written rather than when its block is done.
+  sdkOptions.includePartialMessages = true;
 
   // The SDK resumes with the provider-native session id, never the app id.
   // `resumeFromScratch` is set when the very first prompt of a conversation was
@@ -1375,6 +1379,16 @@ async function queryClaudeSDK(
   // The client is told the turn is over as soon as `result` lands, even though
   // the process lingers, so the UI never waits out the idle hold.
   let turnCompleteSent = false;
+
+  // The main thread's reply text, relayed while it is written. Each text block
+  // ends with the SDK's whole `assistant` message for it, which is sent as the
+  // stream's final row.
+  const replyStream = createStreamDeltaRelay({
+    send: (streamMessage) => ws.send(streamMessage),
+    provider: 'claude',
+    getSessionId: () => capturedSessionId || sessionId || null,
+    isStopped: () => Boolean(sessionKey() && abortedSessionIds.has(sessionKey()!)),
+  });
   // Set when a turn starts background work, cleared when the next `result`
   // arrives — only turns with work still outstanding hold their process open.
   let backgroundWorkPending = false;
@@ -2088,6 +2102,22 @@ async function queryClaudeSDK(
         // session_id already captured
       }
 
+      // A partial-message event: only the main thread's text deltas are
+      // shown (a subagent's reply belongs to its card, and thinking and tool
+      // input arrive whole). Everything else about a message — usage, model,
+      // turn bookkeeping — is read from the whole message that follows.
+      if (message.type === 'stream_event') {
+        const delta = message.event?.type === 'content_block_delta' ? message.event.delta : null;
+        if (!message.parent_tool_use_id && delta?.type === 'text_delta' && typeof delta.text === 'string') {
+          replyStream.push(delta.text);
+          if (idleReleaseTimer) {
+            // Text being written after the turn is activity like any other.
+            scheduleRelease();
+          }
+        }
+        continue;
+      }
+
       // The CLI started a turn of its own while the process idles in its hold
       // (a finished background task reporting back). See cliTurnInFlight.
       if (
@@ -2145,7 +2175,18 @@ async function queryClaudeSDK(
         if (isSubagentPromptEcho(msg)) {
           continue;
         }
+        // The whole text of the block that has been streaming: sent as the
+        // stream's final row, which the client swaps the stream for.
+        if (msg.kind === 'text' && msg.role === 'assistant' && !msg.parentToolUseId && replyStream.finish(msg)) {
+          continue;
+        }
         ws.send(msg);
+      }
+      // A main-thread message or a turn's end with a stream still open means
+      // its block never arrived whole (a retried request, say): what streamed
+      // stands as the reply, and must not run on into the next block's text.
+      if ((message.type === 'assistant' && !message.parent_tool_use_id) || message.type === 'result') {
+        replyStream.finish();
       }
 
       if (
@@ -2284,6 +2325,8 @@ async function queryClaudeSDK(
       }
     }
 
+    replyStream.finish();
+
     // Clean up session on completion — only while this run still owns the map
     // entry. A superseding run may have replaced it, and deleting here would
     // strand that run.
@@ -2316,6 +2359,9 @@ async function queryClaudeSDK(
 
   } catch (error) {
     console.error('SDK query error:', error);
+
+    // Text still gathered goes out before anything that ends the run.
+    replyStream.finish();
 
     // Clean up session on error — only while this run still owns the map entry
     // (a superseding run may have replaced it).
