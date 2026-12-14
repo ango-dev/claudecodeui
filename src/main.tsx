@@ -3,8 +3,6 @@ import ReactDOM from 'react-dom/client'
 
 import App from '@/App'
 import '@/index.css'
-import 'katex/dist/katex.min.css'
-
 // Initialize i18n
 import { i18nReady } from '@/modules/i18n'
 

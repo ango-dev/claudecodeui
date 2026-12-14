@@ -2,6 +2,7 @@ import { createElement } from 'react';
 
 import type { ChatMessage, DiffLine, LLMProvider, Project } from '@/shared/types';
 import { TranscriptExportDocument } from '@/modules/chat/export/TranscriptExportDocument';
+import { loadMathRenderer } from '@/modules/chat/utils/mathRenderer';
 
 type BuildTranscriptHtmlInput = {
   messages: ChatMessage[];
@@ -61,7 +62,13 @@ function escapeHtml(value: string): string {
  */
 export async function buildTranscriptHtml(input: BuildTranscriptHtmlInput): Promise<string> {
   // Loaded on demand so react-dom/server stays out of the app's main chunk.
-  const { renderToStaticMarkup } = await import('react-dom/server');
+  // KaTeX is too: a static render cannot wait for it, so it must be in (and
+  // its stylesheet on the page, for collectDocumentStyles) before rendering.
+  // If it cannot load, the export still goes ahead with math as source text.
+  const [{ renderToStaticMarkup }] = await Promise.all([
+    import('react-dom/server'),
+    loadMathRenderer().catch(() => undefined),
+  ]);
 
   const body = renderToStaticMarkup(
     createElement(TranscriptExportDocument, {

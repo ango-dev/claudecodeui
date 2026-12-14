@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { render } from '@testing-library/react';
-import { test, vi } from 'vitest';
+import { beforeAll, test, vi } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -21,6 +21,10 @@ vi.mock('@/modules/command-palette', () => ({
 }));
 
 const { Markdown, MarkdownBody } = await import('@/modules/chat/transcript/Markdown');
+const { loadMathRenderer } = await import('@/modules/chat/utils/mathRenderer');
+
+// KaTeX loads on demand; these pin the rendering once it is in.
+beforeAll(() => loadMathRenderer());
 
 const REPORTER_SAMPLE = String.raw`Inline: \(\boldsymbol{x}=[\beta_c,\beta_t,P_{\mathrm{gg}}]^{\mathrm{T}}\)
 

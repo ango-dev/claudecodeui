@@ -1,16 +1,16 @@
-import React, { memo, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { Nodes, Root } from 'mdast';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
 import { useTranslation } from 'react-i18next';
 
 import { MermaidDiagram } from '@/modules/code-editor';
 import { MarkdownImage } from '@/modules/chat/transcript/MarkdownImage';
 import { normalizeInlineCodeFences } from '@/modules/chat/utils/chatFormatting';
 import { normalizeLatexDelimiters } from '@/modules/chat/utils/latexDelimiters';
+import { getLoadedMathPlugin, loadMathRenderer } from '@/modules/chat/utils/mathRenderer';
 import { copyTextToClipboard } from '@/shared/utils';
 import { SyntaxHighlighter, warmPrismDark, warmPrismLight } from '@/shared/syntaxHighlighter';
 import { usePaletteOps } from '@/modules/command-palette';
@@ -445,10 +445,30 @@ function MarkdownBodyRenderer({ children, breaks = false, onQuoteClick }: Omit<M
   // render, and almost no assistant message contains math. Only wire the two
   // plugins up when the text has a delimiter they could act on.
   const hasMath = useMemo(() => MATH_DELIMITER.test(content), [content]);
+  // Re-renders this message once KaTeX arrives; the loaded plugin itself is
+  // module-wide, so a message mounted after the load renders math at once.
+  const [isMathRendererLoaded, setIsMathRendererLoaded] = useState(() => getLoadedMathPlugin() !== null);
+  const rendersMath = hasMath && (isMathRendererLoaded || getLoadedMathPlugin() !== null);
+  useEffect(() => {
+    if (!hasMath || rendersMath) {
+      return undefined;
+    }
+    let isCurrent = true;
+    loadMathRenderer().then(
+      () => {
+        if (isCurrent) setIsMathRendererLoaded(true);
+      },
+      // A failed load leaves the source text; the next math message retries.
+      () => {},
+    );
+    return () => {
+      isCurrent = false;
+    };
+  }, [hasMath, rendersMath]);
   const remarkPlugins = useMemo(
     () => {
       const plugins: unknown[] = [remarkGfm, remarkTableBreaks];
-      if (hasMath) {
+      if (rendersMath) {
         plugins.push([remarkMath, { singleDollarTextMath: false }]);
       }
       if (breaks) {
@@ -456,9 +476,12 @@ function MarkdownBodyRenderer({ children, breaks = false, onQuoteClick }: Omit<M
       }
       return plugins as any;
     },
-    [breaks, hasMath],
+    [breaks, rendersMath],
   );
-  const rehypePlugins = useMemo(() => (hasMath ? [rehypeKatex] : EMPTY_PLUGINS), [hasMath]);
+  const rehypePlugins = useMemo(() => {
+    const mathPlugin = rendersMath ? getLoadedMathPlugin() : null;
+    return mathPlugin ? [mathPlugin] : EMPTY_PLUGINS;
+  }, [rendersMath]);
   const { openFileInEditor, openDirectory } = usePaletteOps();
 
   const components = useMemo(
