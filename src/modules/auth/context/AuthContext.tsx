@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
 
 import { IS_PLATFORM } from '@/shared/utils';
-import { api, readApiErrorMessage } from '@/shared/api';
+import { api, prefetchProjects, readApiErrorMessage } from '@/shared/api';
 import { AUTH_SESSION_EXPIRED_EVENT, AUTH_TOKEN_REFRESHED_EVENT, getAuthTokenRefreshDelay, isValidRefreshedToken, storeAuthToken } from '@/shared/authToken';
 import { hydrateChatDrafts, resetChatDrafts } from '@/shared/chatDrafts';
 import { hydrateUserPreferences, resetUserPreferences } from '@/shared/userSettings';
@@ -121,9 +121,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
     void hydrateChatDrafts();
   }, [userKey]);
 
-  const checkOnboardingStatus = useCallback(async () => {
+  // Takes an onboarding-status request already in flight (the startup check
+  // starts it alongside the others) or starts one.
+  const checkOnboardingStatus = useCallback(async (pendingResponse?: Promise<Response>) => {
     try {
-      const response = await api.user.onboardingStatus();
+      const response = await (pendingResponse ?? api.user.onboardingStatus());
       if (!response.ok) {
         return;
       }
@@ -199,6 +201,28 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setIsLoading(true);
       setError(null);
 
+      // Read the stored token instead of depending on `token` state: this
+      // bootstrap flips `isLoading`, which swaps the whole app for the loading
+      // screen, so it must run once on mount and not again on every
+      // X-Refreshed-Token rotation (each one remounted the workspace, #1269).
+      const hasStoredToken = Boolean(readStoredToken());
+
+      // With a stored token, the account and its onboarding state are asked
+      // for together with the server's setup state: the app then waits one
+      // round trip before the workspace mounts instead of three in a row,
+      // which on a phone's connection was most of the loading screen. Their
+      // answers are read only once the setup check passes; a rejection is
+      // caught here so an answer nobody reads is not an unhandled one.
+      const userRequest = hasStoredToken ? api.auth.user() : null;
+      const onboardingRequest = hasStoredToken ? api.user.onboardingStatus() : null;
+      userRequest?.catch(() => undefined);
+      onboardingRequest?.catch(() => undefined);
+      // The workspace's first request, started now so the sidebar has its
+      // projects as soon as it mounts (see prefetchProjects).
+      if (hasStoredToken) {
+        prefetchProjects();
+      }
+
       const statusResponse = await api.auth.status();
       const statusPayload = await parseJsonSafely<AuthStatusPayload>(statusResponse);
 
@@ -209,15 +233,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
       setNeedsSetup(false);
 
-      // Read the stored token instead of depending on `token` state: this
-      // bootstrap flips `isLoading`, which swaps the whole app for the loading
-      // screen, so it must run once on mount and not again on every
-      // X-Refreshed-Token rotation (each one remounted the workspace, #1269).
-      if (!readStoredToken()) {
+      if (!userRequest) {
         return;
       }
 
-      const userResponse = await api.auth.user();
+      const userResponse = await userRequest;
       if (!userResponse.ok) {
         clearSession();
         return;
@@ -230,7 +250,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
 
       setUser(userPayload.user);
-      await checkOnboardingStatus();
+      await checkOnboardingStatus(onboardingRequest ?? undefined);
     } catch (caughtError) {
       console.error('[Auth] Auth status check failed:', caughtError);
       setError(tRef.current(AUTH_ERROR_MESSAGES.authStatusCheckFailed));

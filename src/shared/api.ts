@@ -194,6 +194,40 @@ const fileContentPath = (projectId: string, filePath: string) =>
 const pluginAssetPath = (pluginName: string, assetFile: string) =>
   `/api/plugins/${encodeURIComponent(pluginName)}/assets/${encodeURIComponent(assetFile)}`;
 
+// ─── Startup prefetch ───────────────────────────────────────────────────────
+// The project list is the first thing the workspace asks for, and it can only
+// ask once auth has settled and the workspace has mounted. The auth bootstrap
+// starts it instead, alongside its own checks, and the workspace's first
+// `api.projects()` takes that request rather than starting another.
+
+/** How long a prefetched project list may wait for the workspace to take it. */
+const PREFETCHED_PROJECTS_MAX_AGE_MS = 10_000;
+
+let prefetchedProjects: { request: Promise<Response>; startedAt: number } | null = null;
+
+/**
+ * Starts the project-list request ahead of the workspace. Called by the auth
+ * bootstrap when a stored token lets it, so the list arrives with the session
+ * instead of a round trip after it. A prefetch that fails is retried by the
+ * caller that takes it, and one nobody takes in time is dropped.
+ */
+export const prefetchProjects = (): void => {
+  const request = get('/api/projects');
+  request.catch(() => undefined);
+  prefetchedProjects = { request, startedAt: Date.now() };
+};
+
+// Hands out the prefetched request once, while it is fresh; otherwise null.
+const takePrefetchedProjects = (): Promise<Response> | null => {
+  const prefetched = prefetchedProjects;
+  prefetchedProjects = null;
+  if (!prefetched || Date.now() - prefetched.startedAt > PREFETCHED_PROJECTS_MAX_AGE_MS) {
+    return null;
+  }
+  // A network failure of the early request is not the caller's: ask again.
+  return prefetched.request.catch(() => get('/api/projects'));
+};
+
 // ─── API endpoints ──────────────────────────────────────────────────────────
 // Every `/api/...` path the frontend talks to is declared here; components
 // import a named method instead of assembling URLs of their own.
@@ -220,7 +254,7 @@ export const api = {
   // config endpoint removed - no longer needed (frontend uses window.location)
   // After the projectName → projectId migration the path/query identifier is
   // the DB-assigned `projectId`; parameter names reflect that for clarity.
-  projects: () => get('/api/projects'),
+  projects: () => takePrefetchedProjects() ?? get('/api/projects'),
   archivedProjects: () => get('/api/projects/archived'),
   projectSessions: (
     projectId: string,
