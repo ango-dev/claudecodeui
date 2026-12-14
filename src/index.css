@@ -617,6 +617,22 @@
   }
 }
 
+/* The two measurements ChatInterface writes for the floating composer. Each
+   is set on the elements that read it, and registered as non-inherited so
+   that a new value restyles only those elements: inherited, every change of
+   the composer's height restyled the whole transcript beneath them. */
+@property --composer-dock-height {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --chat-scrollbar-width {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* Mobile optimizations and components */
 @layer components {
   .chat-messages-pane {
@@ -624,7 +640,7 @@
   }
 
   /* The composer floats over the bottom of the transcript (ChatInterface
-     measures both variables), so the transcript and its scrollbar run the
+     measures both variables and sets them on these elements), so the transcript and its scrollbar run the
      full height. Its bottom padding keeps the last message above the composer.
      The same scroll padding makes anything scrolled into view inside the
      transcript (a focused field, its buttons, a revealed message) stop above

@@ -639,19 +639,29 @@ function ChatInterface({
   // Two measurements keep that layout honest: the composer's height becomes
   // the transcript's bottom padding (the last message is never hidden), and
   // the transcript's scrollbar width keeps the composer off the scrollbar.
-  const chatColumnRef = useRef<HTMLDivElement | null>(null);
+  //
+  // Each variable is written on the elements that read it, not on the column:
+  // custom properties inherit, so one written on the column made the browser
+  // recompute the style of every element in the transcript whenever the
+  // composer changed height (a new line typed, the activity tab appearing,
+  // a queued card), and the transcript can hold thousands of them. index.css
+  // registers both as non-inherited, so the transcript's own rows are not
+  // touched either.
   const composerDockRef = useRef<HTMLDivElement | null>(null);
+  const topFadeRef = useRef<HTMLDivElement | null>(null);
   const hasSelectedProject = Boolean(selectedProject);
   useEffect(() => {
-    const column = chatColumnRef.current;
     const dock = composerDockRef.current;
     const pane = scrollContainerRef.current;
-    if (!column || !dock || !pane || typeof ResizeObserver === 'undefined') {
+    const topFade = topFadeRef.current;
+    if (!dock || !pane || typeof ResizeObserver === 'undefined') {
       return undefined;
     }
     const measure = () => {
-      column.style.setProperty('--composer-dock-height', `${dock.offsetHeight}px`);
-      column.style.setProperty('--chat-scrollbar-width', `${pane.offsetWidth - pane.clientWidth}px`);
+      pane.style.setProperty('--composer-dock-height', `${dock.offsetHeight}px`);
+      const scrollbarWidth = `${pane.offsetWidth - pane.clientWidth}px`;
+      dock.style.setProperty('--chat-scrollbar-width', scrollbarWidth);
+      topFade?.style.setProperty('--chat-scrollbar-width', scrollbarWidth);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -694,7 +704,7 @@ function ChatInterface({
 
   return (
     <PermissionContext.Provider value={permissionContextValue}>
-      <div ref={chatColumnRef} data-composer-docked="" className="relative flex h-full min-h-0 flex-col">
+      <div data-composer-docked="" className="relative flex h-full min-h-0 flex-col">
         <MarkdownWorkspaceContext.Provider value={markdownWorkspaceValue}>
           <TranscriptSessionContext.Provider value={transcriptSessionValue}>
             <ChatMessagesPane
@@ -760,7 +770,7 @@ function ChatInterface({
         </MarkdownWorkspaceContext.Provider>
 
         {/* Soft fade where messages scroll under the header. */}
-        <div aria-hidden="true" className="chat-top-fade pointer-events-none absolute left-0 top-0 z-10 h-6" />
+        <div ref={topFadeRef} aria-hidden="true" className="chat-top-fade pointer-events-none absolute left-0 top-0 z-10 h-6" />
 
         <div ref={composerDockRef} className="chat-composer-dock absolute bottom-0 left-0 z-10">
           {isUserScrolledUp && chatMessages.length > 0 && (
