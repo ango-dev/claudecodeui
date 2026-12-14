@@ -1344,7 +1344,28 @@ export async function findFilesRecursivelyCreatedAfter(
 ): Promise<string[]> {
   try {
     const entries = await readdir(rootDir, { withFileTypes: true });
-    for (const entry of entries) {
+    const isMatchingFile = (entry: (typeof entries)[number]) => entry.isFile() && entry.name.endsWith(extension);
+
+    // The files of one directory are stat'ed together rather than one after
+    // another: this scan runs before every /api/projects answer, and one
+    // `stat` at a time over thousands of transcripts was most of its time.
+    // A file removed between the listing and its stat is skipped (it used to
+    // end the scan of the rest of its directory).
+    const createdAfterScan = lastScanAt
+      ? await Promise.all(entries.map(async (entry) => {
+        if (!isMatchingFile(entry)) {
+          return false;
+        }
+        try {
+          return (await stat(path.join(rootDir, entry.name))).birthtime > lastScanAt;
+        } catch {
+          return false;
+        }
+      }))
+      : null;
+
+    // Walked in listing order, as before, so the list's order is unchanged.
+    for (const [index, entry] of entries.entries()) {
       const fullPath = path.join(rootDir, entry.name);
 
       if (entry.isDirectory()) {
@@ -1352,17 +1373,7 @@ export async function findFilesRecursivelyCreatedAfter(
         continue;
       }
 
-      if (!entry.isFile() || !entry.name.endsWith(extension)) {
-        continue;
-      }
-
-      if (!lastScanAt) {
-        fileList.push(fullPath);
-        continue;
-      }
-
-      const fileStat = await stat(fullPath);
-      if (fileStat.birthtime > lastScanAt) {
+      if (isMatchingFile(entry) && (!createdAfterScan || createdAfterScan[index])) {
         fileList.push(fullPath);
       }
     }

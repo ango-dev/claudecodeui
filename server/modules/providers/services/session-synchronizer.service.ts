@@ -39,8 +39,14 @@ const pruneOrphanedSessions = async (): Promise<number> => {
   const knownDirectoryExists = new Map<string, boolean>();
   let pruned = 0;
 
-  for (const { session_id: sessionId, jsonl_path: jsonlPath } of sessionsDb.getSessionsWithTranscriptPath()) {
-    if (await pathExists(jsonlPath)) {
+  // Every indexed transcript is checked on every scan, which runs before each
+  // /api/projects answer; checked together rather than one at a time, that
+  // takes a fraction of the time (the same checks, so the same outcome).
+  const sessions = sessionsDb.getSessionsWithTranscriptPath();
+  const transcriptExists = await Promise.all(sessions.map(({ jsonl_path: jsonlPath }) => pathExists(jsonlPath)));
+
+  for (const [index, { session_id: sessionId, jsonl_path: jsonlPath }] of sessions.entries()) {
+    if (transcriptExists[index]) {
       continue;
     }
 
