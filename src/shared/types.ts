@@ -913,6 +913,12 @@ export type PendingSteer = {
   attachments: File[];
   /** Descriptors uploaded before it was sent, reused if it has to be queued instead. */
   uploadedAttachments: unknown[];
+  /**
+   * The send options (model, effort, permissions) of its session when it was
+   * sent, used if it has to be queued instead — perhaps once another session,
+   * with options of its own, is open.
+   */
+  sendOptions: QueuedSendOptions;
   status: 'sending' | 'accepted';
 };
 

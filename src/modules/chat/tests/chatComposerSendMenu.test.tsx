@@ -359,6 +359,7 @@ const STEER: PendingSteer = {
   content: 'use the other file',
   attachments: [],
   uploadedAttachments: [],
+  sendOptions: {},
   status: 'accepted',
 };
 const QUEUED: QueuedDraft = { id: 'q-1', content: 'then run the tests', attachments: [] };

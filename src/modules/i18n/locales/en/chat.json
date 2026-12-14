@@ -226,6 +226,9 @@
       "attachments_other": "{{count}} files attached"
     },
     "routeSessionUnresolved": "This session is still loading. Please wait a moment, or reopen it from the sidebar, then send again.",
+    "commandUnavailableWhileRunning": "{{command}} can be used once the current turn finishes. It is still in the composer: send it then.",
+    "commandNotSchedulable": "{{command}} runs in this app, so it can't be scheduled. Send it when you need it.",
+    "customCommandNotSchedulable": "{{command}} is a custom command, so it can't be scheduled as typed. Send it now, or schedule the prompt it expands to.",
     "pasted": {
       "label": "Pasted",
       "title": "Pasted text",

@@ -174,6 +174,21 @@ const isEchoOfSteer = (echoId: string, messageId: string): boolean => (
   echoId === messageId || echoId.startsWith(`${messageId}_`)
 );
 
+/**
+ * Whether a slash command is one of this app's built-ins (`/help`, `/clear`,
+ * …), which it runs itself, rather than a custom command it expands.
+ */
+const isBuiltInCommand = (command: SlashCommand): boolean => (
+  command.type === 'built-in' || command.metadata?.type === 'builtin'
+);
+
+/**
+ * Built-ins that act on the session's conversation, so cannot run while a
+ * turn is going: `/clear` would drop the context the running turn works in.
+ * Every other built-in only shows or opens something, and runs at once.
+ */
+const IDLE_ONLY_BUILT_IN_COMMANDS = new Set(['/clear']);
+
 const isImageAttachment = (attachment: ChatAttachment) => {
   if (attachment.mimeType?.startsWith('image/')) return true;
   return /\.(gif|jpe?g|png|svg|webp)$/i.test(attachment.path || attachment.name || '');
@@ -507,31 +522,8 @@ export function useChatComposerState({
     }
     return unchangedSinceSubmit && inputValueRef.current === typedText;
   }, [readInputRevision]);
-  // Hands the composer's message to `action` (scheduling it, in ChatInterface)
-  // and clears what it took once that succeeds. The message is text only, so
-  // its pasted cards go inline, ahead of the typed text, rather than as
-  // `.txt` files. The typed text is cleared only from the chat it came from
-  // and only while unchanged, as after a send that outlasted a chat switch.
-  const submitDraftAction = useCallback(async (action: (text: string) => Promise<boolean>) => {
-    const scope = draftScopeRef.current;
-    const revision = readInputRevision();
-    const text = inputValueRef.current;
-    const takenPastedTexts = pastedTexts;
-    const content = withPastedTexts(takenPastedTexts, text).trim();
-    if (!content || !(await action(content))) return;
-
-    // Pasted texts are not kept per chat: the ones the message took leave
-    // even when another chat is open now.
-    setPastedTexts((current) => current.filter((pasted) => !takenPastedTexts.includes(pasted)));
-    if (draftScopeRef.current !== scope) {
-      if (scope && readInputRevision(scope) === revision && readDraftText(scope) === text) writeDraftText(scope, '');
-      return;
-    }
-    if (readInputRevision() === revision && inputValueRef.current === text) {
-      if (scope) writeDraftText(scope, '');
-      setInput('');
-    }
-  }, [pastedTexts, readInputRevision, setInput]);
+  // (`submitDraftAction`, which schedules the composer's message, is defined
+  // below `findAppCommand`, whose classification it shares.)
   const sessionKeyRef = useRef(sessionKey);
   sessionKeyRef.current = sessionKey;
 
@@ -572,6 +564,7 @@ export function useChatComposerState({
   // yet. Each is a card above the composer until its echo reaches the
   // transcript; the run ending without it puts the text back in the composer,
   // and a refusal (the turn had already ended) queues it as the next turn.
+  // Every session's, whichever is open: only the open session's are shown.
   const [pendingSteers, setPendingSteers] = useState<PendingSteer[]>([]);
   // Read by the outcome handler, which the realtime listener calls between
   // renders: a refusal can follow an acceptance before React re-renders.
@@ -673,6 +666,9 @@ export function useChatComposerState({
   const handleCustomCommand = useCallback(async (
     result: CommandExecutionResult,
     isCurrentTarget: () => boolean,
+    // How the command itself was submitted ("Queue separately", say), which
+    // its expanded body is submitted with in turn.
+    forwardedSubmitOptions?: Pick<SubmitOptions, 'queueSeparately' | 'presetBackgroundChoice'>,
   ) => {
     const { content, hasBashCommands } = result;
 
@@ -699,13 +695,20 @@ export function useChatComposerState({
     // The expanded body is the message itself: it skips slash-command interception.
     setTimeout(() => {
       if (isCurrentTarget() && inputValueRef.current === commandContent && handleSubmitRef.current) {
-        handleSubmitRef.current(createFakeSubmitEvent(), undefined, { skipCommandInterception: true });
+        handleSubmitRef.current(createFakeSubmitEvent(), undefined, { ...forwardedSubmitOptions, skipCommandInterception: true });
       }
     }, 0);
   }, [addMessage]);
 
   const executeCommand = useCallback(
-    async (command: SlashCommand, rawInput?: string, options?: { preserveInput?: boolean }) => {
+    async (
+      command: SlashCommand,
+      rawInput?: string,
+      options?: {
+        preserveInput?: boolean;
+        submitOptions?: Pick<SubmitOptions, 'queueSeparately' | 'presetBackgroundChoice'>;
+      },
+    ) => {
       const effectiveInput = rawInput ?? input;
       if (!command || !selectedProject || refuseUnresolvedRouteSession()) {
         return;
@@ -775,7 +778,7 @@ export function useChatComposerState({
             inputValueRef.current = '';
           }
         } else if (result.type === 'custom') {
-          await handleCustomCommand(result, isCurrentTarget);
+          await handleCustomCommand(result, isCurrentTarget, options?.submitOptions);
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
@@ -836,6 +839,86 @@ export function useChatComposerState({
     textareaRef,
     onExecuteCommand: executeCommand,
   });
+
+  // The slash command this app runs itself for a message — a built-in, or a
+  // custom command it expands into a prompt — or null for anything else,
+  // including a command the provider runs (`/compact`, a skill), which goes
+  // out as typed. The one classification every path uses (send, queue, Queue
+  // separately, steer, schedule), so a command never reaches the agent as
+  // text from one of them. `typedText` is what was typed, without pasted
+  // cards: pasted text that starts with a command name is not a command.
+  // Exact "help" is an alias for /help, unless a pasted card makes it a
+  // message about the paste.
+  const findAppCommand = useCallback(
+    (messageText: string, typedText: string, hasPastedCards: boolean): { command: SlashCommand; commandInput: string } | null => {
+      const commandInput = messageText.trimEnd();
+      const isHelpAlias = commandInput.trim().toLowerCase() === 'help' && !hasPastedCards;
+      if (!(commandInput.startsWith('/') && typedText.trimStart().startsWith('/')) && !isHelpAlias) {
+        return null;
+      }
+      // The name ends at the first whitespace of any kind, so "/cmd" followed
+      // by a line break still runs /cmd (the Claude Code CLI splits the same way).
+      const firstWhitespace = commandInput.search(/\s/);
+      const commandName = isHelpAlias
+        ? '/help'
+        : firstWhitespace > 0 ? commandInput.slice(0, firstWhitespace) : commandInput;
+      const matchedCommand =
+        slashCommands.find((cmd: SlashCommand) => cmd.name === commandName) ||
+        (commandName === '/help'
+          ? ({
+              name: '/help',
+              description: 'Show help documentation for Claude Code',
+              namespace: 'builtin',
+              metadata: { type: 'builtin' },
+            } as SlashCommand)
+          : undefined);
+      if (!matchedCommand || isPromptCommand(matchedCommand)) {
+        return null;
+      }
+      return { command: matchedCommand, commandInput: isHelpAlias ? '/help' : commandInput };
+    },
+    [slashCommands],
+  );
+
+  // Hands the composer's message to `action` (scheduling it, in ChatInterface)
+  // and clears what it took once that succeeds. The message is text only, so
+  // its pasted cards go inline, ahead of the typed text, rather than as
+  // `.txt` files. The typed text is cleared only from the chat it came from
+  // and only while unchanged, as after a send that outlasted a chat switch.
+  const submitDraftAction = useCallback(async (action: (text: string) => Promise<boolean>) => {
+    const scope = draftScopeRef.current;
+    const revision = readInputRevision();
+    const text = inputValueRef.current;
+    const takenPastedTexts = pastedTexts;
+    const content = withPastedTexts(takenPastedTexts, text).trim();
+    if (!content) return;
+    // A command this app runs cannot be scheduled: the server would send its
+    // text to the agent as a turn. It stays in the composer.
+    const appCommand = findAppCommand(content, text, takenPastedTexts.length > 0);
+    if (appCommand) {
+      addMessage({
+        type: 'error',
+        content: isBuiltInCommand(appCommand.command)
+          ? t('input.commandNotSchedulable', { command: appCommand.command.name })
+          : t('input.customCommandNotSchedulable', { command: appCommand.command.name }),
+        timestamp: new Date(),
+      });
+      return;
+    }
+    if (!(await action(content))) return;
+
+    // Pasted texts are not kept per chat: the ones the message took leave
+    // even when another chat is open now.
+    setPastedTexts((current) => current.filter((pasted) => !takenPastedTexts.includes(pasted)));
+    if (draftScopeRef.current !== scope) {
+      if (scope && readInputRevision(scope) === revision && readDraftText(scope) === text) writeDraftText(scope, '');
+      return;
+    }
+    if (readInputRevision() === revision && inputValueRef.current === text) {
+      if (scope) writeDraftText(scope, '');
+      setInput('');
+    }
+  }, [addMessage, findAppCommand, pastedTexts, readInputRevision, setInput, t]);
 
   const {
     showFileDropdown,
@@ -1216,6 +1299,8 @@ export function useChatComposerState({
         content: message.content,
         attachments: message.attachments,
         uploadedAttachments: message.uploadedAttachments,
+        // Kept for a refusal, which may be settled with another session open.
+        sendOptions: buildSendOptions(message.content),
         status: 'sending',
       }]);
       sendMessage({
@@ -1246,7 +1331,7 @@ export function useChatComposerState({
         }
       }
     },
-    [recordSentMessage, resetCommandMenuState, sendMessage, setInput, settleSubmittedDraft, updatePendingSteers],
+    [buildSendOptions, recordSentMessage, resetCommandMenuState, sendMessage, setInput, settleSubmittedDraft, updatePendingSteers],
   );
 
   /**
@@ -1276,16 +1361,18 @@ export function useChatComposerState({
       // Refused: the turn had already ended when it arrived. The user meant it
       // for this conversation now, so it goes out as the next turn — the
       // queue sends it as soon as the session is idle, which it about is.
+      // Queued for its own session, with that session's options, whichever
+      // session is open now.
       updatePendingSteers((current) => current.filter((candidate) => candidate.messageId !== messageId));
       // It already left the composer, so whatever was typed since stays put.
       queueMessage(steer.sessionKey, {
         content: steer.content,
-        options: buildSendOptions(steer.content),
+        options: steer.sendOptions,
         uploadedAttachments: steer.uploadedAttachments,
         files: steer.attachments,
       }, null);
     },
-    [buildSendOptions, queueMessage, updatePendingSteers],
+    [queueMessage, updatePendingSteers],
   );
 
   // The run ended with a steered message the server took but the agent never
@@ -1315,13 +1402,57 @@ export function useChatComposerState({
     writeDraftText(sessionKey, restored);
   }, [isLoading, sessionKey, setInput, updatePendingSteers]);
 
-  // Cards belong to the session they were sent into; switching away drops
-  // them (the messages themselves are already the run's, on the server).
+  // Cards belong to the session they were sent into and are kept, hidden,
+  // while another session is open: a refusal or a stop can still arrive for
+  // them, and settles them there (the refusal through `handleSteerOutcome`,
+  // which queues the message for its own session; a stop below).
+  //
+  // The files of steered messages put back into the draft of a session that
+  // was not open when its run stopped, by session. Browser files cannot be
+  // stored with the draft, so they wait here for that session's composer.
+  const restoredSteerFilesRef = useRef(new Map<string, File[]>());
+
+  // A run stopped in a session that is not open, with messages steered into it
+  // accepted but unread: they go back into that session's own composer — its
+  // stored draft, ahead of what it holds, and its files once it is open —
+  // never into the composer on screen, and never sent behind the user's back.
+  // (The open session's own run is handled by the effect above.)
   useEffect(() => {
-    if (pendingSteersRef.current.some((steer) => steer.sessionKey !== sessionKey)) {
-      updatePendingSteers((current) => current.filter((steer) => steer.sessionKey === sessionKey));
+    if (!processingSessions) {
+      return;
     }
-  }, [sessionKey, updatePendingSteers]);
+    const unread = pendingSteersRef.current.filter((steer) => {
+      const activity = processingSessions.get(steer.sessionKey);
+      return steer.sessionKey !== sessionKey && steer.status === 'accepted' && !(activity && !activity.background);
+    });
+    if (unread.length === 0) {
+      return;
+    }
+    updatePendingSteers((current) => current.filter((steer) => !unread.includes(steer)));
+    for (const steerSessionKey of new Set(unread.map((steer) => steer.sessionKey))) {
+      const steers = unread.filter((steer) => steer.sessionKey === steerSessionKey);
+      const restored = [...steers.map((steer) => steer.content), readDraftText(steerSessionKey)]
+        .filter((part) => part.trim())
+        .join('\n\n');
+      writeDraftText(steerSessionKey, restored);
+      restoredSteerFilesRef.current.set(steerSessionKey, [
+        ...steers.flatMap((steer) => steer.attachments),
+        ...(restoredSteerFilesRef.current.get(steerSessionKey) ?? []),
+      ]);
+    }
+    // `pendingSteers`: an acceptance can arrive after the run is already over.
+  }, [pendingSteers, processingSessions, sessionKey, updatePendingSteers]);
+
+  // Opening a session gives back the files of its steered messages restored
+  // into its draft while it was not open.
+  useEffect(() => {
+    const restoredFiles = sessionKey ? restoredSteerFilesRef.current.get(sessionKey) : undefined;
+    if (!sessionKey || !restoredFiles) {
+      return;
+    }
+    restoredSteerFilesRef.current.delete(sessionKey);
+    setAttachedFiles((current) => [...restoredFiles, ...current.filter((file) => !restoredFiles.includes(file))]);
+  }, [sessionKey]);
 
   // Only the open session's cards are shown.
   const visiblePendingSteers = useMemo(
@@ -1414,6 +1545,35 @@ export function useChatComposerState({
         return;
       }
 
+      // A command this app runs itself (see `findAppCommand`), checked before
+      // the in-flight queue below: queued, its text would later reach the
+      // agent as a turn. It runs here instead — a custom command's expanded
+      // prompt is submitted again, and queued then if a turn is still going.
+      const appCommand = submitOptions?.skipCommandInterception
+        ? null
+        : findAppCommand(currentInput, typedInput, pastedFiles.length > 0);
+      const runAppCommand = (command: SlashCommand, commandInput: string) => {
+        executeCommand(command, commandInput, {
+          // The expanded prompt is queued the way the command was (Queue
+          // separately, say). Never steered: a command is a turn of its own.
+          submitOptions: {
+            queueSeparately: submitOptions?.queueSeparately,
+            presetBackgroundChoice: submitOptions?.presetBackgroundChoice,
+          },
+        });
+        recordSentMessage(currentInput);
+        setInput('');
+        inputValueRef.current = '';
+        setAttachedFiles([]);
+        setPastedTexts([]);
+        setAttachmentRejections([]);
+        resetCommandMenuState();
+        setIsTextareaExpanded(false);
+        if (textareaRef.current) {
+          textareaRef.current.style.height = 'auto';
+        }
+      };
+
       // A turn is already in flight: stash this message instead of sending it.
       // Upload attached files now so the queued record contains durable image
       // descriptors that can be sent even if another session is open later.
@@ -1421,6 +1581,21 @@ export function useChatComposerState({
         const queuedSessionKey = sessionKey;
         if (!queuedSessionKey) {
           // Nothing has been sent yet, so there is no session to queue for.
+          return;
+        }
+
+        if (appCommand) {
+          // `/clear` would pull the context out from under the running turn:
+          // refused, and left in the composer to send once the turn ends.
+          if (isBuiltInCommand(appCommand.command) && IDLE_ONLY_BUILT_IN_COMMANDS.has(appCommand.command.name)) {
+            addMessage({
+              type: 'error',
+              content: t('input.commandUnavailableWhileRunning', { command: appCommand.command.name }),
+              timestamp: new Date(),
+            });
+            return;
+          }
+          runAppCommand(appCommand.command, appCommand.commandInput);
           return;
         }
 
@@ -1469,47 +1644,11 @@ export function useChatComposerState({
         return;
       }
 
-      // Intercept slash commands only when "/" is the first input character.
-      // Also accept exact "help" as a convenience alias for users who expect CLI-style help.
-      const commandInput = currentInput.trimEnd();
-      // A pasted card makes "help" the text of a real message about the paste.
-      const isHelpAlias = commandInput.trim().toLowerCase() === 'help' && pastedFiles.length === 0;
-      // Pasted text that happens to start with a command name is not a command.
-      if (
-        !submitOptions?.skipCommandInterception
-        && ((commandInput.startsWith('/') && typedInput.trimStart().startsWith('/')) || isHelpAlias)
-      ) {
-        // The name ends at the first whitespace of any kind, so "/cmd" followed
-        // by a line break still runs /cmd (the Claude Code CLI splits the same way).
-        const firstWhitespace = commandInput.search(/\s/);
-        const commandName = isHelpAlias
-          ? '/help'
-          : firstWhitespace > 0 ? commandInput.slice(0, firstWhitespace) : commandInput;
-        const matchedCommand =
-          slashCommands.find((cmd: SlashCommand) => cmd.name === commandName) ||
-          (commandName === '/help'
-            ? ({
-                name: '/help',
-                description: 'Show help documentation for Claude Code',
-                namespace: 'builtin',
-                metadata: { type: 'builtin' },
-              } as SlashCommand)
-            : undefined);
-        if (matchedCommand && !isPromptCommand(matchedCommand)) {
-          executeCommand(matchedCommand, isHelpAlias ? '/help' : commandInput);
-          recordSentMessage(currentInput);
-          setInput('');
-          inputValueRef.current = '';
-          setAttachedFiles([]);
-          setPastedTexts([]);
-          setAttachmentRejections([]);
-          resetCommandMenuState();
-          setIsTextareaExpanded(false);
-          if (textareaRef.current) {
-            textareaRef.current.style.height = 'auto';
-          }
-          return;
-        }
+      // Intercept slash commands only when "/" is the first input character
+      // (and exact "help"); see `findAppCommand`.
+      if (appCommand) {
+        runAppCommand(appCommand.command, appCommand.commandInput);
+        return;
       }
 
       const messageContent = currentInput;
@@ -1730,6 +1869,7 @@ export function useChatComposerState({
       currentSessionId,
       editingAnchorId,
       executeCommand,
+      findAppCommand,
       isLoading,
       onSessionProcessing,
       onSessionEstablished,
@@ -1745,7 +1885,6 @@ export function useChatComposerState({
       sessionKey,
       addMessage,
       setIsUserScrolledUp,
-      slashCommands,
       steerIntoRunningTurn,
       supportsSteering,
       refuseUnresolvedRouteSession,

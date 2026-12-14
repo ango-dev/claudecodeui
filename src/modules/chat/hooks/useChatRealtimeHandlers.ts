@@ -21,6 +21,30 @@ const hasActionablePermissionRequests = (requests: Array<{ toolName?: unknown }>
 /** How many finished runs per session are remembered for `complete` dedupe; a page only ever re-sees recent ones. */
 const HANDLED_RUNS_PER_SESSION = 20;
 
+/**
+ * How often the streaming row of a session that is not open is rewritten.
+ * Nobody is looking at it, so this only keeps it close enough that opening
+ * the session mid-stream shows most of the reply; the open session's own
+ * buffer flushes every 100 ms.
+ */
+const OFFSCREEN_STREAM_FLUSH_MS = 500;
+
+/** A session's stream in progress: everything it has streamed so far. */
+type SessionStream = {
+  text: string;
+  /** The server's stamp on its first delta; the streaming row sorts by it. */
+  startedAt: string | null;
+  provider: LLMProvider;
+};
+
+/** What this page has seen of a session's current run, by `seq`. */
+type RunSeqState = {
+  /** The id of the turn prompt that opened the run, once it has been seen. */
+  promptId: string | null;
+  /** Every `seq` of the run this page has acted on; a replayed one is dropped. */
+  seen: Set<number>;
+};
+
 type UseChatRealtimeHandlersArgs = {
   isActive: boolean;
   subscribe: (listener: (event: ServerEvent) => void) => () => void;
@@ -33,7 +57,8 @@ type UseChatRealtimeHandlersArgs = {
   streamTimerRef: MutableRefObject<number | null>;
   accumulatedStreamRef: MutableRefObject<string>;
   /**
-   * Highest live `seq` observed per session. Essential for reconnect catch-up:
+   * Highest live `seq` observed per session in its current run (cleared when
+   * the run ends or a new one opens). Essential for reconnect catch-up:
    * `chat.subscribe` sends this value as `lastSeq` so the server replays only
    * the events this client actually missed. Written here on every sequenced
    * frame; read wherever a `chat.subscribe` is sent (session open, reconnect).
@@ -110,6 +135,18 @@ export function useChatRealtimeHandlers({
   // a browser whose clock is off the server's cannot draw the reply in
   // progress above the prompt, or below the tool call that followed it.
   const streamStartedAtRef = useRef<string | null>(null);
+  // Every session's stream in progress, whichever session is open, until its
+  // `stream_end` (or the run's `complete`). The open session's buffer above
+  // is only what it draws from, and a session switch empties it: this is what
+  // lets a reply streamed off-screen be one row its saved copy can retire,
+  // and keeps the start of a reply the user left or opened mid-stream.
+  const streamsBySessionRef = useRef(new Map<string, SessionStream>());
+  // The pending throttled write of each off-screen session's streaming row.
+  const offscreenStreamTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  // Per session, the `seq`s of its current run this page has seen. The server
+  // may number each run from 1 again, so both the `lastSeq` a subscribe sends
+  // and the replay dedupe below are kept per run, not per session.
+  const runSeqStatesRef = useRef(new Map<string, RunSeqState>());
 
   // Keep the latest pending-permission snapshot available to the websocket
   // listener so back-to-back permission events can dedupe and re-arm the
@@ -120,6 +157,19 @@ export function useChatRealtimeHandlers({
     pendingPermissionRequestsRef.current = pendingPermissionRequests;
   }, [pendingPermissionRequests]);
 
+  // Off-screen stream writes still pending when the page goes have nothing to
+  // update. (Not in the listener effect's cleanup: that re-runs on every
+  // dependency change, mid-stream.)
+  useEffect(() => {
+    const offscreenStreamTimers = offscreenStreamTimersRef.current;
+    return () => {
+      for (const timer of offscreenStreamTimers.values()) {
+        clearTimeout(timer);
+      }
+      offscreenStreamTimers.clear();
+    };
+  }, []);
+
   useEffect(() => {
     // What a session that has finished responding is left with: the tasks it
     // launched that are still running, or nothing, which marks it idle. The
@@ -127,6 +177,30 @@ export function useChatRealtimeHandlers({
     // from, so this reads the same answer they draw.
     const reportRemainingBackgroundWork = (sid: string) => {
       onSessionBackground?.(sid, collectRunningBackgroundTasks(normalizedToChatMessages(sessionStore.getMessages(sid))));
+    };
+
+    // Ends a session's stream, whichever session is open: its whole text is
+    // written as its `__streaming_<sid>` row and turned into a reply row, which
+    // the saved copy then retires (see `findSavedCopyInTurn` in the store).
+    const finishSessionStream = (sessionId: string, isViewedSession: boolean) => {
+      if (isViewedSession) {
+        if (streamTimerRef.current) {
+          clearTimeout(streamTimerRef.current);
+          streamTimerRef.current = null;
+        }
+        accumulatedStreamRef.current = '';
+      }
+      const offscreenTimer = offscreenStreamTimersRef.current.get(sessionId);
+      if (offscreenTimer !== undefined) {
+        clearTimeout(offscreenTimer);
+        offscreenStreamTimersRef.current.delete(sessionId);
+      }
+      const stream = streamsBySessionRef.current.get(sessionId);
+      streamsBySessionRef.current.delete(sessionId);
+      if (stream?.text) {
+        sessionStore.updateStreaming(sessionId, stream.text, stream.provider, stream.startedAt ?? undefined);
+      }
+      sessionStore.finalizeStreaming(sessionId);
     };
 
     const handleEvent = (msg: ServerEvent) => {
@@ -140,8 +214,31 @@ export function useChatRealtimeHandlers({
       // fallback to the viewed session above would name the wrong one.
       const soundSessionId = (typeof msg.sessionId === 'string' && msg.sessionId) || undefined;
 
-      // Record replay progress for every sequenced live event.
+      // Record replay progress for every sequenced live event — per run, as
+      // the server may number each run from 1 again. A turn prompt this page
+      // has not seen opens a new run: the `lastSeq` a subscribe sends starts
+      // over from it (a `complete` resets it too, below). A `seq` already seen
+      // in this run is a replay — a second subscribe, or a server replaying the
+      // run from its start to a `lastSeq` it never issued — and is dropped
+      // whole: stored again, a row would show twice and a delta repeat its text.
       if (sid && typeof msg.seq === 'number') {
+        const opensNewRun = msg.kind === 'text'
+          && msg.isTurnPrompt === true
+          && typeof msg.id === 'string'
+          && runSeqStatesRef.current.get(sid)?.promptId !== msg.id;
+        if (opensNewRun) {
+          runSeqStatesRef.current.set(sid, { promptId: msg.id as string, seen: new Set() });
+          lastSeqRef.current.delete(sid);
+        }
+        let runSeqState = runSeqStatesRef.current.get(sid);
+        if (!runSeqState) {
+          runSeqState = { promptId: null, seen: new Set() };
+          runSeqStatesRef.current.set(sid, runSeqState);
+        }
+        if (runSeqState.seen.has(msg.seq)) {
+          return;
+        }
+        runSeqState.seen.add(msg.seq);
         const known = lastSeqRef.current.get(sid) ?? 0;
         if (msg.seq > known) {
           lastSeqRef.current.set(sid, msg.seq);
@@ -297,22 +394,42 @@ export function useChatRealtimeHandlers({
       const isFromViewedSession = sid === activeViewSessionId;
 
       // --- Streaming: buffer for performance ---
-      // The buffer is the viewed session's only: this socket also watches the
-      // runs it started in sessions it has since left, and their text joined
-      // into it streamed one session's reply into another.
+      // Each session's text goes into its own stream only: this socket also
+      // watches the runs it started in sessions it has since left, and their
+      // text joined into one buffer streamed one session's reply into another.
       if (msg.kind === 'stream_delta') {
         const text = (msg.content as string) || '';
         if (!text) return;
+        const streamSessionId = msg.sessionId;
+        // No stream in progress means this delta starts a new one.
+        const sessionStream = streamsBySessionRef.current.get(streamSessionId) ?? {
+          text: '',
+          startedAt: typeof msg.timestamp === 'string' ? msg.timestamp : null,
+          provider: typeof msg.provider === 'string' ? msg.provider as LLMProvider : provider,
+        };
+        sessionStream.text += text;
+        streamsBySessionRef.current.set(streamSessionId, sessionStream);
         if (!isFromViewedSession) {
-          sessionStore.appendRealtime(msg.sessionId, msg as unknown as NormalizedMessage);
+          // A session nobody is looking at gets the same single streaming row
+          // as the open one — stored a row per delta, its saved copy could
+          // retire none of them — written at most every
+          // OFFSCREEN_STREAM_FLUSH_MS rather than re-merged per delta.
+          if (!offscreenStreamTimersRef.current.has(streamSessionId)) {
+            offscreenStreamTimersRef.current.set(streamSessionId, setTimeout(() => {
+              offscreenStreamTimersRef.current.delete(streamSessionId);
+              const latest = streamsBySessionRef.current.get(streamSessionId);
+              if (latest) {
+                sessionStore.updateStreaming(streamSessionId, latest.text, latest.provider, latest.startedAt ?? undefined);
+              }
+            }, OFFSCREEN_STREAM_FLUSH_MS));
+          }
           return;
         }
-        // An empty buffer means this delta starts a new stream, however the
-        // previous one was cleared (here, or by a session switch).
-        if (!accumulatedStreamRef.current) {
-          streamStartedAtRef.current = typeof msg.timestamp === 'string' ? msg.timestamp : null;
-        }
-        accumulatedStreamRef.current += text;
+        // The open session's buffer is its whole stream so far, so a reply
+        // that began while another session was open, or before a session
+        // switch emptied the buffer, keeps its beginning.
+        accumulatedStreamRef.current = sessionStream.text;
+        streamStartedAtRef.current = sessionStream.startedAt;
         if (!streamTimerRef.current) {
           streamTimerRef.current = window.setTimeout(() => {
             streamTimerRef.current = null;
@@ -325,21 +442,8 @@ export function useChatRealtimeHandlers({
       }
 
       if (msg.kind === 'stream_end') {
-        if (sid && !isFromViewedSession) {
-          sessionStore.finalizeStreaming(sid);
-          return;
-        }
-        if (streamTimerRef.current) {
-          clearTimeout(streamTimerRef.current);
-          streamTimerRef.current = null;
-        }
-        if (sid) {
-          if (accumulatedStreamRef.current) {
-            sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider, streamStartedAtRef.current ?? undefined);
-          }
-          sessionStore.finalizeStreaming(sid);
-        }
-        accumulatedStreamRef.current = '';
+        // Another session's end of stream leaves the open one's buffer alone.
+        finishSessionStream(msg.sessionId, isFromViewedSession);
         return;
       }
 
@@ -365,6 +469,11 @@ export function useChatRealtimeHandlers({
           // rather than at the next running-sessions poll, so Enter queues
           // instead of colliding with it.
           onSessionProcessing?.(sid);
+          // A stream still open here is from a run whose end never reached
+          // this page; it is over, and must not run into this run's reply.
+          if (streamsBySessionRef.current.has(sid)) {
+            finishSessionStream(sid, isFromViewedSession);
+          }
           // The queued messages it was made of are sent; their cards go now.
           if (Array.isArray(msg.queuedMessageIds)) {
             forgetSentQueuedMessages(
@@ -391,18 +500,24 @@ export function useChatRealtimeHandlers({
             handledRunIdsRef.current.set(sid, [...handledRunIds, runId].slice(-HANDLED_RUNS_PER_SESSION));
           }
 
-          // Flush any remaining streaming state — the viewed session's own;
-          // another session ending leaves the open one's stream alone.
+          // The run is over: the `lastSeq` a subscribe sends starts over, as
+          // nothing of the session's next run has been seen yet.
+          if (sid) {
+            runSeqStatesRef.current.delete(sid);
+            lastSeqRef.current.delete(sid);
+          }
+
+          // Flush any remaining streaming state — this session's own; another
+          // session ending leaves the open one's buffer alone.
           if (isFromViewedSession) {
             if (streamTimerRef.current) {
               clearTimeout(streamTimerRef.current);
               streamTimerRef.current = null;
             }
-            if (sid && accumulatedStreamRef.current) {
-              sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider, streamStartedAtRef.current ?? undefined);
-              sessionStore.finalizeStreaming(sid);
-            }
             accumulatedStreamRef.current = '';
+          }
+          if (sid && streamsBySessionRef.current.has(sid)) {
+            finishSessionStream(sid, isFromViewedSession);
           }
 
           // `complete` is the unified terminal event — every provider run ends
