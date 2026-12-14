@@ -126,3 +126,39 @@ test('a disabled consumer does not request until it is enabled', async () => {
   await waitFor(() => assert.equal(result.current.commands.length, 1));
   assert.equal(listCommands.mock.calls.length, 1);
 });
+
+test('a refreshed copy of the same project does not ask again', async () => {
+  listCommands.mockResolvedValue(jsonResponse({ builtIn: [{ name: '/help' }], custom: [] }));
+  listSkills.mockResolvedValue(jsonResponse({ data: { skills: [] } }));
+
+  const { useProjectSlashCommands } = await import('@/shared/hooks/useProjectSlashCommands');
+  const { result, rerender } = renderHook(
+    ({ current }: { current: Project }) => useProjectSlashCommands(current, 'claude'),
+    { initialProps: { current: project } },
+  );
+  await waitFor(() => assert.equal(result.current.commands.length, 1));
+
+  // The TaskMaster probe replaces the selected project with a new object.
+  rerender({ current: { ...project, taskmaster: { hasTaskmaster: false } } as Project });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(listCommands.mock.calls.length, 1);
+  assert.equal(listSkills.mock.calls.length, 1);
+
+  rerender({ current: { ...project, fullPath: '/work/other-repo' } });
+  await waitFor(() => assert.equal(listCommands.mock.calls.length, 2));
+});
+
+test('the skills are asked for without waiting for the commands', async () => {
+  let answerCommands: (value: unknown) => void = () => undefined;
+  listCommands.mockReturnValue(new Promise((resolve) => {
+    answerCommands = resolve;
+  }));
+  listSkills.mockResolvedValue(jsonResponse({ data: { skills: [] } }));
+
+  const { useProjectSlashCommands } = await import('@/shared/hooks/useProjectSlashCommands');
+  const { result } = renderHook(() => useProjectSlashCommands(project, 'claude'));
+
+  await waitFor(() => assert.equal(listSkills.mock.calls.length, 1));
+  answerCommands(jsonResponse({ builtIn: [{ name: '/help' }], custom: [] }));
+  await waitFor(() => assert.equal(result.current.commands.length, 1));
+});

@@ -86,6 +86,12 @@ export function useProjectSlashCommands(
   // on the next successful fetch.
   const [error, setError] = useState(false);
 
+  // The project is read through its path alone: the project object is
+  // replaced whenever its metadata refreshes (the TaskMaster probe right after
+  // a project is opened, a rename), and each new object used to refetch the
+  // whole list.
+  const workspacePath = selectedProject ? (selectedProject.fullPath || selectedProject.path || '') : null;
+
   useEffect(() => {
     if (!enabled) {
       return undefined;
@@ -94,7 +100,7 @@ export function useProjectSlashCommands(
     let cancelled = false;
 
     const fetchCommands = async () => {
-      if (!selectedProject) {
+      if (workspacePath === null) {
         setCommands([]);
         setIsLoading(false);
         setError(false);
@@ -105,15 +111,18 @@ export function useProjectSlashCommands(
       setError(false);
 
       try {
-        const workspacePath = selectedProject.fullPath || selectedProject.path || '';
-        const response = await api.commands.list(workspacePath || selectedProject.path);
+        // Both lists are asked for at once; the skills used to wait for the
+        // commands to come back first.
+        const skillsRequest = api.providers.skills(provider, { workspacePath });
+        skillsRequest.catch(() => undefined);
+        const response = await api.commands.list(workspacePath);
 
         if (!response.ok) {
           throw new Error('Failed to fetch commands');
         }
 
         const data = await response.json();
-        const skillsResponse = await api.providers.skills(provider, { workspacePath });
+        const skillsResponse = await skillsRequest;
         const skillsData = skillsResponse.ok
           ? ((await skillsResponse.json()) as ProviderSkillsResponse)
           : null;
@@ -158,7 +167,7 @@ export function useProjectSlashCommands(
     return () => {
       cancelled = true;
     };
-  }, [enabled, selectedProject, provider]);
+  }, [enabled, workspacePath, provider]);
 
   return { commands, isLoading, error };
 }
