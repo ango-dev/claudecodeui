@@ -12,6 +12,7 @@ import {
 } from '@/shared/hooks/useSessionProtection';
 import type { BackgroundTaskSummary, GetSessionActivity, IsSessionProcessing, MarkSessionBackground, MarkSessionIdle, MarkSessionProcessing, SessionActivity, SessionActivityMap, SyncProcessingSessions } from '@/shared/types';
 import { api } from '@/shared/api';
+import WebSocketContext from '@/shared/context/WebSocketContext';
 
 type RunningSessionApiItem = {
   sessionId?: unknown;
@@ -176,6 +177,22 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
 
     return () => window.clearInterval(interval);
   }, [refreshRunningSessions]);
+
+  // Runs that started or ended while the chat socket was down are only known
+  // to the server: re-read them as soon as it is back, so the sidebar and the
+  // workspace show the right busy sessions without waiting for the next poll.
+  // Read without `useWebSocket` so the provider also works without a socket.
+  const subscribeToSocket = useContext(WebSocketContext)?.subscribe;
+  useEffect(() => {
+    if (!subscribeToSocket) {
+      return undefined;
+    }
+    return subscribeToSocket((event) => {
+      if (event.kind === 'websocket_reconnected') {
+        void refreshRunningSessions();
+      }
+    });
+  }, [refreshRunningSessions, subscribeToSocket]);
 
   const actions = useMemo<SessionProtectionActions>(
     () => ({
