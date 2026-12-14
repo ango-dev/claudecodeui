@@ -56,6 +56,9 @@
     <meta name="format-detection" content="telephone=no" />
   </head>
   <body>
+    <!-- Tells iOS 26+ that the top edge is the solid theme colour, so the
+         Home Screen app gets no edge blur over the header (see .ios-top-edge). -->
+    <div class="ios-top-edge" aria-hidden="true"></div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
     

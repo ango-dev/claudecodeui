@@ -167,6 +167,28 @@
     overscroll-behavior-y: contain;
   }
   
+  /* iOS 26+ blurs the top edge of a Home Screen web app (its scroll edge
+     effect) unless a fixed, opaque box spanning at least 90% of the width
+     and taller than 10px sits at the top centre. No CSS or meta switch turns
+     the blur off, and the app's own header is neither fixed nor full width,
+     so this strip is that box: WebKit reads its declared colour, the theme
+     background, without sampling pixels. `background-clip: text` with no
+     text paints nothing, so it never covers the app, and it takes no taps.
+     See github.com/rexdotsh/ios-pwa-top-blur for the WebKit rules. */
+  .ios-top-edge {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 11px;
+    z-index: 2147483647;
+    pointer-events: none;
+    background-color: hsl(var(--background));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
   /* Root element with safe area padding for PWA */
   #root {
     min-height: 100vh;
