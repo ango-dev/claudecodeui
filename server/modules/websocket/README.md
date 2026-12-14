@@ -136,6 +136,7 @@ flowchart TD
   D -->|chat.stop-task| F2[providerRuntimeService.stopBackgroundTask]
   D -->|chat.subscribe| G[chat_subscribed ack + attach socket + replay events seq > lastSeq]
   D -->|chat.permission-response| H[providerRuntimeService.resolveToolApproval]
+  D -->|chat.ping| P[send kind:pong]
   D -->|other| I[send kind:protocol_error]
 ```
 
@@ -145,6 +146,7 @@ flowchart TD
 2. **Unified terminal lifecycle**: every provider run ends with exactly one `complete` message built by `createCompleteMessage()` (`server/shared/utils.ts`): `{ kind: "complete", sessionId, actualSessionId, exitCode, success, aborted }`. The chat handler emits a synthetic `complete` for runs that crash or get aborted, and the run registry drops duplicate completes.
 3. **Per-run event log**: every live event gets a monotonically increasing `seq`. `chat.subscribe { sessions: [{ sessionId, lastSeq }] }` re-attaches the live stream to the requesting socket (any provider, not just Claude) and replays events with `seq > lastSeq`. A session's runs are numbered on from one another, so a `lastSeq` left over from an earlier run replays the whole current run; a `lastSeq` the server never issued (one from before a restart) does too. A tool row re-sent while it runs is buffered once (its latest output). If the buffer no longer covers `lastSeq`, the client refreshes over REST.
 4. `chat_subscribed` includes `isProcessing` (replaces `check-session-status`) and `pendingPermissions` (replaces `get-pending-permissions`).
+5. **Liveness**: the gateway pings every socket every 30 s and terminates one that missed a pong, which frees server-side state. A browser cannot see those pings, so the client sends `chat.ping` (answered with `{ kind: "pong" }` on the same socket) when the page is shown again, regains focus or comes back online, and while visible whenever the socket has been quiet for 10 s. No answer within a few seconds means a half-open socket (a phone that slept, a Wi-Fi to cellular switch): the client drops it and reconnects at once, then catches up with `chat.subscribe` replay.
 
 ## `/shell` Terminal Flow
 

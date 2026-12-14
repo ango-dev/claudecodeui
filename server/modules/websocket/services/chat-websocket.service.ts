@@ -1090,13 +1090,14 @@ function handlePermissionResponse(data: AnyRecord, dependencies: ChatWebSocketDe
  * - `chat.subscribe`           { sessions: [{ sessionId, lastSeq? }] }
  * - `chat.permission-response` { requestId, allow, updatedInput?, message?, rememberEntry? }
  * - `chat.presence`            { visible, focused }
+ * - `chat.ping`                {} — answered with `{ kind: 'pong' }`
  *
  * Outbound protocol (server to client): every frame is `kind`-based — either
  * a provider `NormalizedMessage` (with `seq`; every run opens with its prompt
  * as a user `text` row flagged `isTurnPrompt`, and ends with one `complete`
  * carrying the run's `runId` and, for exactly one socket, `playSound: true`) or a gateway event
  * (`chat_subscribed`, `chat_steer_accepted`, `session_upserted`,
- * `loading_progress`, `protocol_error`, `side_question`).
+ * `loading_progress`, `protocol_error`, `side_question`, `pong`).
  */
 /**
  * Runs a turn the server starts itself, with no requesting client.
@@ -1252,6 +1253,12 @@ export function handleChatConnection(
             visible: data.visible === true,
             focused: data.focused === true,
           });
+          return;
+        case 'chat.ping':
+          // Liveness check: a page that woke from sleep or changed networks
+          // asks whether this socket still carries frames, and opens a new
+          // one at once if no answer comes.
+          sendJson(ws, { kind: 'pong', timestamp: new Date().toISOString() });
           return;
         default:
           sendProtocolError(ws, 'UNKNOWN_MESSAGE_TYPE', `Unknown message type "${messageType}".`);
