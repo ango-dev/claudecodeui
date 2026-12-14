@@ -285,7 +285,7 @@ export default function FileContextMenu({
           className={cn(
             'min-w-[180px] py-1 px-1',
             'bg-popover border border-border rounded-lg shadow-lg',
-            'animate-in fade-in-0 zoom-in-95',
+            'motion-pop origin-top-left',
             'data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95',
           )}
         >

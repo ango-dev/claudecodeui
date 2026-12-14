@@ -88,13 +88,14 @@ export const CollapsibleContent = React.forwardRef<HTMLDivElement, React.HTMLAtt
         ref={ref}
         data-state={open ? 'open' : 'closed'}
         className={cn(
-          'grid transition-[grid-template-rows] duration-200 ease-out',
+          'grid transition-[grid-template-rows] duration-[240ms] ease-[var(--motion-ease)]',
           open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
           className
         )}
         {...props}
       >
-        <div className="overflow-hidden">
+        {/* The body fades as the row opens, so it is not just unclipped. */}
+        <div className={cn('overflow-hidden transition-opacity duration-[240ms] ease-out', open ? 'opacity-100' : 'opacity-0')}>
           {children}
         </div>
       </div>

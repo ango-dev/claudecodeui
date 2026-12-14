@@ -123,6 +123,12 @@ export default {
         xl: '0 20px 40px -8px hsl(var(--shadow-color) / 0.16), 0 8px 16px -8px hsl(var(--shadow-color) / 0.08)',
         '2xl': '0 28px 56px -12px hsl(var(--shadow-color) / 0.22)',
       },
+      // Buttons press in with the standalone `scale` property (`motion-press`
+      // in src/index.css); these two utilities must not switch its transition off.
+      transitionProperty: {
+        colors: 'color, background-color, border-color, text-decoration-color, fill, stroke, scale',
+        transform: 'transform, scale',
+      },
       spacing: {
         'safe-area-inset-bottom': 'env(safe-area-inset-bottom)',
         'mobile-nav': 'var(--mobile-nav-total)',
@@ -136,8 +142,10 @@ export default {
           from: { opacity: '0' },
           to: { opacity: '1' },
         },
+        // Opaque well before it lands, so the spring's settle is seen, not faded.
         'dialog-content-show': {
-          from: { opacity: '0', transform: 'translate(-50%, -48%) scale(0.96)' },
+          from: { opacity: '0', transform: 'translate(-50%, -48%) scale(0.95)' },
+          '45%': { opacity: '1' },
           to: { opacity: '1', transform: 'translate(-50%, -50%) scale(1)' },
         },
         'bottom-sheet-content-show': {
@@ -147,9 +155,10 @@ export default {
       },
       animation: {
         shimmer: 'shimmer 2s linear infinite',
-        'dialog-overlay-show': 'dialog-overlay-show 150ms ease-out',
-        'dialog-content-show': 'dialog-content-show 150ms ease-out',
-        'bottom-sheet-content-show': 'bottom-sheet-content-show 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+        // Curves and durations are the motion tokens in src/index.css.
+        'dialog-overlay-show': 'dialog-overlay-show var(--motion-base) ease-out',
+        'dialog-content-show': 'dialog-content-show var(--motion-slow) var(--motion-spring)',
+        'bottom-sheet-content-show': 'bottom-sheet-content-show var(--motion-slow) var(--motion-ease)',
       },
     },
   },

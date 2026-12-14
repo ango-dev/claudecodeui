@@ -1222,3 +1222,134 @@
     -webkit-user-drag: none;
   }
 }
+
+/* ───────────────────────── Motion ─────────────────────────
+   One small vocabulary for the app's animations, in the spirit of the
+   platform's own: short, decelerating, settling without a bounce.
+
+   Everything here animates transform and opacity only, so it runs on the
+   compositor and never moves layout (the transcript's scroll anchoring and the
+   composer dock's measured height depend on that). Enter animations use
+   `backwards` fill: once finished the element carries no transform, so it
+   creates no stacking context or containing block afterwards.
+
+   Reduced motion: the global rule in the base layer collapses every animation
+   and transition to an instant change, so none of these need their own guard;
+   the few effects that are not time-based (the press scale) opt out below. */
+:root {
+  /* Decelerating curve of sheets and popovers. */
+  --motion-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  /* Leaving the screen: quick to get going, nothing to settle. */
+  --motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  /* A critically-ish damped spring (2% overshoot) for things that land:
+     dialogs, menus. Browsers without linear() get the plain curve. */
+  --motion-spring: var(--motion-ease);
+  --motion-fast: 160ms;
+  --motion-base: 240ms;
+  --motion-slow: 340ms;
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --motion-spring: linear(
+      0, 0.054, 0.178, 0.33, 0.483, 0.621, 0.737, 0.829, 0.898, 0.948, 0.981,
+      1.002, 1.013, 1.019, 1.02, 1.019, 1.016, 1.013, 1.01, 1.007, 1.005, 1.003,
+      1.002, 1.001, 1
+    );
+  }
+}
+
+@layer components {
+  /* Menus and popovers: grow out of the control that opened them. The origin
+     comes from a Tailwind `origin-*` utility on the same element. */
+  .motion-pop {
+    animation: motion-pop var(--motion-slow) var(--motion-spring) backwards;
+  }
+
+  /* Things that arrive in the flow: a new message, a notice, a queued card. */
+  .motion-rise {
+    animation: motion-rise var(--motion-base) var(--motion-ease) backwards;
+  }
+
+  /* Content revealed under its header: a project's sessions, a details body. */
+  .motion-drop {
+    animation: motion-drop var(--motion-base) var(--motion-ease) backwards;
+  }
+
+  /* Opacity only, for surfaces that measure themselves while they appear
+     (tooltips, the selection menu) and for whole panels. */
+  .motion-fade {
+    animation: motion-fade var(--motion-fast) ease-out backwards;
+  }
+
+  /* Small things that pop into a row: attachment chips, a pin, a badge. */
+  .motion-chip {
+    animation: motion-chip var(--motion-base) var(--motion-spring) backwards;
+  }
+
+  /* Full-screen sheets: the panel settles while its backdrop fades. */
+  .motion-sheet {
+    animation: motion-sheet var(--motion-slow) var(--motion-spring) backwards;
+  }
+
+  .motion-backdrop {
+    animation: motion-fade var(--motion-base) ease-out backwards;
+  }
+
+  /* Children arrive one after another; used for short, fixed sets only. */
+  .motion-stagger > * {
+    animation: motion-rise var(--motion-slow) var(--motion-ease) backwards;
+  }
+  .motion-stagger > :nth-child(2) { animation-delay: 45ms; }
+  .motion-stagger > :nth-child(3) { animation-delay: 90ms; }
+  .motion-stagger > :nth-child(4) { animation-delay: 135ms; }
+  .motion-stagger > :nth-child(n + 5) { animation-delay: 180ms; }
+
+  /* Press feedback: the control gives slightly under the pointer or finger.
+     The standalone `scale` property composes with any transform utility the
+     control already uses for positioning, and is covered by the transition
+     every button has (see tailwind.config.js for `transition-colors`). */
+  @media (prefers-reduced-motion: no-preference) {
+    .motion-press:active:not(:disabled) {
+      scale: 0.97;
+    }
+  }
+
+  /* The message box answers focus with a soft halo, eased in. Not while a
+     queue card or the activity tab is joined to its top edge: the halo would
+     draw across the join. */
+  [data-slot="prompt-input-box"] {
+    transition: border-color var(--motion-base) var(--motion-ease), box-shadow var(--motion-base) var(--motion-ease);
+  }
+
+  .chat-composer-shell:not(:has([data-slot="queued-attached"], .chat-activity-tab)) [data-slot="prompt-input-box"]:focus-within:not(.chat-input-expanded) {
+    box-shadow: 0 1px 2px hsl(var(--shadow-color) / 0.04), 0 0 0 3px hsl(var(--muted-foreground) / 0.12);
+  }
+
+  @keyframes motion-pop {
+    from { opacity: 0; transform: scale(0.94); }
+    40% { opacity: 1; }
+  }
+
+  @keyframes motion-rise {
+    from { opacity: 0; transform: translateY(6px); }
+  }
+
+  @keyframes motion-drop {
+    from { opacity: 0; transform: translateY(-4px); }
+  }
+
+  @keyframes motion-fade {
+    from { opacity: 0; }
+  }
+
+  @keyframes motion-chip {
+    from { opacity: 0; transform: scale(0.88); }
+    50% { opacity: 1; }
+  }
+
+  @keyframes motion-sheet {
+    from { opacity: 0; transform: translateY(10px) scale(0.98); }
+    45% { opacity: 1; }
+  }
+}
