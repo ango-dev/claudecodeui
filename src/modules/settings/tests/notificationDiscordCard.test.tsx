@@ -25,6 +25,7 @@ const EMPTY: NotificationDiscordState = {
   threadId: null,
   events: { completed: true, failed: true, cancelled: false, background: true, decision: true },
   includeNames: true,
+  includeReplyPreview: true,
   mentionUserId: null,
   mentionOn: { decision: true, failed: true },
   lastDelivery: null,
@@ -76,6 +77,7 @@ function fakeServer(url: string, init: RequestInit = {}): Response {
       enabled: body.enabled,
       events: body.events,
       includeNames: body.includeNames,
+      includeReplyPreview: body.includeReplyPreview,
       mentionUserId: body.mentionUserId,
       mentionOn: body.mentionOn,
     };
@@ -129,6 +131,10 @@ describe('NotificationDiscordCard', () => {
     expect(checkbox('Run stopped').checked).toBe(false);
     expect(checkbox('Include project and session names').checked).toBe(true);
     expect(screen.getByText(/session names you typed yourself, will be posted to Discord/)).toBeTruthy();
+    // Reply previews start on, saying that reply text goes to Discord.
+    expect(checkbox('Include a preview of the reply').checked).toBe(true);
+    expect(screen.getByTestId('notification-discord-preview-note').textContent)
+      .toBe('A few sentences of the agent\'s final reply (or the error, when a run fails) will be posted to Discord as plain text. Your prompts are never sent.');
     // The mention choices wait for a user ID.
     expect(checkbox('When a decision is waiting').disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Send test message' })).toBeNull();
@@ -153,6 +159,7 @@ describe('NotificationDiscordCard', () => {
       enabled: true,
       events: { completed: true, failed: true, cancelled: false, background: true, decision: true },
       includeNames: true,
+      includeReplyPreview: true,
       mentionUserId: null,
       mentionOn: { decision: true, failed: true },
     });
@@ -189,9 +196,41 @@ describe('NotificationDiscordCard', () => {
       enabled: true,
       events: { completed: true, failed: true, cancelled: true, background: true, decision: true },
       includeNames: false,
+      includeReplyPreview: true,
       mentionUserId: '987654321098765432',
       mentionOn: { decision: true, failed: false },
     });
+  });
+
+  it('turns reply previews off and back on, independently of the names option', async () => {
+    state = SAVED;
+    render(<NotificationDiscordCard />);
+    await screen.findByTestId('notification-discord-saved');
+    expect(saveButton().disabled).toBe(true);
+
+    fireEvent.click(checkbox('Include a preview of the reply'));
+    expect(screen.getByTestId('notification-discord-preview-note').textContent)
+      .toBe('Messages only say that a run finished or failed; none of the reply or error text is sent.');
+    expect(checkbox('Include project and session names').checked).toBe(true);
+    expect(saveButton().disabled).toBe(false);
+    fireEvent.click(saveButton());
+    await screen.findByText('Saved');
+    expect(calls.filter((call) => call.method === 'PUT').at(-1)?.body).toMatchObject({ includeNames: true, includeReplyPreview: false });
+    expect(state.includeReplyPreview).toBe(false);
+
+    // Toggling back to the saved value leaves nothing to save.
+    fireEvent.click(checkbox('Include a preview of the reply'));
+    fireEvent.click(checkbox('Include a preview of the reply'));
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it('treats a server that sends no preview option as previews on', async () => {
+    const { includeReplyPreview: _omitted, ...withoutOption } = SAVED;
+    state = withoutOption as NotificationDiscordState;
+    render(<NotificationDiscordCard />);
+    await screen.findByTestId('notification-discord-saved');
+    expect(checkbox('Include a preview of the reply').checked).toBe(true);
+    expect(saveButton().disabled).toBe(true);
   });
 
   it('replaces the webhook through a fresh URL field that can be cancelled', async () => {

@@ -19,12 +19,14 @@ import {
   notifyRunFailed as notifyRunFailedJs,
   notifyRunStopped as notifyRunStoppedJs,
   notifyUserIfEnabled,
+  setNotificationReplyResolver,
   setNotificationRunResolver,
 } from '@/modules/notifications/index.js';
 import {
   createDiscordNotificationsService,
   discordNotificationsService,
 } from '@/modules/notifications/services/discord-notifications.service.js';
+import { chatRunRegistry } from '@/modules/websocket/index.js';
 
 import {
   buildNotificationPayload,
@@ -84,7 +86,7 @@ const notifyUser = notifyUserIfEnabled as unknown as (input: { userId: number; e
 
 const DISCORD_URL = `https://discord.com/api/webhooks/323456789012345678/${'Qq7_-'.repeat(13)}LAST`;
 
-type Posted = { title: string; fields: Array<{ name: string; value: string }>; content?: string; body: string };
+type Posted = { title: string; description: string; fields: Array<{ name: string; value: string }>; content?: string; body: string };
 
 async function withDiscord(
   t: TestContext,
@@ -96,7 +98,7 @@ async function withDiscord(
     req.on('data', (chunk) => { body += chunk; });
     req.on('end', () => {
       const json = JSON.parse(body);
-      posted.push({ title: json.embeds[0].title, fields: json.embeds[0].fields ?? [], content: json.content, body });
+      posted.push({ title: json.embeds[0].title, description: json.embeds[0].description, fields: json.embeds[0].fields ?? [], content: json.content, body });
       res.end('{}');
     });
   });
@@ -158,7 +160,90 @@ test('discord: run events and pending decisions reach the channel with agent, pr
     // The runtime's own summary of the session is never posted.
     assert.equal(field('Approval needed', 'Session'), undefined);
     assert.doesNotMatch(posted.map((entry) => entry.body).join('\n'), /Needs approval|Codex run|Claude bg/);
-    assert.doesNotMatch(posted.map((entry) => entry.body).join('\n'), /stack trace with secrets/);
+    // A failed run previews the error it ended with (reply previews are on by default).
+    assert.equal(byTitle['Run failed'].description, 'stack trace with secrets');
+    // No run is known for these sessions, so no reply to preview.
+    assert.equal(byTitle['Run finished'].description, 'The agent finished its turn.');
+    assert.equal(byTitle['Background work finished'].description, 'Work that kept running after the turn has finished.');
+  });
+});
+
+test('discord: each agent\'s final reply, as its run streamed it, is previewed on "Run finished"', async (t) => {
+  await withDiscord(t, async ({ userId, posted, notifier }) => {
+    notifier.saveConfig(userId, { url: DISCORD_URL });
+    setNotificationRunResolver((appSessionId: string) => chatRunRegistry.getRun(appSessionId)?.runId ?? null);
+    setNotificationReplyResolver((appSessionId: string) => chatRunRegistry.getRunReply(appSessionId));
+    try {
+      const runFor = (appSessionId: string, provider: 'claude' | 'codex' | 'antigravity', nativeId: string) => {
+        sessionsDb.createAppSession(appSessionId, provider, '/workspace/payments');
+        sessionsDb.assignProviderSessionId(appSessionId, nativeId);
+        const run = chatRunRegistry.startRun({ appSessionId, provider, providerSessionId: nativeId, connection: null, userId });
+        assert.ok(run);
+        return (frame: Record<string, unknown>) => run.writer.send({ provider, sessionId: nativeId, ...frame });
+      };
+
+      // Claude: tools, then the reply as one row. The runtime reports with
+      // its native session id, right after its `complete`.
+      const claude = runFor('app-claude', 'claude', 'claude-native');
+      claude({ kind: 'text', role: 'user', content: 'PROMPT-TEXT', isTurnPrompt: true });
+      claude({ kind: 'tool_use', id: 'b1', toolName: 'Bash', toolInput: { command: 'TOOL-INPUT' } });
+      claude({ kind: 'tool_result', id: 'b1', toolId: 'b1', toolResult: { content: 'TOOL-OUTPUT' } });
+      claude({ kind: 'text', role: 'assistant', content: 'Fixed the **login** bug.\n\n```ts\nconst x = 1;\n```' });
+      claude({ kind: 'complete', exitCode: 0 });
+      notifyRunStopped({ userId, provider: 'claude', sessionId: 'claude-native', stopReason: 'completed' });
+
+      // Codex: deltas plus the final row.
+      const codex = runFor('app-codex', 'codex', 'codex-thread');
+      codex({ kind: 'stream_delta', content: 'Renamed ' });
+      codex({ kind: 'text', role: 'assistant', content: 'Renamed the flag in 4 files.', streamed: true });
+      codex({ kind: 'stream_end' });
+      codex({ kind: 'complete', exitCode: 0 });
+      notifyRunStopped({ userId, provider: 'codex', sessionId: 'codex-thread', stopReason: 'completed' });
+
+      // Antigravity: deltas closed by stream_end, no final row.
+      const agy = runFor('app-agy', 'antigravity', 'agy-native');
+      agy({ kind: 'stream_delta', content: 'The config ' });
+      agy({ kind: 'stream_delta', content: 'is valid now.' });
+      agy({ kind: 'stream_end' });
+      agy({ kind: 'complete', exitCode: 0 });
+      notifyRunStopped({ userId, provider: 'antigravity', sessionId: 'agy-native', stopReason: 'completed' });
+      await settle(notifier);
+
+      const descriptions = Object.fromEntries(posted.map((entry) => [entry.fields.find((field) => field.name === 'Agent')?.value, entry.description]));
+      assert.deepEqual(descriptions, {
+        Claude: 'Fixed the login bug.\n[ts code]',
+        Codex: 'Renamed the flag in 4 files.',
+        Antigravity: 'The config is valid now.',
+      });
+      const bodies = posted.map((entry) => entry.body).join('\n');
+      assert.doesNotMatch(bodies, /PROMPT-TEXT|TOOL-INPUT|TOOL-OUTPUT|const x/);
+
+      // Background work that reports back after the turn previews its own words.
+      claude({ kind: 'text', role: 'assistant', content: 'The nightly build passed.' });
+      notifyBackgroundWorkCompleted({ userId, provider: 'claude', sessionId: 'claude-native' });
+      // A failed run previews the error row the chat showed, not the runtime's wrapper.
+      const failing = runFor('app-fail', 'codex', 'codex-fail');
+      failing({ kind: 'error', content: 'Quota exceeded for gpt-5.\nRetry after 10 minutes.' });
+      notifyRunFailed({ userId, provider: 'codex', sessionId: 'codex-fail', error: new Error('turn failed (wrapper)') });
+      await settle(notifier);
+      const [background, failed] = posted.slice(3);
+      assert.deepEqual([background.title, background.description], ['Background work finished', 'The nightly build passed.']);
+      assert.deepEqual([failed.title, failed.description], ['Run failed', 'Quota exceeded for gpt-5.']);
+
+      // Turned off: the same events post their fixed text.
+      notifier.saveConfig(userId, { includeReplyPreview: false });
+      const quiet = runFor('app-quiet', 'claude', 'claude-quiet');
+      quiet({ kind: 'text', role: 'assistant', content: 'PRIVATE-REPLY' });
+      quiet({ kind: 'complete', exitCode: 0 });
+      notifyRunStopped({ userId, provider: 'claude', sessionId: 'claude-quiet', stopReason: 'completed' });
+      await settle(notifier);
+      assert.equal(posted.at(-1)?.description, 'The agent finished its turn.');
+      assert.doesNotMatch(posted.at(-1)?.body ?? '', /PRIVATE-REPLY/);
+    } finally {
+      setNotificationRunResolver(null);
+      setNotificationReplyResolver(null);
+      chatRunRegistry.clearAll();
+    }
   });
 });
 

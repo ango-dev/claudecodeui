@@ -29,7 +29,7 @@ const DELIVERY_TYPE_KEYS: Record<string, string> = {
 
 const shortId = (id: string) => (id.length > 8 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id);
 
-/** Rendered by NotificationsSettingsTab: the Discord channel webhook, which events it posts, names, mention and a test message. */
+/** Rendered by NotificationsSettingsTab: the Discord channel webhook, which events it posts, names, reply previews, mention and a test message. */
 export default function NotificationDiscordCard() {
   const { t, i18n } = useTranslation('settings');
   const {
@@ -239,6 +239,23 @@ export default function NotificationDiscordCard() {
             </label>
             <p className="pl-6 text-xs text-muted-foreground">
               {draft.includeNames ? t('notifications.discord.includeNamesNote') : t('notifications.discord.excludeNamesNote')}
+            </p>
+          </div>
+
+          <div className="space-y-1 border-t border-border pt-4">
+            <label className="flex items-start gap-2 text-sm text-foreground">
+              <input
+                type="checkbox"
+                checked={draft.includeReplyPreview}
+                onChange={(event) => updateDraft({ includeReplyPreview: event.target.checked })}
+                className="mt-0.5 h-4 w-4 shrink-0"
+              />
+              {t('notifications.discord.includeReplyPreview')}
+            </label>
+            <p className="pl-6 text-xs text-muted-foreground" data-testid="notification-discord-preview-note">
+              {draft.includeReplyPreview
+                ? t('notifications.discord.includeReplyPreviewNote')
+                : t('notifications.discord.excludeReplyPreviewNote')}
             </p>
           </div>
 

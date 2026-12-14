@@ -579,3 +579,224 @@ test('the test message needs a configured webhook and is sent while disabled', a
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Reply previews: a finished run's final reply (or a failed run's error) as
+// the embed's description, like a phone notification from the Claude app.
+// ---------------------------------------------------------------------------
+
+async function withPreviewNotifier(
+  runTest: (context: {
+    userId: number;
+    notifier: ReturnType<typeof createDiscordNotificationsService>;
+    fake: FakeDiscord;
+    preview: (previewText: string | null, fields?: Record<string, unknown>) => Promise<any>;
+  }) => Promise<void>,
+): Promise<void> {
+  await withDatabase(async (userId) => {
+    const fake = await startFakeDiscord();
+    try {
+      const notifier = notifierFor(fake);
+      notifier.saveConfig(userId, { url: DISCORD_URL });
+      let sequence = 0;
+      // Posts one event and returns the embed Discord received.
+      const preview = async (previewText: string | null, fields: Record<string, unknown> = {}) => {
+        sequence += 1;
+        const before = fake.hits.length;
+        await notifier.sendForEvent({
+          userId,
+          event: event({ sessionId: `preview-${sequence}`, meta: { stopReason: 'completed' }, ...fields }),
+          agentName: 'Claude',
+          previewText,
+        });
+        return fake.hits.length > before ? fake.hits.at(-1)?.json.embeds[0] : null;
+      };
+      await runTest({ userId, notifier, fake, preview });
+    } finally {
+      await fake.close();
+    }
+  });
+}
+
+test('preview: a short reply is posted as plain text with its markdown flattened', async () => {
+  await withPreviewNotifier(async ({ preview, notifier, userId }) => {
+    assert.equal(notifier.getConfig(userId).includeReplyPreview, true, 'on by default');
+
+    const embed = await preview([
+      '## Fixed',
+      '',
+      '**The login bug** is fixed in [auth.ts](src/auth.ts): the `session_token` check',
+      'ran *before* the cookie was read. Docs: [guide](https://example.com/docs/a_b_c) and <https://example.com/x>.',
+    ].join('\n'));
+    assert.equal(embed.title, 'Run finished');
+    assert.equal(
+      embed.description,
+      'Fixed\nThe login bug is fixed in auth.ts: the session\\_token check ran before the cookie was read. '
+        + 'Docs: guide (https://example.com/docs/a_b_c) and https://example.com/x.',
+    );
+    // The agent and other fields are unchanged.
+    assert.deepEqual(embed.fields.map((field: { name: string }) => field.name), ['Agent']);
+  });
+});
+
+test('preview: code blocks collapse to a marker, lists and tables to lines, whitespace collapses', async () => {
+  await withPreviewNotifier(async ({ preview }) => {
+    const embed = await preview([
+      'Here is the fix:',
+      '',
+      '```ts',
+      'const secretValue = computeTheThing();',
+      'export default secretValue;',
+      '```',
+      '',
+      '```',
+      'npm test',
+      '```',
+      '',
+      'Changed    files:',
+      '- `src/a.ts` — new   helper',
+      '  wrapped onto a second line',
+      '* [ ] follow-up',
+      '1. first',
+      '',
+      '| File | Lines |',
+      '|------|------:|',
+      '| a.ts | 12 |',
+      '',
+      '---',
+      '> quoted note',
+    ].join('\n'));
+    assert.equal(embed.description, [
+      'Here is the fix:',
+      '[ts code]',
+      '[code]',
+      'Changed files:',
+      '• src/a.ts — new helper wrapped onto a second line',
+      '☐ follow-up',
+      '\\1. first',
+      'File · Lines',
+    ].join('\n'), 'at most eight lines');
+    assert.doesNotMatch(embed.description, /computeTheThing|npm test|```/);
+
+    // A reply that opens with code is previewed from its first words.
+    const opensWithCode = await preview('```diff\n- a\n+ b\n```\nRenamed the flag everywhere.');
+    assert.equal(opensWithCode.description, 'Renamed the flag everywhere.');
+    // A reply cut off inside a code block still says code was there.
+    const unclosed = await preview('Started on it:\n```py\nprint(1)');
+    assert.equal(unclosed.description, 'Started on it:\n[py code]');
+  });
+});
+
+test('preview: a long reply is cut at a sentence or word boundary, with an ellipsis', async () => {
+  await withPreviewNotifier(async ({ preview }) => {
+    const sentence = 'The migration now runs inside one transaction so a failure leaves nothing half applied.';
+    const sentences = await preview(Array.from({ length: 12 }, () => sentence).join(' '));
+    assert.ok(sentences.description.length <= 450, `${sentences.description.length} characters`);
+    assert.ok(sentences.description.endsWith('applied. …'), sentences.description.slice(-30));
+
+    const words = await preview(`${'word '.repeat(200)}end`);
+    assert.ok(words.description.length <= 450);
+    assert.match(words.description, /(?:^| )word…$/, 'whole words only');
+
+    const unbroken = await preview('x'.repeat(2000));
+    assert.equal(unbroken.description, `${'x'.repeat(449)}…`);
+
+    // Emoji are never split into half a character.
+    const emoji = await preview('🙂'.repeat(600));
+    assert.doesNotMatch(emoji.description, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+});
+
+test('preview: a reply that ends on a summary is previewed from its summary', async () => {
+  await withPreviewNotifier(async ({ preview }) => {
+    const steps = Array.from({ length: 6 }, (_, index) => `Step ${index + 1}: looked at module ${index + 1} in detail.`).join('\n\n');
+    const withHeading = await preview(`${steps}\n\n## Summary\n\n- Fixed the race in the queue.\n- Added two tests.\n\n## Next steps\n\nShip it.`);
+    assert.equal(withHeading.description, '• Fixed the race in the queue.\n• Added two tests.');
+
+    const withLead = await preview(`${steps}\n\nIn short, the queue no longer drops messages.`);
+    assert.equal(withLead.description, 'In short, the queue no longer drops messages.');
+
+    // Otherwise the opening is what is previewed.
+    const opening = await preview(`Done: the queue no longer drops messages.\n\n${steps}`);
+    assert.ok(opening.description.startsWith('Done: the queue no longer drops messages.\nStep 1:'));
+  });
+});
+
+test('preview: mentions and markdown in the reply cannot ping anyone or render', async () => {
+  await withPreviewNotifier(async ({ preview, fake }) => {
+    const embed = await preview('@everyone and @here: ping <@123456789012345678>, <@&223456789012345678> and <#323456789012345678>.\n# not a heading\n-# not subtext\n||spoiler|| ~~gone~~ `<@1>`');
+    assert.equal(
+      embed.description,
+      '@\u200beveryone and @\u200bhere: ping \\<@123456789012345678\\>, \\<@&223456789012345678\\> and \\<#323456789012345678\\>.\n'
+        + 'not a heading\n\\-# not subtext spoiler gone \\<@1\\>',
+    );
+    assert.deepEqual(fake.hits.at(-1)?.json.allowed_mentions, { parse: [] });
+    assert.equal(fake.hits.at(-1)?.json.content, undefined);
+  });
+});
+
+test('preview: whatever the reply, the post stays inside Discord\'s embed limits', async () => {
+  await withPreviewNotifier(async ({ preview, fake }) => {
+    const hostile = `${'*_<@everyone>|~`'.repeat(20_000)}\n${'line\n'.repeat(5000)}`;
+    const embed = await preview(hostile, { meta: { stopReason: 'completed', durationMs: 5000 } });
+    assert.ok(embed.description.length <= 4096);
+    const total = embed.title.length + embed.description.length
+      + embed.fields.reduce((sum: number, field: { name: string; value: string }) => sum + field.name.length + field.value.length, 0);
+    assert.ok(total <= 6000, `${total} characters`);
+    assert.ok(Buffer.byteLength(fake.hits.at(-1)?.body ?? '') < 16_000);
+  });
+});
+
+test('preview: a failed run previews the first line of its error; other events never preview', async () => {
+  await withPreviewNotifier(async ({ preview, notifier, userId }) => {
+    notifier.saveConfig(userId, { events: { cancelled: true } });
+    const failed = await preview('Error: **spawn** claude ENOENT\n    at ChildProcess._handle (node:internal)\n', { kind: 'error', code: 'run.failed' });
+    assert.equal(failed.title, 'Run failed');
+    assert.equal(failed.description, 'Error: spawn claude ENOENT');
+
+    const longError = await preview(`Request failed: ${'quota exceeded for this model '.repeat(20)}`, { kind: 'error', code: 'run.failed' });
+    assert.ok(longError.description.length <= 200);
+
+    const background = await preview('The build finished: all 312 tests pass.', { code: 'run.background_completed' });
+    assert.equal(background.description, 'The build finished: all 312 tests pass.');
+
+    // A stopped run and every decision keep their fixed text.
+    const stopped = await preview('partial words', { meta: { stopReason: 'aborted' } });
+    assert.equal(stopped.description, 'The run was stopped before it finished.');
+    const approval = await preview('SECRET-REPLY', {
+      kind: 'action_required', requiresUserAction: true, code: 'permission.required', meta: { toolName: 'Bash' }, dedupeKey: 'pv-1',
+    });
+    assert.equal(approval.description, 'Approval for **Bash** is waiting.');
+    const question = await preview('SECRET-REPLY', {
+      kind: 'action_required', requiresUserAction: true, code: 'permission.required', meta: { toolName: 'AskUserQuestion' }, dedupeKey: 'pv-2',
+    });
+    assert.equal(question.description, 'The agent asked you a question.');
+
+    // Nothing to preview (an empty reply): the fixed text.
+    assert.equal((await preview('   \n\n')).description, 'The agent finished its turn.');
+    assert.equal((await preview(null)).description, 'The agent finished its turn.');
+  });
+});
+
+test('preview: turned off, no reply or error text is posted; a webhook saved before the option previews', async () => {
+  await withPreviewNotifier(async ({ preview, notifier, userId, fake }) => {
+    const off = notifier.saveConfig(userId, { includeReplyPreview: false });
+    assert.equal(off.includeReplyPreview, false);
+    // Independent of the names option.
+    assert.equal(off.includeNames, true);
+    assert.equal((await preview('SECRET-REPLY-TEXT')).description, 'The agent finished its turn.');
+    assert.equal(
+      (await preview('SECRET-ERROR-TEXT', { kind: 'error', code: 'run.failed' })).description,
+      'The run ended with an error. Open CloudCLI for details.',
+    );
+    assert.doesNotMatch(fake.hits.map((hit) => hit.body).join('\n'), /SECRET-/);
+
+    // A row written before the option existed has no `includeReplyPreview`: on.
+    const row = notificationChannelEndpointsDb.getEndpoint(userId, 'discord', 'default');
+    const metadata = notificationChannelEndpointsDb.parseMetadata(row?.metadata_json ?? null);
+    delete metadata.includeReplyPreview;
+    notificationChannelEndpointsDb.upsertEndpoint({ userId, channel: 'discord', endpointId: 'default', metadata, enabled: true });
+    assert.equal(notifier.getConfig(userId).includeReplyPreview, true);
+    assert.equal((await preview('Back on.')).description, 'Back on.');
+  });
+});

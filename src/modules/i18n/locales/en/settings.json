@@ -255,8 +255,11 @@
         "cancelled": "Run stopped"
       },
       "includeNames": "Include project and session names",
-      "includeNamesNote": "Project names, and session names you typed yourself, will be posted to Discord. Automatic session names come from your first message, so they are never sent. Prompts, replies, tool input and output, and file contents are never sent.",
-      "excludeNamesNote": "Messages name only the agent and the event. Prompts, replies, tool input and output, and file contents are never sent.",
+      "includeNamesNote": "Project names, and session names you typed yourself, will be posted to Discord. Automatic session names come from your first message, so they are never sent. Prompts, tool input and output, and file contents are never sent.",
+      "excludeNamesNote": "Messages name only the agent and the event. Prompts, tool input and output, and file contents are never sent.",
+      "includeReplyPreview": "Include a preview of the reply",
+      "includeReplyPreviewNote": "A few sentences of the agent's final reply (or the error, when a run fails) will be posted to Discord as plain text. Your prompts are never sent.",
+      "excludeReplyPreviewNote": "Messages only say that a run finished or failed; none of the reply or error text is sent.",
       "mentionLabel": "Mention me (optional)",
       "mentionPlaceholder": "Your Discord user ID",
       "mentionHint": "In Discord, turn on Developer Mode, then right-click your name and choose Copy User ID. Only you are mentioned, never @everyone or roles.",

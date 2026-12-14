@@ -1879,6 +1879,8 @@ export type NotificationDiscordState = {
   threadId: string | null;
   events: NotificationDiscordEvents;
   includeNames: boolean;
+  /** Whether a finished run's post previews its final reply (and a failed run's its error); on unless the owner turned it off. */
+  includeReplyPreview: boolean;
   mentionUserId: string | null;
   mentionOn: NotificationDiscordMentionEvents;
   lastDelivery: NotificationDiscordDelivery | null;
@@ -1890,6 +1892,7 @@ export type NotificationDiscordSaveInput = {
   enabled: boolean;
   events: NotificationDiscordEvents;
   includeNames: boolean;
+  includeReplyPreview: boolean;
   mentionUserId: string | null;
   mentionOn: NotificationDiscordMentionEvents;
 };

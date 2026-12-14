@@ -247,8 +247,11 @@
         "cancelled": "运行已停止"
       },
       "includeNames": "包含项目和会话名称",
-      "includeNamesNote": "项目名称以及你亲自输入的会话名称将发送到 Discord。自动生成的会话名称来自你的第一条消息，因此绝不会发送。绝不会发送提示词、回复、工具输入输出或文件内容。",
-      "excludeNamesNote": "消息只包含代理名称和事件。绝不会发送提示词、回复、工具输入输出或文件内容。",
+      "includeNamesNote": "项目名称以及你亲自输入的会话名称将发送到 Discord。自动生成的会话名称来自你的第一条消息，因此绝不会发送。绝不会发送提示词、工具输入输出或文件内容。",
+      "excludeNamesNote": "消息只包含代理名称和事件。绝不会发送提示词、工具输入输出或文件内容。",
+      "includeReplyPreview": "包含回复预览",
+      "includeReplyPreviewNote": "代理最终回复中的几句话（运行失败时为错误信息）将以纯文本形式发送到 Discord。你的提示词绝不会发送。",
+      "excludeReplyPreviewNote": "消息只说明运行已完成或失败，不会发送任何回复或错误文本。",
       "mentionLabel": "提及我（可选）",
       "mentionPlaceholder": "您的 Discord 用户 ID",
       "mentionHint": "在 Discord 中开启开发者模式，然后右键点击您的名字并选择“复制用户 ID”。只会提及您本人，绝不会提及 @everyone 或身份组。",

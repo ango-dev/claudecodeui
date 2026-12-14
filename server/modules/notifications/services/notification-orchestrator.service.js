@@ -99,6 +99,60 @@ function readRunId({ provider, sessionId, runId }) {
   }
 }
 
+/**
+ * Reads what an app session's current or just-finished chat run last said
+ * (its last reply and last error). Installed by the composition root from the
+ * chat run registry, like `resolveRunId`.
+ * @type {((appSessionId: string) => import('@/shared/types.js').ChatRunReplySnapshot | null) | null}
+ */
+let resolveRunReply = null;
+
+/**
+ * Installs (or, with `null`, removes) the lookup from app session id to what
+ * its current or just-finished chat run last said. Used by the server
+ * composition root (wired to the chat run registry) and by tests.
+ */
+function setNotificationReplyResolver(resolver) {
+  resolveRunReply = typeof resolver === 'function' ? resolver : null;
+}
+
+/** The reply snapshot of the run a lifecycle event belongs to, or null when unknown. */
+function readRunReply({ provider, sessionId }) {
+  if (!resolveRunReply || !sessionId) {
+    return null;
+  }
+  const appSessionId = resolveSessionRow(sessionId, provider)?.session_id ?? sessionId;
+  try {
+    const snapshot = resolveRunReply(appSessionId);
+    return snapshot && typeof snapshot === 'object' ? snapshot : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The text a channel may preview for a run lifecycle event, read at the
+ * moment the runtime reports the event (the run is still the session's
+ * current one then; a queued turn takes the slot only afterwards):
+ * - a finished run: its final reply;
+ * - background work finished: the reply that work wrote after the turn, if
+ *   any (a run that is going again has moved on to a new turn);
+ * - a failed run: the error the chat showed, else the runtime's error.
+ * Only the Discord channel reads it, and only when its owner allows previews.
+ */
+function readPreviewText(snapshot, { code, stopReason = null, errorMessage = null }) {
+  if (code === 'run.stopped') {
+    return stopReason === 'completed' ? snapshot?.finalReply ?? null : null;
+  }
+  if (code === 'run.background_completed') {
+    return snapshot && snapshot.finalReplyAfterComplete && !snapshot.running ? snapshot.finalReply : null;
+  }
+  if (code === 'run.failed') {
+    return snapshot?.lastError ?? errorMessage;
+  }
+  return null;
+}
+
 function createNotificationEvent({
   provider,
   sessionId = null,
@@ -108,6 +162,7 @@ function createNotificationEvent({
   severity = 'info',
   dedupeKey = null,
   runDedupeKey = /** @type {string | null} */ (null),
+  previewText = /** @type {string | null} */ (null),
   requiresUserAction = false
 }) {
   return {
@@ -121,6 +176,9 @@ function createNotificationEvent({
     dedupeKey,
     // Set on run lifecycle events whose run is known; see `isDuplicateOfRun`.
     runDedupeKey,
+    // The run's reply (or error) for channels that preview it; see
+    // `readPreviewText`. Kept out of `meta`, which other channels read.
+    previewText: typeof previewText === 'string' && previewText.trim() ? previewText : null,
     createdAt: new Date().toISOString()
   };
 }
@@ -317,13 +375,15 @@ const notificationChannels = [
     // decisions carry their request id in the dedupe key, so two different
     // prompts are never collapsed.
     isDuplicate: ({ duplicate, runDuplicate }) => runDuplicate ?? duplicate,
-    send: ({ userId, event, payload }) => discordNotificationsService.sendForEvent({
+    send: ({ userId, event }) => discordNotificationsService.sendForEvent({
       userId,
       event,
       agentName: PROVIDER_LABELS[event.provider] || null,
       // Not `payload.data.sessionName`: Web Push and desktop stay on the
       // user's own devices, Discord does not.
-      sessionName: resolveUserSetSessionName(event)
+      sessionName: resolveUserSetSessionName(event),
+      // Posted only when the owner left "Include a preview of the reply" on.
+      previewText: event.previewText ?? null
     })
   }
 ];
@@ -387,7 +447,8 @@ function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'co
       meta: { stopReason, sessionName, ...readDurationMeta(durationMs) },
       severity: 'info',
       dedupeKey: `${provider}:run:stop:${sessionId || 'none'}:${stopReason}`,
-      runDedupeKey: buildRunDedupeKey({ provider, sessionId, runId, suffix: `stop:${stopReason}` })
+      runDedupeKey: buildRunDedupeKey({ provider, sessionId, runId, suffix: `stop:${stopReason}` }),
+      previewText: readPreviewText(readRunReply({ provider, sessionId }), { code: 'run.stopped', stopReason })
     })
   });
 }
@@ -410,7 +471,8 @@ function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, ses
       code: 'run.background_completed',
       meta: { sessionName },
       severity: 'info',
-      runDedupeKey: buildRunDedupeKey({ provider, sessionId, runId, suffix: 'background' })
+      runDedupeKey: buildRunDedupeKey({ provider, sessionId, runId, suffix: 'background' }),
+      previewText: readPreviewText(readRunReply({ provider, sessionId }), { code: 'run.background_completed' })
     })
   });
 }
@@ -428,7 +490,8 @@ function notifyRunFailed({ userId, provider, sessionId = null, error, sessionNam
       meta: { error: errorMessage, sessionName, ...readDurationMeta(durationMs) },
       severity: 'error',
       dedupeKey: `${provider}:run:error:${sessionId || 'none'}:${errorMessage}`,
-      runDedupeKey: buildRunDedupeKey({ provider, sessionId, runId, suffix: 'error' })
+      runDedupeKey: buildRunDedupeKey({ provider, sessionId, runId, suffix: 'error' }),
+      previewText: readPreviewText(readRunReply({ provider, sessionId }), { code: 'run.failed', errorMessage })
     })
   });
 }
@@ -440,5 +503,6 @@ export {
   notifyRunStopped,
   notifyRunFailed,
   notifyBackgroundWorkCompleted,
-  setNotificationRunResolver
+  setNotificationRunResolver,
+  setNotificationReplyResolver
 };

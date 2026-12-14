@@ -297,6 +297,7 @@ router.put(
       enabled: readOptionalBoolean(body.enabled, 'enabled'),
       events: readBooleanSelection(body.events, DISCORD_EVENT_FIELDS, 'events'),
       includeNames: readOptionalBoolean(body.includeNames, 'includeNames'),
+      includeReplyPreview: readOptionalBoolean(body.includeReplyPreview, 'includeReplyPreview'),
       mentionUserId: readOptionalText(body.mentionUserId, 'mentionUserId', true),
       mentionOn: readBooleanSelection(body.mentionOn, DISCORD_MENTION_FIELDS, 'mentionOn'),
     });

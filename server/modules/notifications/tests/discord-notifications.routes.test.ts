@@ -99,6 +99,7 @@ test('discord routes: validate, save and return the webhook masked, edit options
       assert.equal(empty.status, 200);
       assert.equal(empty.json.data.discord.configured, false);
       assert.equal(empty.json.data.discord.events.decision, true);
+      assert.equal(empty.json.data.discord.includeReplyPreview, true);
 
       const noUrl = await call('PUT', '/api/notifications/discord', { enabled: true });
       assert.equal(noUrl.status, 400);
@@ -121,6 +122,9 @@ test('discord routes: validate, save and return the webhook masked, edit options
       assert.equal(badEvents.json.error.code, 'INVALID_REQUEST_BODY');
       const badFlag = await call('PUT', '/api/notifications/discord', { url: DISCORD_URL, includeNames: 'yes' });
       assert.equal(badFlag.status, 400);
+      const badPreviewFlag = await call('PUT', '/api/notifications/discord', { url: DISCORD_URL, includeReplyPreview: 'no' });
+      assert.equal(badPreviewFlag.status, 400);
+      assert.equal(badPreviewFlag.json.error.code, 'INVALID_REQUEST_BODY');
       const badMention = await call('PUT', '/api/notifications/discord', { url: DISCORD_URL, mentionUserId: '@me' });
       assert.equal(badMention.status, 400);
       assert.equal(badMention.json.error.code, 'DISCORD_MENTION_INVALID');
@@ -138,16 +142,23 @@ test('discord routes: validate, save and return the webhook masked, edit options
         { configured: true, enabled: true, webhookId: WEBHOOK_ID, tokenHint: '…WXYZ', mentionUserId: '987654321098765432' },
       );
       assert.ok(!saved.raw.includes(TOKEN.slice(0, 20)));
+      // Reply previews are on for a new webhook.
+      assert.equal(saved.json.data.discord.includeReplyPreview, true);
 
       const reread = await call('GET', '/api/notifications/discord');
       assert.equal(reread.json.data.discord.webhookId, WEBHOOK_ID);
       assert.ok(!reread.raw.includes(TOKEN.slice(0, 20)));
 
       // Options change without pasting the URL again.
-      const edited = await call('PUT', '/api/notifications/discord', { includeNames: false, events: { completed: false }, mentionUserId: null });
+      const edited = await call('PUT', '/api/notifications/discord', { includeNames: false, includeReplyPreview: false, events: { completed: false }, mentionUserId: null });
       assert.equal(edited.status, 200);
       assert.equal(edited.json.data.discord.webhookId, WEBHOOK_ID);
       assert.equal(edited.json.data.discord.includeNames, false);
+      assert.equal(edited.json.data.discord.includeReplyPreview, false);
+      // Each option is independent: leaving one out keeps it.
+      const keptOff = await call('PUT', '/api/notifications/discord', { includeNames: true });
+      assert.equal(keptOff.json.data.discord.includeReplyPreview, false);
+      assert.equal(keptOff.json.data.discord.includeNames, true);
       assert.equal(edited.json.data.discord.events.completed, false);
       assert.equal(edited.json.data.discord.mentionUserId, null);
 

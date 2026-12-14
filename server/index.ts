@@ -57,7 +57,7 @@ import { worktreesRoutes } from './modules/worktrees/index.js';
 import browserUseMcpRoutes from './modules/browser-use/browser-use-mcp.routes.js';
 import { browserUseService } from './modules/browser-use/browser-use.service.js';
 import { initializeDatabase, sessionsDb } from './modules/database/index.js';
-import { configureWebPush, setNotificationRunResolver } from './modules/notifications/index.js';
+import { configureWebPush, setNotificationReplyResolver, setNotificationRunResolver } from './modules/notifications/index.js';
 
 const __dirname = getModuleDirectory(import.meta.url);
 // The server source runs from /server, while the compiled output runs from /dist-server/server.
@@ -110,6 +110,9 @@ chatRunRegistry.setRetentionGuard((sessionId) => providerRuntimeService.hasBackg
 // Run lifecycle notifications (Discord, webhook) dedupe per chat run, so
 // back-to-back turns of one session are each reported.
 setNotificationRunResolver((appSessionId: string) => chatRunRegistry.getRun(appSessionId)?.runId ?? null);
+// Discord previews a finished run's reply (or a failed run's error) from what
+// the run's frames last said.
+setNotificationReplyResolver((appSessionId: string) => chatRunRegistry.getRunReply(appSessionId));
 
 createWebSocketServer(server, {
     verifyClient: {

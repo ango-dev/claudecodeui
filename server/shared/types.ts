@@ -2264,3 +2264,29 @@ export type OutboundDeliveryAttempt = {
   headers: Record<string, string | string[] | undefined> | null;
   body: string | null;
 };
+
+/**
+ * What a chat run last said, as the chat showed it, for notification channels
+ * that preview a finished run's reply (Discord).
+ *
+ * Produced by the websocket module's chat run registry from the run's own
+ * outbound frames, and read by the notifications orchestrator through the
+ * resolver the server composition root installs. Only the main thread's
+ * assistant text counts: tool output, thinking, subagent traffic and the
+ * user's prompt never do.
+ * - `finalReply`: the run's last assistant text, whole (a streamed reply is
+ *   the text of its deltas, or its final row when the provider sends one).
+ *   Long replies keep their head and tail around an elision, so the text is
+ *   bounded (a few kilobytes) whatever the reply's length.
+ * - `finalReplyAfterComplete`: whether that text arrived after the run's
+ *   terminal `complete`, i.e. it was written by background work reporting
+ *   back after the turn.
+ * - `lastError`: the content of the last error row the chat showed.
+ * - `running`: whether the run is still in progress.
+ */
+export type ChatRunReplySnapshot = {
+  finalReply: string | null;
+  finalReplyAfterComplete: boolean;
+  lastError: string | null;
+  running: boolean;
+};

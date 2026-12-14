@@ -23,11 +23,16 @@ import { AppError } from '@/shared/utils.js';
  * after it is saved; Settings sees the webhook id and the token's last four
  * characters only.
  *
- * Messages say what happened, never what was said: no prompt, reply, error,
- * question, plan, tool input/output or file content is ever sent. The owner
- * picks the events (including every kind of pending decision: tool
- * approvals, questions, plan reviews and other prompts the chat waits on),
- * whether project and session names are included, and an optional mention.
+ * Messages say what happened. The one thing said in the chat they may carry
+ * is a preview of a finished run's final reply (or of the error a failed run
+ * showed), like a phone notification from the Claude app, and only while the
+ * owner leaves "Include a preview of the reply" on (the default). The preview
+ * is flattened to plain text, cut at a sentence or word boundary, and has its
+ * mentions and markdown neutralised. No prompt, question, plan, tool
+ * input/output or file content is ever sent. The owner picks the events
+ * (including every kind of pending decision: tool approvals, questions, plan
+ * reviews and other prompts the chat waits on), whether project and session
+ * names are included, whether replies are previewed, and an optional mention.
  * A session name is only ever one the user typed: automatic names come from
  * the first message or the provider's summary of the chat, so sessions
  * without a typed name go out without a Session field.
@@ -60,6 +65,16 @@ const DISCORD_WEBHOOK_PATH = /^\/api(?:\/v\d{1,2})?\/webhooks\/(\d{17,20})\/([A-
 const DISCORD_SNOWFLAKE = /^\d{17,20}$/;
 // Names are cut so an embed field never nears Discord's 1024-character limit.
 const MAX_NAME_LENGTH = 100;
+// How much of a reply or an error a message previews, before escaping. A few
+// sentences, like a phone notification: long enough to tell what the agent
+// said, short enough that the channel stays a list of events.
+const REPLY_PREVIEW_LENGTH = 450;
+const ERROR_PREVIEW_LENGTH = 200;
+// A preview of a list or a table keeps at most this many lines.
+const MAX_PREVIEW_LINES = 8;
+// Discord's own limits: an embed description, and all of an embed's text.
+const MAX_EMBED_DESCRIPTION_LENGTH = 4096;
+const MAX_EMBED_TOTAL_LENGTH = 6000;
 
 const EMBED_COLORS = {
   completed: 0x22c55e,
@@ -129,6 +144,7 @@ type StoredDiscord = {
   enabled: boolean;
   events: DiscordEventSelection;
   includeNames: boolean;
+  includeReplyPreview: boolean;
   mentionUserId: string | null;
   mentionOn: DiscordMentionSelection;
   lastDelivery: DiscordDelivery | null;
@@ -144,6 +160,7 @@ type DiscordConfigView = {
   threadId: string | null;
   events: DiscordEventSelection;
   includeNames: boolean;
+  includeReplyPreview: boolean;
   mentionUserId: string | null;
   mentionOn: DiscordMentionSelection;
   lastDelivery: DiscordDelivery | null;
@@ -154,6 +171,7 @@ type DiscordConfigInput = {
   enabled?: boolean;
   events?: Partial<DiscordEventSelection>;
   includeNames?: boolean;
+  includeReplyPreview?: boolean;
   mentionUserId?: string | null;
   mentionOn?: Partial<DiscordMentionSelection>;
 };
@@ -340,6 +358,9 @@ function readStoredDiscord(userId: number): StoredDiscord | null {
     enabled: Boolean(row.enabled),
     events: readSelection(metadata.events, DISCORD_EVENT_KEYS, DEFAULT_EVENTS),
     includeNames: metadata.includeNames !== false,
+    // On unless the owner turned it off, so a webhook saved before the option
+    // existed previews replies too.
+    includeReplyPreview: metadata.includeReplyPreview !== false,
     mentionUserId: DISCORD_SNOWFLAKE.test(mentionUserId) ? mentionUserId : null,
     mentionOn: readSelection(metadata.mentionOn, DISCORD_MENTION_EVENT_KEYS, DEFAULT_MENTION_ON),
     lastDelivery,
@@ -360,6 +381,7 @@ function writeStoredDiscord(userId: number, discord: StoredDiscord): void {
       ...(discord.target.threadId ? { threadId: discord.target.threadId } : {}),
       events: discord.events,
       includeNames: discord.includeNames,
+      includeReplyPreview: discord.includeReplyPreview,
       ...(discord.mentionUserId ? { mentionUserId: discord.mentionUserId } : {}),
       mentionOn: discord.mentionOn,
       ...(discord.lastDelivery ? { lastDelivery: discord.lastDelivery } : {}),
@@ -379,6 +401,7 @@ function toConfigView(discord: StoredDiscord | null): DiscordConfigView {
       threadId: null,
       events: { ...DEFAULT_EVENTS },
       includeNames: true,
+      includeReplyPreview: true,
       mentionUserId: null,
       mentionOn: { ...DEFAULT_MENTION_ON },
       lastDelivery: null,
@@ -393,6 +416,7 @@ function toConfigView(discord: StoredDiscord | null): DiscordConfigView {
     threadId: discord.target.threadId,
     events: discord.events,
     includeNames: discord.includeNames,
+    includeReplyPreview: discord.includeReplyPreview,
     mentionUserId: discord.mentionUserId,
     mentionOn: discord.mentionOn,
     lastDelivery: discord.lastDelivery,
@@ -478,6 +502,285 @@ function escapeDiscordText(text: string): string {
   return cut.replace(/([\\*_~`|>[\]<])/g, '\\$1').replace(/^([#-])/, '\\$1');
 }
 
+// ----- Reply and error previews -----
+
+/** One block of a reply once its markdown is read: a paragraph, a heading, a list item or table row, or a code block. */
+type PreviewBlock = { kind: 'paragraph' | 'heading' | 'line' | 'code'; text: string };
+
+// A closing section a reply announces with a heading ("## Summary") or opens
+// its last paragraph with ("In short, ..."): what the reply comes down to.
+const SUMMARY_HEADING = /^(?:summary|in summary|tl;?\s?dr|conclusion|recap|result|results|outcome|bottom line|wrap[- ]?up|what (?:i|was) (?:changed|did|done|fixed)|changes(?: made)?)\b/i;
+const SUMMARY_LEAD = /^(?:in summary|to summari[sz]e|summary|tl;?\s?dr|in short|in conclusion|overall|bottom line|to recap|all done|net result)\b/i;
+const FENCE_OPEN = /^\s{0,3}(`{3,}|~{3,})\s*([\w#+.-]*)/;
+const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
+const THEMATIC_BREAK = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
+const TABLE_SEPARATOR = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const LIST_ITEM = /^\s*(?:([-*+])|(\d{1,3})[.)])\s+(?:\[([ xX])\]\s+)?(.*)$/;
+// Bare web addresses: kept whole and unescaped so Discord still links them.
+const WEB_URL = /https?:\/\/[^\s<>]+[^\s<>.,;:!?'")\]}*_~]/g;
+const HTML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'", nbsp: ' ' };
+
+/** Drops control characters and lone surrogate halves (a cut can leave one), so the JSON Discord gets is clean. */
+function toCleanText(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    // Control characters (tab and newline aside) and the private-use marks
+    // flattenInlineMarkdown uses as placeholders.
+    .replace(/[^\P{Cc}\t\n]|[\uE000\uE001]/gu, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+}
+
+/**
+ * Turns one line or paragraph of markdown into the text it reads as: links
+ * become their text (and the address, when it is a web one), emphasis,
+ * inline code and HTML tags lose their marks, entities are decoded and
+ * whitespace collapses. Web addresses are left whole.
+ */
+function flattenInlineMarkdown(text: string): string {
+  // Inline code first: its content is shown as is, never read as markdown.
+  const codeSpans: string[] = [];
+  let flattened = text.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_match, _ticks: string, code: string) => {
+    codeSpans.push(code.trim());
+    return `\uE000${codeSpans.length - 1}\uE000`;
+  });
+  flattened = flattened
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, (_match, alt: string) => (alt.trim() ? `[image: ${alt.trim()}]` : '[image]'))
+    .replace(/\[([^\]]+)\]\(\s*<?([^)\s>]*)>?(?:\s+"[^"]*")?\s*\)/g, (_match, label: string, address: string) => {
+      // A file path or an anchor says nothing outside CloudCLI: its text does.
+      if (!/^https?:\/\//i.test(address) || label.trim() === address) {
+        return label;
+      }
+      return `${label} (${address})`;
+    })
+    .replace(/<(https?:\/\/[^>\s]+)>/gi, '$1')
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/?(?:p|div|span|details|summary|sub|sup|b|i|u|em|strong|code|pre|kbd|mark|small|s|del|ins|ul|ol|li|h[1-6])\b[^>]*>/gi, '')
+    .replace(/&(amp|lt|gt|quot|apos|#39|nbsp);/g, (_match, name: string) => HTML_ENTITIES[name] ?? _match);
+
+  // Emphasis marks, outside web addresses (a_b_c in a URL is not italics).
+  const urls: string[] = [];
+  flattened = flattened.replace(WEB_URL, (url) => {
+    urls.push(url);
+    return `\uE001${urls.length - 1}\uE001`;
+  });
+  flattened = flattened
+    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2')
+    .replace(/(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?![\w*])/g, '$1$2')
+    .replace(/(^|[^\w])_(?=\S)([^_\n]*?\S)_(?!\w)/g, '$1$2')
+    .replace(/~~(?=\S)([\s\S]*?\S)~~/g, '$1')
+    .replace(/\|\|(?=\S)([\s\S]*?\S)\|\|/g, '$1');
+  return flattened
+    .replace(/\uE001(\d+)\uE001/g, (_match, index: string) => urls[Number(index)] ?? '')
+    .replace(/\uE000(\d+)\uE000/g, (_match, index: string) => codeSpans[Number(index)] ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Reads a reply's markdown as blocks. A fenced code block becomes one short
+ * marker (`[code]`, or `[ts code]` when it names its language), since code
+ * cut to a few hundred characters reads as noise; a list item or table row
+ * is a line of its own; quotes, rules and blank lines only separate text.
+ */
+function readPreviewBlocks(markdown: string): PreviewBlock[] {
+  const blocks: PreviewBlock[] = [];
+  let paragraph: string[] = [];
+  let fence: { marker: string; language: string } | null = null;
+
+  const endParagraph = () => {
+    const text = flattenInlineMarkdown(paragraph.join(' '));
+    if (text) {
+      blocks.push({ kind: 'paragraph', text });
+    }
+    paragraph = [];
+  };
+  const pushLine = (kind: PreviewBlock['kind'], raw: string) => {
+    const text = flattenInlineMarkdown(raw);
+    if (text) {
+      blocks.push({ kind, text });
+    }
+  };
+
+  for (const line of toCleanText(markdown).split('\n')) {
+    if (fence) {
+      const closing = line.trim();
+      if (closing.startsWith(fence.marker[0]) && /^(`{3,}|~{3,})$/.test(closing) && closing.length >= fence.marker.length) {
+        blocks.push({ kind: 'code', text: fence.language ? `[${fence.language} code]` : '[code]' });
+        fence = null;
+      }
+      continue;
+    }
+    const opening = FENCE_OPEN.exec(line);
+    if (opening) {
+      endParagraph();
+      fence = { marker: opening[1], language: opening[2].toLowerCase().slice(0, 20) };
+      continue;
+    }
+    if (!line.trim() || THEMATIC_BREAK.test(line)) {
+      endParagraph();
+      continue;
+    }
+    const heading = HEADING.exec(line);
+    if (heading) {
+      endParagraph();
+      pushLine('heading', heading[1]);
+      continue;
+    }
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      endParagraph();
+      if (!TABLE_SEPARATOR.test(line)) {
+        const cells = line.trim().slice(1, -1).split('|').map((cell) => cell.trim()).filter(Boolean);
+        pushLine('line', cells.join(' · '));
+      }
+      continue;
+    }
+    const listItem = LIST_ITEM.exec(line);
+    if (listItem) {
+      endParagraph();
+      const [, bullet, number, task, content] = listItem;
+      const marker = task ? (task === ' ' ? '☐' : '☑') : bullet ? '•' : `${number}.`;
+      pushLine('line', `${marker} ${content}`);
+      continue;
+    }
+    const lastBlock = blocks.at(-1);
+    if (!paragraph.length && lastBlock?.kind === 'line' && /^\s{2,}\S/.test(line)) {
+      // The wrapped continuation of a list item.
+      lastBlock.text = flattenInlineMarkdown(`${lastBlock.text} ${line}`);
+      continue;
+    }
+    paragraph.push(line.replace(/^\s{0,3}>\s?/, ''));
+  }
+  endParagraph();
+  if (fence) {
+    // A reply cut off inside a code block still shows that code was there.
+    blocks.push({ kind: 'code', text: fence.language ? `[${fence.language} code]` : '[code]' });
+  }
+  return blocks;
+}
+
+/**
+ * Picks what a reply comes down to. A reply usually leads with its answer
+ * ("Fixed: the login form now..."), so its opening is the default, as a phone
+ * notification shows it. A reply that closes on a summary instead (a
+ * "Summary" or "TL;DR" heading, or a last paragraph opening with "In short",
+ * "Overall", ...) is previewed from there: in a long reply that walks through
+ * steps first, the summary is what tells the owner how it ended. Code markers
+ * opening a reply are skipped when text follows.
+ */
+function selectPreviewBlocks(blocks: PreviewBlock[]): PreviewBlock[] {
+  let summaryHeading = -1;
+  for (let index = blocks.length - 2; index >= 0; index -= 1) {
+    if (blocks[index].kind === 'heading' && SUMMARY_HEADING.test(blocks[index].text)) {
+      summaryHeading = index;
+      break;
+    }
+  }
+  if (summaryHeading !== -1) {
+    const section = blocks.slice(summaryHeading + 1);
+    const nextHeading = section.findIndex((block) => block.kind === 'heading');
+    return nextHeading === -1 ? section : section.slice(0, nextHeading);
+  }
+  const last = blocks.at(-1);
+  if (blocks.length > 1 && last?.kind === 'paragraph' && SUMMARY_LEAD.test(last.text)) {
+    return [last];
+  }
+  const firstText = blocks.findIndex((block) => block.kind !== 'code');
+  return firstText > 0 ? blocks.slice(firstText) : blocks;
+}
+
+/**
+ * Cuts text to `maxLength` characters (ellipsis included) at the last
+ * sentence end, line end or, failing those, word end in its second half; a
+ * single unbroken run is cut where it must be. Text that fits is unchanged.
+ */
+function truncateAtBoundary(text: string, maxLength: number): string {
+  if (text.length <= maxLength) {
+    return text;
+  }
+  const window = text.slice(0, maxLength - 2);
+  const earliest = Math.floor(maxLength / 2);
+  let sentenceEnd = -1;
+  for (const match of window.matchAll(/[.!?。！？](?=\s)|\n/g)) {
+    const end = match[0] === '\n' ? match.index : match.index + 1;
+    if (end >= earliest) {
+      sentenceEnd = end;
+    }
+  }
+  if (sentenceEnd !== -1) {
+    return toCleanText(`${window.slice(0, sentenceEnd).trimEnd()} …`);
+  }
+  const wordEnd = window.search(/\s\S*$/);
+  const cut = wordEnd >= earliest ? window.slice(0, wordEnd) : text.slice(0, maxLength - 1);
+  // Punctuation left dangling at the cut reads as part of the next word.
+  return toCleanText(`${cut.trimEnd().replace(/[\s,;:(\-–—]+$/, '')}…`);
+}
+
+/** The plain-text preview of a reply: its opening (or closing summary), at most a few lines and REPLY_PREVIEW_LENGTH characters. */
+function buildReplyPreview(reply: string): string | null {
+  const selected = selectPreviewBlocks(readPreviewBlocks(reply)).slice(0, MAX_PREVIEW_LINES);
+  const text = selected.map((block) => block.text).join('\n').trim();
+  return text ? truncateAtBoundary(text, REPLY_PREVIEW_LENGTH) : null;
+}
+
+/** The preview of an error as the chat showed it: its first line of text, at most ERROR_PREVIEW_LENGTH characters. */
+function buildErrorPreview(error: string): string | null {
+  const firstLine = toCleanText(error).split('\n').map((line) => flattenInlineMarkdown(line)).find(Boolean);
+  return firstLine ? truncateAtBoundary(firstLine, ERROR_PREVIEW_LENGTH) : null;
+}
+
+/**
+ * Makes preview text show in Discord exactly as written: markdown marks,
+ * quotes, a masked link's `](` and mention brackets (`<@id>`, `<#id>`,
+ * `<@&id>`) are escaped (a bare `[code]` marker needs none), `@everyone` and `@here` are broken with a zero-width
+ * space (allowed_mentions already stops every ping; this keeps them from even
+ * looking like one), and a line that would start a heading, list or subtext
+ * is escaped. Web addresses stay whole so Discord still links them; links in
+ * an embed are never unfurled into previews of their own.
+ */
+function escapeDiscordPreview(text: string): string {
+  const escapeLine = (line: string) => {
+    let escaped = '';
+    let last = 0;
+    for (const match of line.matchAll(WEB_URL)) {
+      escaped += escapePlain(line.slice(last, match.index)) + match[0];
+      last = match.index + match[0].length;
+    }
+    escaped += escapePlain(line.slice(last));
+    return escaped.replace(/^(\s*)([#-]|\d+\.)/, '$1\\$2');
+  };
+  const escapePlain = (part: string) => part
+    .replace(/([\\*_~`|><])/g, '\\$1')
+    .replace(/\](?=\()/g, '\\]')
+    .replace(/@(everyone|here)\b/gi, '@\u200b$1');
+  return text.split('\n').map(escapeLine).join('\n');
+}
+
+/**
+ * Keeps an embed inside Discord's limits (4096 characters of description,
+ * 6000 of text in all) by shortening its description, never mid-escape.
+ * Previews are far shorter; this is the backstop that keeps a post from
+ * being refused with a 400 whatever a preview turns into.
+ */
+function fitEmbedLimits(embed: DiscordMessage['embeds'][number]): DiscordMessage['embeds'][number] {
+  if (!embed.description) {
+    return embed;
+  }
+  const otherText = embed.title.length
+    + (embed.fields ?? []).reduce((total, field) => total + field.name.length + field.value.length, 0);
+  const room = Math.min(MAX_EMBED_DESCRIPTION_LENGTH, MAX_EMBED_TOTAL_LENGTH - otherText);
+  if (embed.description.length <= room) {
+    return embed;
+  }
+  let cut = embed.description.slice(0, Math.max(0, room - 1));
+  // An odd run of backslashes at the end would escape the ellipsis.
+  if ((/\\+$/.exec(cut)?.[0].length ?? 0) % 2 === 1) {
+    cut = cut.slice(0, -1);
+  }
+  return { ...embed, description: `${toCleanText(cut)}…` };
+}
+
+// ---------------------------
+
 function formatDuration(durationMs: number): string {
   const totalSeconds = Math.max(1, Math.round(durationMs / 1000));
   const hours = Math.floor(totalSeconds / 3600);
@@ -509,9 +812,10 @@ const EVENT_TEXT: Record<DiscordDeliveryType, { title: string; description: stri
 };
 
 /**
- * Builds the message. Only fixed text, the agent's name, the tool's name and
- * (when allowed) project and session names go in; nothing the agent or the
- * owner wrote does.
+ * Builds the message. Fixed text, the agent's name, the tool's name and (when
+ * allowed) project and session names go in, and, when allowed, the plain-text
+ * `preview` of the run's reply or error as the description; nothing else the
+ * agent or the owner wrote does.
  */
 function buildDiscordMessage(input: {
   described: Pick<DescribedEvent, 'type' | 'key' | 'toolName'>;
@@ -521,6 +825,7 @@ function buildDiscordMessage(input: {
   sessionName: string | null;
   durationMs: number | null;
   mentionUserId: string | null;
+  preview?: string | null;
 }): DiscordMessage {
   const text = EVENT_TEXT[input.described.type];
   const fields: DiscordEmbedField[] = [];
@@ -540,9 +845,12 @@ function buildDiscordMessage(input: {
     fields.push({ name: 'Session', value: escapeDiscordText(input.sessionName), inline: false });
   }
 
-  const description = input.described.type === 'decision.approval' && input.described.toolName
-    ? `Approval for **${escapeDiscordText(input.described.toolName)}** is waiting.`
-    : text.description;
+  let description = text.description;
+  if (input.preview) {
+    description = escapeDiscordPreview(input.preview);
+  } else if (input.described.type === 'decision.approval' && input.described.toolName) {
+    description = `Approval for **${escapeDiscordText(input.described.toolName)}** is waiting.`;
+  }
 
   return {
     username: DISCORD_USERNAME,
@@ -550,13 +858,13 @@ function buildDiscordMessage(input: {
     // Never `@everyone`, roles or anyone a name happens to mention; at most
     // the one owner who opted in.
     allowed_mentions: input.mentionUserId ? { parse: [], users: [input.mentionUserId] } : { parse: [] },
-    embeds: [{
+    embeds: [fitEmbedLimits({
       title: text.title,
       description,
       color: text.color,
       ...(fields.length ? { fields } : {}),
       timestamp: input.createdAt,
-    }],
+    })],
   };
 }
 
@@ -839,6 +1147,7 @@ export function createDiscordNotificationsService(overrides: Partial<DiscordNoti
         enabled: input.enabled ?? existing?.enabled ?? true,
         events: readSelection({ ...existing?.events, ...input.events }, DISCORD_EVENT_KEYS, DEFAULT_EVENTS),
         includeNames: input.includeNames ?? existing?.includeNames ?? true,
+        includeReplyPreview: input.includeReplyPreview ?? existing?.includeReplyPreview ?? true,
         mentionUserId,
         mentionOn: readSelection({ ...existing?.mentionOn, ...input.mentionOn }, DISCORD_MENTION_EVENT_KEYS, DEFAULT_MENTION_ON),
         lastDelivery: existing && isSameTarget(existing.target, target) ? existing.lastDelivery : null,
@@ -879,13 +1188,17 @@ export function createDiscordNotificationsService(overrides: Partial<DiscordNoti
      * not choose and when no enabled webhook exists; otherwise starts the
      * delivery in the background. Never throws and the returned promise never
      * rejects. `agentName` and `sessionName` come resolved from the orchestrator,
-     * which passes a session name only when the user typed it.
+     * which passes a session name only when the user typed it. `previewText`
+     * is the run's final reply (finished, background work) or the error it
+     * showed (failed); it is previewed only while the owner allows it, and
+     * never for other events.
      */
-    sendForEvent({ userId, event, agentName = null, sessionName = null }: {
+    sendForEvent({ userId, event, agentName = null, sessionName = null, previewText = null }: {
       userId: number;
       event: OrchestratorEvent;
       agentName?: string | null;
       sessionName?: string | null;
+      previewText?: string | null;
     }): Promise<DiscordDelivery | null> {
       try {
         const described = event ? describeEvent(event) : null;
@@ -910,6 +1223,14 @@ export function createDiscordNotificationsService(overrides: Partial<DiscordNoti
           ? discord.mentionUserId
           : null;
         const createdAt = typeof event.createdAt === 'string' ? event.createdAt : new Date().toISOString();
+        let preview: string | null = null;
+        if (discord.includeReplyPreview && typeof previewText === 'string') {
+          if (described.key === 'failed') {
+            preview = buildErrorPreview(previewText);
+          } else if (described.key === 'completed' || described.key === 'background') {
+            preview = buildReplyPreview(previewText);
+          }
+        }
 
         return startDelivery(
           userId,
@@ -922,6 +1243,7 @@ export function createDiscordNotificationsService(overrides: Partial<DiscordNoti
             sessionName: discord.includeNames ? sessionName : null,
             durationMs,
             mentionUserId: mention,
+            preview,
           }),
           { eventId: `evt_${randomUUID()}`, type: described.type },
           options.retryDelaysMs.length + 1,

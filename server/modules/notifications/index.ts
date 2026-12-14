@@ -14,6 +14,9 @@ export {
   // Used by the server composition root to tell run lifecycle notifications
   // which chat run they belong to, so they dedupe per run, not per session.
   setNotificationRunResolver,
+  // Used by the server composition root to hand the Discord channel what a
+  // finished run last said (its reply, or the error it ended with).
+  setNotificationReplyResolver,
 } from '@/modules/notifications/services/notification-orchestrator.service.js';
 export {
   registerDesktopNotificationClient,

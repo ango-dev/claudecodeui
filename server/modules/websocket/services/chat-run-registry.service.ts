@@ -5,6 +5,7 @@ import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-wri
 import { broadcastSessionUpserted } from '@/modules/websocket/services/session-upsert-broadcast.service.js';
 import { WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import type {
+  ChatRunReplySnapshot,
   LLMProvider,
   NormalizedMessage,
   RealtimeClientConnection,
@@ -51,7 +52,105 @@ type ChatRun = {
   writer: ChatSessionWriter;
   startedAt: number;
   completedAt: number | null;
+  /** What the run last said, for notification previews; see `trackRunReply`. */
+  reply: RunReplyState;
 };
+
+/**
+ * The run's last words as its frames showed them: kept so a notification
+ * channel can preview a finished run's reply (see `getRunReply`).
+ * - `openStream`: text of the deltas of the stream still open; folded into
+ *   `finalReply` when the stream ends (or something that ends it arrives).
+ * - `finalReply` / `finalReplyAfterComplete` / `lastError`: as
+ *   `ChatRunReplySnapshot` describes them.
+ */
+type RunReplyState = {
+  openStream: string;
+  finalReply: string | null;
+  finalReplyAfterComplete: boolean;
+  lastError: string | null;
+};
+
+/**
+ * A reply longer than twice this keeps its first and last this-many
+ * characters around an elision: a preview reads the reply's opening or its
+ * closing paragraph, never its middle, and memory stays bounded however long
+ * a reply (or its stream) runs.
+ */
+const MAX_TRACKED_REPLY_PART = 4000;
+const TRACKED_REPLY_ELISION = '\n\n…\n\n';
+
+function appendBoundedReply(current: string, addition: string): string {
+  const joined = current + addition;
+  if (joined.length <= MAX_TRACKED_REPLY_PART * 2 + TRACKED_REPLY_ELISION.length) {
+    return joined;
+  }
+  // Once elided, the head is already the first part and stays put; the tail
+  // rolls forward with the new text.
+  return joined.slice(0, MAX_TRACKED_REPLY_PART) + TRACKED_REPLY_ELISION + joined.slice(-MAX_TRACKED_REPLY_PART);
+}
+
+function setFinalReply(run: ChatRun, text: string): void {
+  if (!text.trim()) {
+    return;
+  }
+  run.reply.finalReply = appendBoundedReply('', text);
+  run.reply.finalReplyAfterComplete = run.status === 'completed';
+}
+
+function closeOpenReplyStream(run: ChatRun): void {
+  const streamed = run.reply.openStream;
+  run.reply.openStream = '';
+  setFinalReply(run, streamed);
+}
+
+/**
+ * Follows one outbound frame for the run's last reply and error. Called
+ * before the frame is sequenced, so text arriving with or after the terminal
+ * `complete` is known for background work's.
+ *
+ * Every provider ends an assistant message one of three ways, and each is
+ * covered: a whole `text` row (Claude, Codex, OpenCode, Cursor); deltas then
+ * the same text as a row flagged `streamed` (Claude and Codex streaming); or
+ * deltas closed by `stream_end` with no row at all (Antigravity, Cursor).
+ * Subagent traffic (`parentToolUseId`), compaction rows, thinking and tool
+ * frames are never a reply; a tool call or a thought does close a stream left
+ * open, so text before it is not run into text after it.
+ */
+function trackRunReply(run: ChatRun, message: NormalizedMessage): void {
+  if ((message as NormalizedMessage & { parentToolUseId?: unknown }).parentToolUseId) {
+    return;
+  }
+  switch (message.kind) {
+    case 'stream_delta':
+      if (typeof message.content === 'string' && message.content) {
+        run.reply.openStream = appendBoundedReply(run.reply.openStream, message.content);
+      }
+      return;
+    case 'text':
+      if (message.role !== 'assistant' || message.compact || message.isCompactSummary) {
+        return;
+      }
+      // A streamed reply's final row carries the whole text the deltas sent.
+      run.reply.openStream = '';
+      setFinalReply(run, typeof message.content === 'string' ? message.content : '');
+      return;
+    case 'error':
+      closeOpenReplyStream(run);
+      if (typeof message.content === 'string' && message.content.trim()) {
+        run.reply.lastError = message.content.slice(0, MAX_TRACKED_REPLY_PART);
+      }
+      return;
+    case 'stream_end':
+    case 'tool_use':
+    case 'thinking':
+    case 'complete':
+      closeOpenReplyStream(run);
+      return;
+    default:
+      return;
+  }
+}
 
 /**
  * How long a completed run stays available for replay. Covers the window
@@ -229,6 +328,7 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     return null;
   }
 
+  trackRunReply(run, message);
   run.lastSeq += 1;
 
   const outbound: NormalizedMessage = {
@@ -455,6 +555,7 @@ export const chatRunRegistry = {
       writer: null as unknown as ChatSessionWriter,
       startedAt: Date.now(),
       completedAt: null,
+      reply: { openStream: '', finalReply: null, finalReplyAfterComplete: false, lastError: null },
     };
 
     run.writer = new ChatSessionWriter({
@@ -535,6 +636,27 @@ export const chatRunRegistry = {
 
   getRun(appSessionId: string): ChatRun | undefined {
     return runs.get(appSessionId);
+  },
+
+  /**
+   * What the session's current (or just-finished) run last said: its last
+   * assistant reply and last error, as the chat showed them, or `null` when
+   * no run is registered. A stream still open is read as if it had ended.
+   * Used by the server composition root to let notification channels preview
+   * a finished run's reply; the text goes with the run when it is evicted.
+   */
+  getRunReply(appSessionId: string): ChatRunReplySnapshot | null {
+    const run = runs.get(appSessionId);
+    if (!run) {
+      return null;
+    }
+    const openStream = run.reply.openStream.trim() ? run.reply.openStream : null;
+    return {
+      finalReply: openStream ?? run.reply.finalReply,
+      finalReplyAfterComplete: openStream ? run.status === 'completed' : run.reply.finalReplyAfterComplete,
+      lastError: run.reply.lastError,
+      running: run.status === 'running',
+    };
   },
 
   isProcessing(appSessionId: string): boolean {

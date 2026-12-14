@@ -14,6 +14,7 @@ type DiscordDraft = {
   enabled: boolean;
   events: NotificationDiscordEvents;
   includeNames: boolean;
+  includeReplyPreview: boolean;
   mentionUserId: string;
   mentionOn: NotificationDiscordMentionEvents;
 };
@@ -32,6 +33,7 @@ const EMPTY_STATE: NotificationDiscordState = {
   threadId: null,
   events: { completed: true, failed: true, cancelled: false, background: true, decision: true },
   includeNames: true,
+  includeReplyPreview: true,
   mentionUserId: null,
   mentionOn: { decision: true, failed: true },
   lastDelivery: null,
@@ -43,6 +45,8 @@ const draftFrom = (discord: NotificationDiscordState): DiscordDraft => ({
   enabled: discord.configured ? discord.enabled : true,
   events: { ...discord.events },
   includeNames: discord.includeNames,
+  // A server that predates the option sends none: it previews replies.
+  includeReplyPreview: discord.includeReplyPreview ?? true,
   mentionUserId: discord.mentionUserId ?? '',
   mentionOn: { ...discord.mentionOn },
 });
@@ -131,6 +135,7 @@ export function useNotificationDiscord() {
       enabled: draft.enabled,
       events: draft.events,
       includeNames: draft.includeNames,
+      includeReplyPreview: draft.includeReplyPreview,
       mentionUserId: draft.mentionUserId.trim() || null,
       mentionOn: draft.mentionOn,
     }));
@@ -153,6 +158,7 @@ export function useNotificationDiscord() {
     || (discord.configured && draft.enabled !== discord.enabled)
     || !sameSelection(draft.events, discord.events)
     || draft.includeNames !== discord.includeNames
+    || draft.includeReplyPreview !== (discord.includeReplyPreview ?? true)
     || draft.mentionUserId.trim() !== (discord.mentionUserId ?? '')
     || !sameSelection(draft.mentionOn, discord.mentionOn)
   );

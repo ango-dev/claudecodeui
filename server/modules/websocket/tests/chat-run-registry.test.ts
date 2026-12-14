@@ -416,3 +416,132 @@ test('a tool row re-sent while it runs is buffered once for replay: its latest o
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// What a run last said, for notification previews (Discord). Each provider's
+// frames are replayed in the shape its runtime sends them.
+// ---------------------------------------------------------------------------
+
+function startReplyRun(appSessionId: string, provider: 'claude' | 'codex' | 'antigravity' | 'cursor') {
+  sessionsDb.createAppSession(appSessionId, provider, '/workspace/demo');
+  const run = chatRunRegistry.startRun({ appSessionId, provider, providerSessionId: null, connection: new FakeConnection(), userId: 'user-1' });
+  assert.ok(run);
+  return run;
+}
+
+test('reply: Claude, a whole reply after tools and thinking, subagent text ignored', async () => {
+  await withIsolatedDatabase(() => {
+    const run = startReplyRun('app-reply-claude', 'claude');
+    const send = (frame: Record<string, unknown>) => run.writer.send({ provider: 'claude', sessionId: 'claude-native', ...frame });
+    send({ kind: 'text', role: 'user', content: 'PROMPT TEXT', isTurnPrompt: true });
+    send({ kind: 'thinking', content: 'private reasoning' });
+    send({ kind: 'text', role: 'assistant', content: 'Let me look.' });
+    send({ kind: 'tool_use', id: 't1', toolName: 'Bash', toolInput: { command: 'ls' } });
+    send({ kind: 'tool_result', id: 't1', toolId: 't1', toolResult: { content: 'TOOL OUTPUT' } });
+    // Streamed: deltas, then the final row flagged `streamed`, then stream_end.
+    send({ kind: 'stream_delta', content: 'All tests ' });
+    send({ kind: 'stream_delta', content: 'pass.' });
+    send({ kind: 'text', role: 'assistant', content: 'All tests pass. **Done.**', streamed: true });
+    send({ kind: 'stream_end' });
+    // A subagent's own words and a compaction notice are not the reply.
+    send({ kind: 'text', role: 'assistant', content: 'SUBAGENT TEXT', parentToolUseId: 'agent-1' });
+    send({ kind: 'text', role: 'assistant', content: 'Conversation compacted', compact: { trigger: 'auto' } });
+
+    assert.deepEqual(chatRunRegistry.getRunReply('app-reply-claude'), {
+      finalReply: 'All tests pass. **Done.**', finalReplyAfterComplete: false, lastError: null, running: true,
+    });
+    run.writer.sendComplete({ exitCode: 0 });
+    assert.equal(chatRunRegistry.getRunReply('app-reply-claude')?.running, false);
+    assert.equal(chatRunRegistry.getRunReply('app-reply-claude')?.finalReply, 'All tests pass. **Done.**');
+    assert.equal(chatRunRegistry.getRunReply('no-such-session'), null);
+  });
+});
+
+test('reply: Codex, several agent messages streamed as deltas plus a final row; the last one counts', async () => {
+  await withIsolatedDatabase(() => {
+    const run = startReplyRun('app-reply-codex', 'codex');
+    const send = (frame: Record<string, unknown>) => run.writer.send({ provider: 'codex', sessionId: 'thread-1', ...frame });
+    send({ kind: 'stream_delta', content: 'Checking the ' });
+    send({ kind: 'stream_delta', content: 'tests first.' });
+    send({ kind: 'text', role: 'assistant', content: 'Checking the tests first.', streamed: true });
+    send({ kind: 'stream_end' });
+    send({ kind: 'tool_use', id: 'cmd-1', toolName: 'Bash', toolInput: { command: 'npm test' }, status: 'in_progress' });
+    send({ kind: 'stream_delta', content: 'Fixed the flaky ' });
+    send({ kind: 'stream_delta', content: 'test in queue.test.ts.' });
+    send({ kind: 'text', role: 'assistant', content: 'Fixed the flaky test in queue.test.ts.', streamed: true });
+    send({ kind: 'stream_end' });
+    send({ kind: 'complete', exitCode: 0 });
+    assert.equal(chatRunRegistry.getRunReply('app-reply-codex')?.finalReply, 'Fixed the flaky test in queue.test.ts.');
+  });
+});
+
+test('reply: Antigravity, deltas closed by stream_end with no final row, split by a tool call', async () => {
+  await withIsolatedDatabase(() => {
+    const run = startReplyRun('app-reply-agy', 'antigravity');
+    const send = (frame: Record<string, unknown>) => run.writer.send({ provider: 'antigravity', sessionId: 'agy-1', ...frame });
+    send({ kind: 'stream_delta', content: 'I will read the file.' });
+    send({ kind: 'stream_end' });
+    send({ kind: 'tool_use', id: 'read-1', toolName: 'Read', toolInput: { path: 'a.ts' } });
+    send({ kind: 'thinking', content: 'hmm' });
+    send({ kind: 'stream_delta', content: 'The config ' });
+    send({ kind: 'stream_delta', content: 'is now valid.' });
+    send({ kind: 'stream_end' });
+    send({ kind: 'complete', exitCode: 0 });
+    assert.equal(chatRunRegistry.getRunReply('app-reply-agy')?.finalReply, 'The config is now valid.');
+  });
+});
+
+test('reply: a stream the run ends without closing (Cursor) is the reply; a still-open one reads as ended', async () => {
+  await withIsolatedDatabase(() => {
+    const run = startReplyRun('app-reply-cursor', 'cursor');
+    const send = (frame: Record<string, unknown>) => run.writer.send({ provider: 'cursor', sessionId: 'cur-1', ...frame });
+    send({ kind: 'stream_delta', content: 'Half way' });
+    assert.equal(chatRunRegistry.getRunReply('app-reply-cursor')?.finalReply, 'Half way');
+    send({ kind: 'stream_delta', content: ' there and done.' });
+    run.writer.sendComplete({ exitCode: 0 });
+    assert.deepEqual(chatRunRegistry.getRunReply('app-reply-cursor'), {
+      finalReply: 'Half way there and done.', finalReplyAfterComplete: false, lastError: null, running: false,
+    });
+  });
+});
+
+test('reply: text background work writes after the turn is marked, and errors are kept', async () => {
+  await withIsolatedDatabase(() => {
+    const run = startReplyRun('app-reply-bg', 'claude');
+    const send = (frame: Record<string, unknown>) => run.writer.send({ provider: 'claude', sessionId: 'claude-bg', ...frame });
+    send({ kind: 'text', role: 'assistant', content: 'Started the build in the background.' });
+    send({ kind: 'complete', exitCode: 0 });
+    assert.equal(chatRunRegistry.getRunReply('app-reply-bg')?.finalReplyAfterComplete, false);
+    // The held process reports back through the same (completed) run.
+    send({ kind: 'stream_delta', content: 'Build ' });
+    send({ kind: 'text', role: 'assistant', content: 'Build finished: 312 tests pass.', streamed: true });
+    send({ kind: 'stream_end' });
+    assert.deepEqual(chatRunRegistry.getRunReply('app-reply-bg'), {
+      finalReply: 'Build finished: 312 tests pass.', finalReplyAfterComplete: true, lastError: null, running: false,
+    });
+
+    const failing = startReplyRun('app-reply-error', 'codex');
+    failing.writer.send({ provider: 'codex', sessionId: 't', kind: 'error', content: 'Codex reported the turn as failed: quota exceeded' });
+    assert.equal(chatRunRegistry.getRunReply('app-reply-error')?.lastError, 'Codex reported the turn as failed: quota exceeded');
+  });
+});
+
+test('reply: memory stays bounded however long a reply streams, keeping its head and tail', async () => {
+  await withIsolatedDatabase(() => {
+    const run = startReplyRun('app-reply-long', 'antigravity');
+    run.writer.send({ provider: 'antigravity', sessionId: 'agy', kind: 'stream_delta', content: 'OPENING ' });
+    for (let index = 0; index < 5000; index += 1) {
+      run.writer.send({ provider: 'antigravity', sessionId: 'agy', kind: 'stream_delta', content: 'middle words '.repeat(5) });
+    }
+    run.writer.send({ provider: 'antigravity', sessionId: 'agy', kind: 'stream_delta', content: ' CLOSING' });
+    run.writer.send({ provider: 'antigravity', sessionId: 'agy', kind: 'stream_end' });
+    const reply = chatRunRegistry.getRunReply('app-reply-long')?.finalReply ?? '';
+    assert.ok(reply.length <= 8010, `${reply.length} characters kept`);
+    assert.ok(reply.startsWith('OPENING '));
+    assert.ok(reply.endsWith(' CLOSING'));
+    assert.ok(reply.includes('\n\n…\n\n'));
+
+    run.writer.send({ provider: 'antigravity', sessionId: 'agy', kind: 'text', role: 'assistant', content: 'x'.repeat(50_000) });
+    assert.ok((chatRunRegistry.getRunReply('app-reply-long')?.finalReply ?? '').length <= 8010);
+  });
+});
