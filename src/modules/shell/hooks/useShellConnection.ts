@@ -7,6 +7,8 @@ import type { Project, ProjectSession } from '@/shared/types';
 import { TERMINAL_INIT_DELAY_MS } from '@/shared/constants';
 import { getShellWebSocketUrl, parseShellMessage, sendSocketMessage } from '@/modules/shell/utils/socket';
 import { readSelectedProvider } from '@/shared/selectedProvider';
+import { createReconnectScheduler, onConnectionResumeSignal } from '@/shared/utils';
+import type { ReconnectScheduler } from '@/shared/utils';
 
 const ANSI_ESCAPE_REGEX =
   /(?:\u001B\[[0-?]*[ -/]*[@-~]|\u009B[0-?]*[ -/]*[@-~]|\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\u009D[^\u0007\u009C]*(?:\u0007|\u009C)|\u001B[PX^_][^\u001B]*\u001B\\|[\u0090\u0098\u009E\u009F][^\u009C]*\u009C|\u001B[@-Z\\-_])/g;
@@ -65,6 +67,22 @@ export function useShellConnection({
   const connectingRef = useRef(false);
   const forceRestartOnInitRef = useRef(false);
   const suppressAutoConnectRef = useRef(false);
+  // True from a socket that closed on its own until one opens again. While it
+  // is set, reconnects go through the scheduler's backoff instead of the
+  // auto-connect effect, which used to retry a down server in a tight loop.
+  const droppedRef = useRef(false);
+  // Bumped by the scheduler when a planned reconnect is due, so the
+  // auto-connect effect runs again and opens the socket with current state.
+  const [reconnectTick, setReconnectTick] = useState(0);
+  const schedulerRef = useRef<ReconnectScheduler | null>(null);
+  const getScheduler = useCallback(() => {
+    if (!schedulerRef.current) {
+      schedulerRef.current = createReconnectScheduler({
+        reconnect: () => setReconnectTick((tick) => tick + 1),
+      });
+    }
+    return schedulerRef.current;
+  }, []);
 
   const handleProcessCompletion = useCallback(
     (output: string) => {
@@ -152,6 +170,11 @@ export function useShellConnection({
           setIsConnected(true);
           setIsConnecting(false);
           connectingRef.current = false;
+          // A reattach finds the terminal laid out already: no need to wait
+          // for a layout pass before telling the server its size.
+          const isReattach = droppedRef.current;
+          droppedRef.current = false;
+          getScheduler().reset();
 
           window.setTimeout(() => {
             const currentTerminal = terminalRef.current;
@@ -182,7 +205,7 @@ export function useShellConnection({
               // Launch-time too: a CLI picks its colours when it starts.
               colorScheme: isDarkModeRef.current ? 'dark' : 'light',
             });
-          }, TERMINAL_INIT_DELAY_MS);
+          }, isReattach ? 0 : TERMINAL_INIT_DELAY_MS);
         };
 
         socket.onmessage = (event) => {
@@ -191,11 +214,23 @@ export function useShellConnection({
         };
 
         socket.onclose = () => {
+          // Still the current socket: it ended on its own (the server
+          // restarted, the network dropped). One closed on purpose has already
+          // been let go by closeSocket.
+          const closedOnItsOwn = wsRef.current === socket;
+          if (closedOnItsOwn) {
+            wsRef.current = null;
+          }
           setIsConnected(false);
           setIsConnecting(false);
           setClaudeLaunchColorScheme(null);
           connectingRef.current = false;
+          // The server replays the pty's scrollback on reattach.
           clearTerminalScreen();
+          if (closedOnItsOwn && autoConnect && !suppressAutoConnectRef.current) {
+            droppedRef.current = true;
+            getScheduler().scheduleRetry();
+          }
         };
 
         socket.onerror = () => {
@@ -211,9 +246,11 @@ export function useShellConnection({
       }
     },
     [
+      autoConnect,
       bypassPermissionsRef,
       clearTerminalScreen,
       fitAddonRef,
+      getScheduler,
       handleSocketMessage,
       initialCommandRef,
       isConnected,
@@ -243,6 +280,9 @@ export function useShellConnection({
     if (options?.suppressAutoConnect) {
       suppressAutoConnectRef.current = true;
     }
+    // Closing on purpose ends any reconnect in progress.
+    getScheduler().cancel();
+    droppedRef.current = false;
 
     closeSocket();
     clearTerminalScreen();
@@ -251,7 +291,7 @@ export function useShellConnection({
     setClaudeLaunchColorScheme(null);
     connectingRef.current = false;
     forceRestartOnInitRef.current = false;
-  }, [clearTerminalScreen, closeSocket]);
+  }, [clearTerminalScreen, closeSocket, getScheduler]);
 
   useEffect(() => {
     if (
@@ -259,13 +299,25 @@ export function useShellConnection({
       suppressAutoConnectRef.current ||
       !isInitialized ||
       isConnecting ||
-      isConnected
+      isConnected ||
+      // After a drop, wait for the scheduler's turn (it bumps reconnectTick).
+      (droppedRef.current && getScheduler().isRetryPending())
     ) {
       return;
     }
 
     connectToShell();
-  }, [autoConnect, connectToShell, isConnected, isConnecting, isInitialized]);
+  }, [autoConnect, connectToShell, getScheduler, isConnected, isConnecting, isInitialized, reconnectTick]);
+
+  // Back online, or the page shown again: a planned reconnect runs now rather
+  // than after its backoff. Stops planning when the hook unmounts.
+  useEffect(() => {
+    const stopListening = onConnectionResumeSignal(() => getScheduler().retryNow());
+    return () => {
+      stopListening();
+      getScheduler().cancel();
+    };
+  }, [getScheduler]);
 
   return {
     isConnected,
