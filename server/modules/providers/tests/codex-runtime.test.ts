@@ -21,7 +21,6 @@ process.env.CODEX_TOOL_APPROVAL_TIMEOUT_MS = '0';
 const { codexAppServer } = await import('@/modules/providers/list/codex/codex-app-server.client.js');
 const {
   codexRuntime,
-  extractCodexTokenBudget,
   mapPermissionModeToCodexPolicy,
   readStreamableCodexReply,
   transformCodexPlanUpdate,
@@ -266,7 +265,7 @@ test('Codex streams items, plan, command output and token usage into chat messag
       { type: 'notify', method: 'item/completed', params: item({ item: { type: 'mcpToolCall', id: 'mcp-1', server: 'docs', tool: 'search', status: 'completed', arguments: { q: 'x' }, result: { content: [{ type: 'text', text: 'hit' }], structuredContent: null, _meta: null }, error: null } }) },
       { type: 'notify', method: 'item/completed', params: item({ item: { type: 'webSearch', id: 'ws-1', query: 'codex app-server', action: null, results: null } }) },
       { type: 'notify', method: 'turn/plan/updated', params: item({ explanation: null, plan: [{ step: 'Read', status: 'completed' }, { step: 'Write', status: 'inProgress' }] }) },
-      { type: 'notify', method: 'thread/tokenUsage/updated', params: item({ tokenUsage: { total: { totalTokens: 1500, inputTokens: 1200, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 300, reasoningOutputTokens: 0 }, last: { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 }, modelContextWindow: 272000 } }) },
+      { type: 'notify', method: 'thread/tokenUsage/updated', params: item({ tokenUsage: { total: { totalTokens: 1500, inputTokens: 1200, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 300, reasoningOutputTokens: 0 }, last: { totalTokens: 1500, inputTokens: 1200, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 300, reasoningOutputTokens: 0 }, modelContextWindow: 258400 } }) },
       // Another thread (a sub-agent) on the same connection is not this chat's.
       { type: 'notify', method: 'item/completed', params: { threadId: 'thread-sub', turnId: 't', item: { type: 'agentMessage', id: 'sub', text: 'NOT THIS THREAD' } } },
       { type: 'notify', method: 'item/completed', params: item({ item: { type: 'agentMessage', id: 'msg-1', text: 'All tests pass.', phase: 'final_answer', memoryCitation: null, delivery: null, questions: null, moderation: null } }) },
@@ -301,7 +300,7 @@ test('Codex streams items, plan, command output and token usage into chat messag
 
   const budget = frames.find((frame) => frame.kind === 'status' && frame.text === 'token_budget');
   assert.deepEqual(budget?.tokenBudget, {
-    used: 1500, total: 272000, inputTokens: 1200, outputTokens: 300, breakdown: { input: 1200, output: 300 },
+    used: 1500, total: 258400, inputTokens: 1200, outputTokens: 300, cacheReadTokens: 0, cacheCreationTokens: 0, cacheTokens: 0, breakdown: { input: 1200, output: 300 },
   });
 
   const reply = frames.find((frame) => frame.kind === 'text' && frame.role === 'assistant');
@@ -754,6 +753,62 @@ test('/compact compacts the Codex thread instead of starting a turn', async () =
   assert.ok(frames.some((frame) => frame.kind === 'complete' && frame.exitCode === 0));
 });
 
+/** One `TokenUsageBreakdown` as the 0.177.4 app-server sends it. */
+const usageBreakdown = (totalTokens: number, inputTokens: number, cachedInputTokens: number, outputTokens: number, reasoningOutputTokens: number) => ({
+  totalTokens, inputTokens, cachedInputTokens, cacheWriteInputTokens: 0, outputTokens, reasoningOutputTokens,
+});
+const tokenUsageUpdate = (last: ReturnType<typeof usageBreakdown>, total: ReturnType<typeof usageBreakdown>) => ({
+  type: 'notify',
+  method: 'thread/tokenUsage/updated',
+  // gpt-6.3-astra: Codex reports 95% of its 272K window.
+  params: item({ tokenUsage: { total, last, modelContextWindow: 258_400 } }),
+});
+const budgetsOf = (frames: Frame[]) => frames
+  .filter((frame) => frame.kind === 'status' && frame.text === 'token_budget')
+  .map((frame) => ({ used: frame.tokenBudget.used, total: frame.tokenBudget.total }));
+
+// The context ring read `tokenUsage.total`, the running sum of every request
+// in the thread: past the window within a few turns, so the ring sat full and
+// red. Codex measures the context from `last`, the newest request's prompt.
+test('the live context budget follows the newest request, even once the running total passes the window', async () => {
+  useFakeAppServer({
+    steps: [
+      tokenUsageUpdate(usageBreakdown(88_402, 87_310, 84_992, 1_092, 448), usageBreakdown(1_323_684, 1_305_908, 1_203_584, 17_776, 6_692)),
+      tokenUsageUpdate(usageBreakdown(97_364, 96_210, 94_720, 1_154, 512), usageBreakdown(1_421_048, 1_402_118, 1_298_304, 18_930, 7_204)),
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('keep going', { sessionId: 'app-usage-live', cwd: tempRoot }, writer, createContext({ resolveProviderSessionId: () => 'thread-long' }));
+
+  assert.deepEqual(budgetsOf(frames), [
+    { used: 88_402, total: 258_400 },
+    { used: 97_364, total: 258_400 },
+  ]);
+  const last = frames.filter((frame) => frame.text === 'token_budget').at(-1)?.tokenBudget;
+  assert.deepEqual(
+    { input: last.inputTokens, cached: last.cacheReadTokens, output: last.outputTokens },
+    { input: 96_210, cached: 94_720, output: 1_154 },
+  );
+});
+
+test('the live context budget drops after /compact', async () => {
+  const threadTotal = usageBreakdown(1_421_048, 1_402_118, 1_298_304, 18_930, 7_204);
+  useFakeAppServer({
+    steps: [
+      { type: 'notify', method: 'item/completed', params: item({ item: { type: 'contextCompaction', id: 'cc-1' } }) },
+      // Codex re-estimates the compacted history into `last` (no breakdown);
+      // the running total is untouched.
+      tokenUsageUpdate(usageBreakdown(11_873, 0, 0, 0, 0), threadTotal),
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  await codexRuntime.run('/compact', { sessionId: 'app-usage-compact', cwd: tempRoot }, writer, createContext({ resolveProviderSessionId: () => 'thread-long' }));
+
+  assert.deepEqual(budgetsOf(frames), [{ used: 11_873, total: 258_400 }]);
+});
+
 test('shows a command without the login-shell wrapper Codex reports it in', () => {
   // As Codex 0.177.4 reported `touch created-by-codex.txt && echo made` live.
   assert.equal(unwrapCodexShellCommand("/bin/bash -lc 'touch a.txt && echo made'"), 'touch a.txt && echo made');
@@ -777,8 +832,6 @@ test('transforms app-server items into the live event shapes the chat normalizes
   assert.deepEqual(transformCodexPlanUpdate('t', [{ step: 'A', status: 'pending' }]), {
     type: 'item', itemType: 'todo_list', itemId: 't-plan', items: [{ text: 'A', completed: false, status: 'pending' }],
   });
-  assert.equal(extractCodexTokenBudget(null), null);
-  assert.equal(extractCodexTokenBudget({ total: { inputTokens: 10, outputTokens: 5 }, modelContextWindow: null })?.total, 200000);
 });
 
 // The chat re-reads the transcript when a turn ends and retires each live tool

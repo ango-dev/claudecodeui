@@ -1858,6 +1858,121 @@ export function isClaudeNonTurnMessageRow(row: AnyRecord): boolean {
 }
 
 // ---------------------------
+//----------------- CODEX CONTEXT USAGE UTILITIES ------------
+/**
+ * The chat's context budget for a Codex thread, in the shape the Claude
+ * runtime and the token-usage service report: `used` against the model's
+ * `total` context window, with the same input/cache/output breakdown.
+ * `total` is absent when Codex reported no window for the model.
+ */
+type CodexContextUsage = {
+  used: number;
+  total?: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  cacheTokens: number;
+  breakdown: { input: number; output: number };
+};
+
+/** A finite token count, or 0 for anything else (null, NaN, a string). */
+function readCodexTokenCount(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+/**
+ * One Codex `TokenUsage`, read from either spelling Codex writes it in: the
+ * app-server's camelCase `TokenUsageBreakdown` (`totalTokens`,
+ * `cachedInputTokens`, ...) or a rollout's snake_case (`total_tokens`,
+ * `cached_input_tokens`, ...). Null when the value is not an object.
+ */
+function readCodexTokenUsage(value: unknown) {
+  const usage = readObjectRecord(value);
+  if (!usage) {
+    return null;
+  }
+  return {
+    totalTokens: readCodexTokenCount(usage.totalTokens ?? usage.total_tokens),
+    inputTokens: readCodexTokenCount(usage.inputTokens ?? usage.input_tokens),
+    cachedInputTokens: readCodexTokenCount(usage.cachedInputTokens ?? usage.cached_input_tokens),
+    cacheWriteInputTokens: readCodexTokenCount(usage.cacheWriteInputTokens ?? usage.cache_write_input_tokens),
+    outputTokens: readCodexTokenCount(usage.outputTokens ?? usage.output_tokens),
+  };
+}
+
+/**
+ * Used by the Codex runtime (the live `thread/tokenUsage/updated`
+ * notification's `tokenUsage`), the Codex history reader and the provider
+ * token-usage service (a rollout's `event_msg` `token_count` `info`), so the
+ * context ring reads the same number live, after a reload and on session open.
+ *
+ * Accepts Codex's `TokenUsageInfo` in either spelling: `{ total, last,
+ * modelContextWindow }` or `{ total_token_usage, last_token_usage,
+ * model_context_window }`. Returns null when it carries no usage at all.
+ *
+ * The context in use is the LAST request's usage, as Codex's own TUI and
+ * `/status` measure it (`last_token_usage.tokens_in_context_window()`, which
+ * is `total_tokens`: that request's whole prompt, re-sent history included,
+ * plus its output). The `total` usage is the thread's running sum over every
+ * request, so it passes the window after a few turns and never drops after a
+ * compaction; it is only read when a payload has no `last` at all. After a
+ * compaction Codex rewrites `last` to an estimate of the compacted history
+ * (input and output 0, only `total_tokens`), so the ring drops with it; that
+ * estimate is reported as input, as the Claude reader reports a compacted
+ * context. When a turn overflowed the window Codex fills `total` to exactly
+ * the window with no input or output, and `last` to what was left; that is a
+ * full context, so the window is reported as used.
+ *
+ * `inputTokens` is the whole prompt: Codex counts cached and cache-written
+ * input inside `input_tokens`, so they are reported apart only as the
+ * `cache*` fields, never added again. The window is Codex's
+ * `model_context_window` (already the model's usable share of its window);
+ * with none, `total` is left out rather than guessed, since Codex models'
+ * windows differ (272K, 372K, 500K).
+ */
+export function buildCodexContextUsage(info: unknown): CodexContextUsage | null {
+  const record = readObjectRecord(info);
+  if (!record) {
+    return null;
+  }
+
+  const cumulative = readCodexTokenUsage(record.total ?? record.total_token_usage);
+  const last = readCodexTokenUsage(record.last ?? record.last_token_usage) ?? cumulative;
+  if (!last) {
+    return null;
+  }
+
+  const contextWindow = readCodexTokenCount(record.modelContextWindow ?? record.model_context_window);
+  const overflowedWindow = contextWindow > 0
+    && cumulative !== null
+    && cumulative.totalTokens === contextWindow
+    && cumulative.inputTokens === 0
+    && cumulative.outputTokens === 0;
+
+  const used = overflowedWindow
+    ? contextWindow
+    : last.totalTokens || last.inputTokens + last.outputTokens;
+  const hasBreakdown = !overflowedWindow && last.inputTokens + last.outputTokens > 0;
+  const inputTokens = hasBreakdown ? last.inputTokens : used;
+  const outputTokens = hasBreakdown ? last.outputTokens : 0;
+  const cacheReadTokens = hasBreakdown ? last.cachedInputTokens : 0;
+  const cacheCreationTokens = hasBreakdown ? last.cacheWriteInputTokens : 0;
+
+  return {
+    used,
+    ...(contextWindow > 0 ? { total: contextWindow } : {}),
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+    cacheTokens: cacheReadTokens + cacheCreationTokens,
+    breakdown: { input: inputTokens, output: outputTokens },
+  };
+}
+
+// ---------------------------
 //----------------- CLI PROMPT ARGUMENT UTILITIES ------------
 /**
  * Makes a prompt safe to pass as one CLI argument to `.cmd`-shimmed tools on

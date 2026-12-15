@@ -22,6 +22,9 @@ export type { SessionStopResult } from './types.js';
 export { sliceTailPage } from './utils.js';
 // Providers names a CloudCLI-started session from its first message.
 export { buildCloudCliSessionName } from './utils.js';
+// Providers' Codex runtime, history reader and token-usage service measure a
+// Codex thread's context with this one formula, so the ring agrees everywhere.
+export { buildCodexContextUsage } from './utils.js';
 
 // Session persistence uses canonical path normalization and fork/history metadata.
 export { normalizeProjectPath } from './utils.js';

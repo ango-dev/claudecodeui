@@ -35,6 +35,7 @@ import crypto from 'node:crypto';
 
 import {
   appendFilesInputTag,
+  buildCodexContextUsage,
   buildCodexInputItems,
   normalizeImageDescriptors,
   createCompleteMessage,
@@ -444,40 +445,6 @@ export function transformCodexPlanUpdate(turnId: string, plan: unknown): AnyReco
       completed: step?.status === 'completed',
       status: PLAN_STATUS[String(step?.status)] ?? 'pending',
     })),
-  };
-}
-
-function readUsageNumber(value: unknown) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-/**
- * The chat's token budget from `thread/tokenUsage/updated`. Counted the way
- * the Codex history reader counts a transcript's `token_count` (the thread's
- * running total against the model's context window), so the context ring
- * shows the same number live and after a reload.
- *
- * Exported for tests.
- */
-export function extractCodexTokenBudget(tokenUsage: unknown) {
-  const usage = readObjectRecord(tokenUsage);
-  const total = readObjectRecord(usage?.total);
-  if (!total) {
-    return null;
-  }
-
-  const inputTokens = readUsageNumber(total.inputTokens);
-  const outputTokens = readUsageNumber(total.outputTokens);
-  return {
-    used: readUsageNumber(total.totalTokens) || inputTokens + outputTokens,
-    total: readUsageNumber(usage?.modelContextWindow) || 200000,
-    inputTokens,
-    outputTokens,
-    breakdown: {
-      input: inputTokens,
-      output: outputTokens,
-    },
   };
 }
 
@@ -1050,7 +1017,9 @@ async function queryCodex(
             return;
           }
           case 'thread/tokenUsage/updated': {
-            const tokenBudget = extractCodexTokenBudget(params.tokenUsage);
+            // Measured from the notification's `last` usage, the same formula
+            // the history reader applies to the rollout's `token_count`.
+            const tokenBudget = buildCodexContextUsage(params.tokenUsage);
             if (tokenBudget) {
               send(createNormalizedMessage({ kind: 'status', text: 'token_budget', tokenBudget, sessionId: chatSessionId(), provider: PROVIDER }));
             }

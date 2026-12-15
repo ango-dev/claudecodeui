@@ -72,32 +72,46 @@ test('token usage lookup requires only the app-facing session id for Claude', as
   }
 });
 
-test('Codex token usage uses the latest token_count snapshot', async () => {
+/** A rollout `token_count` row as Codex 0.177.4 writes it. */
+function codexTokenCountRow(
+  last: { input: number; cached: number; output: number; total: number },
+  total: { input: number; cached: number; output: number; total: number },
+  modelContextWindow: number | null = 258_400,
+) {
+  const usage = (value: typeof last) => ({
+    input_tokens: value.input,
+    cached_input_tokens: value.cached,
+    cache_write_input_tokens: 0,
+    output_tokens: value.output,
+    reasoning_output_tokens: 0,
+    total_tokens: value.total,
+  });
+  return JSON.stringify({
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: { total_token_usage: usage(total), last_token_usage: usage(last), model_context_window: modelContextWindow },
+      rate_limits: null,
+    },
+  });
+}
+
+// The running total (`total_token_usage`) sums every request in the thread
+// and never drops; read as the context, it put the ring past the window.
+test('Codex token usage reads the newest snapshot\'s last request, not the thread\'s running total', async () => {
   const tempDirectory = await mkdtemp(path.join(tmpdir(), 'provider-token-usage-codex-'));
   const sessionFilePath = path.join(tempDirectory, 'rollout-provider-session.jsonl');
 
   try {
     await writeFile(sessionFilePath, [
-      JSON.stringify({
-        type: 'event_msg',
-        payload: {
-          type: 'token_count',
-          info: {
-            total_token_usage: { input_tokens: 10, output_tokens: 4, total_tokens: 14 },
-            model_context_window: 100_000,
-          },
-        },
-      }),
-      JSON.stringify({
-        type: 'event_msg',
-        payload: {
-          type: 'token_count',
-          info: {
-            total_token_usage: { input_tokens: 40, output_tokens: 9, total_tokens: 49 },
-            model_context_window: 250_000,
-          },
-        },
-      }),
+      codexTokenCountRow(
+        { input: 21_480, cached: 0, output: 612, total: 22_092 },
+        { input: 21_480, cached: 0, output: 612, total: 22_092 },
+      ),
+      codexTokenCountRow(
+        { input: 96_210, cached: 94_720, output: 1_154, total: 97_364 },
+        { input: 1_402_118, cached: 1_298_304, output: 18_930, total: 1_421_048 },
+      ),
     ].join('\n'));
 
     const service = createProviderTokenUsageService({
@@ -108,12 +122,24 @@ test('Codex token usage uses the latest token_count snapshot', async () => {
     });
 
     assert.deepEqual(await service.getSessionTokenUsage('app-session'), {
-      used: 49,
-      total: 250_000,
-      inputTokens: 40,
-      outputTokens: 9,
-      breakdown: { input: 40, output: 9 },
+      used: 97_364,
+      total: 258_400,
+      inputTokens: 96_210,
+      outputTokens: 1_154,
+      cacheReadTokens: 94_720,
+      cacheCreationTokens: 0,
+      cacheTokens: 94_720,
+      breakdown: { input: 96_210, output: 1_154 },
     });
+
+    // After /compact Codex writes the compacted estimate as `last`.
+    await writeFile(sessionFilePath, `\n${codexTokenCountRow(
+      { input: 0, cached: 0, output: 0, total: 11_873 },
+      { input: 1_402_118, cached: 1_298_304, output: 18_930, total: 1_421_048 },
+    )}`, { flag: 'a' });
+    const compacted = await service.getSessionTokenUsage('app-session');
+    assert.equal(compacted.used, 11_873);
+    assert.equal(compacted.total, 258_400);
   } finally {
     await rm(tempDirectory, { recursive: true, force: true });
   }
@@ -277,16 +303,11 @@ test('Codex token usage reads only the tail of a large rollout', async () => {
   try {
     await writeFile(sessionFilePath, [
       paddingLines(5 * 1024 * 1024),
-      JSON.stringify({
-        type: 'event_msg',
-        payload: {
-          type: 'token_count',
-          info: {
-            total_token_usage: { input_tokens: 21, output_tokens: 8, total_tokens: 29 },
-            model_context_window: 150_000,
-          },
-        },
-      }),
+      codexTokenCountRow(
+        { input: 21, cached: 0, output: 8, total: 29 },
+        { input: 210, cached: 0, output: 80, total: 290 },
+        150_000,
+      ),
     ].join('\n'));
 
     const service = createProviderTokenUsageService({
@@ -299,6 +320,9 @@ test('Codex token usage reads only the tail of a large rollout', async () => {
       total: 150_000,
       inputTokens: 21,
       outputTokens: 8,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      cacheTokens: 0,
       breakdown: { input: 21, output: 8 },
     });
   } finally {

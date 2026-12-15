@@ -7,6 +7,7 @@ import test from 'node:test';
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { CodexSessionSynchronizer } from '@/modules/providers/list/codex/codex-session-synchronizer.provider.js';
 import { CodexSessionsProvider, parseCodexExecScript, readCodexMemoryCitations } from '@/modules/providers/list/codex/codex-sessions.provider.js';
+import { createProviderTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
 
 const patchHomeDir = (nextHomeDir: string) => {
   const original = os.homedir;
@@ -604,6 +605,83 @@ test('Codex history restores user prompts from typed item_completed rows', { con
       assert.equal(users.length, 1, 'the wire user echo must not duplicate the typed prompt');
       assert.equal(users[0]?.content, prompt);
       assert.equal(images?.[0]?.path, '/tmp/prompt-picture.png');
+    });
+  } finally {
+    restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+/** A rollout `token_count` row as Codex 0.177.4 writes it (gpt-6.3-astra: 95% of a 272K window). */
+const tokenCountRow = (
+  last: { input: number; cached: number; output: number; total: number },
+  total: { input: number; cached: number; output: number; total: number },
+) => {
+  const usage = (value: typeof last) => ({
+    input_tokens: value.input,
+    cached_input_tokens: value.cached,
+    cache_write_input_tokens: 0,
+    output_tokens: value.output,
+    reasoning_output_tokens: 0,
+    total_tokens: value.total,
+  });
+  return JSON.stringify({
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: { total_token_usage: usage(total), last_token_usage: usage(last), model_context_window: 258_400 },
+      rate_limits: null,
+    },
+  });
+};
+
+// After a reload the ring is fed from the history page's `tokenUsage`. It read
+// `total_token_usage`, the thread's running total, which passes the window
+// within a few turns and never drops after /compact.
+test('Codex history reports the context of the newest request, compactions included', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-token-usage-'));
+  const workspacePath = path.join(tempRoot, 'workspace');
+  await mkdir(workspacePath, { recursive: true });
+  const restoreHomeDir = patchHomeDir(tempRoot);
+
+  const threadTotal = { input: 1_402_118, cached: 1_298_304, output: 18_930, total: 1_421_048 };
+  try {
+    const providerSessionId = 'codex-usage-1';
+    const transcriptPath = await writeCodexTranscript(tempRoot, providerSessionId, workspacePath, 'refactor the parser');
+    const rows = [
+      JSON.stringify({ type: 'session_meta', payload: { id: providerSessionId, cwd: workspacePath } }),
+      JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'refactor the parser' } }),
+      tokenCountRow({ input: 21_480, cached: 0, output: 612, total: 22_092 }, { input: 21_480, cached: 0, output: 612, total: 22_092 }),
+      tokenCountRow({ input: 96_210, cached: 94_720, output: 1_154, total: 97_364 }, threadTotal),
+    ];
+    await writeFile(transcriptPath, `${rows.join('\n')}\n`, 'utf8');
+
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('app-usage-1', 'codex', workspacePath);
+      sessionsDb.assignProviderSessionId('app-usage-1', providerSessionId);
+      await new CodexSessionSynchronizer().synchronize();
+      const tokenUsageService = createProviderTokenUsageService();
+
+      const history = await new CodexSessionsProvider().fetchHistory('app-usage-1');
+      assert.deepEqual(history.tokenUsage, {
+        used: 97_364,
+        total: 258_400,
+        inputTokens: 96_210,
+        outputTokens: 1_154,
+        cacheReadTokens: 94_720,
+        cacheCreationTokens: 0,
+        cacheTokens: 94_720,
+        breakdown: { input: 96_210, output: 1_154 },
+      });
+      // The session-open lookup reads the same rollout the same way.
+      assert.deepEqual(await tokenUsageService.getSessionTokenUsage('app-usage-1'), history.tokenUsage);
+
+      // /compact: Codex writes the compacted history's estimate as `last`.
+      await writeFile(transcriptPath, `${tokenCountRow({ input: 0, cached: 0, output: 0, total: 11_873 }, threadTotal)}\n`, { flag: 'a' });
+      const compacted = await new CodexSessionsProvider().fetchHistory('app-usage-1');
+      assert.equal((compacted.tokenUsage as Record<string, unknown>).used, 11_873);
+      assert.equal((compacted.tokenUsage as Record<string, unknown>).total, 258_400);
+      assert.deepEqual(await tokenUsageService.getSessionTokenUsage('app-usage-1'), compacted.tokenUsage);
     });
   } finally {
     restoreHomeDir();

@@ -7,6 +7,7 @@ import Database from 'better-sqlite3';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import { antigravityUsageStore } from '@/modules/providers/list/antigravity/antigravity-usage.store.js';
+import { buildCodexContextUsage } from '@/shared/index.js';
 import type { AnyRecord } from '@/shared/types.js';
 import { AppError, assertEnabledProvider, getOpenCodeDatabasePath } from '@/shared/utils.js';
 
@@ -188,7 +189,10 @@ async function findCodexSessionFile(
   return null;
 }
 
-/** Newest `token_count` snapshot in the given JSONL text, or null when it has none. */
+/**
+ * Newest `token_count` snapshot in the given JSONL text, measured as the Codex
+ * history reader and live runtime measure it, or null when it has none.
+ */
 function findCodexTokenUsage(fileContent: string): TokenUsageResult | null {
   const lines = fileContent.trim().split('\n');
 
@@ -198,26 +202,10 @@ function findCodexTokenUsage(fileContent: string): TokenUsageResult | null {
       const tokenInfo = entry.type === 'event_msg' && entry.payload?.type === 'token_count'
         ? entry.payload.info
         : null;
-      if (!tokenInfo) {
-        continue;
+      const usage = tokenInfo ? buildCodexContextUsage(tokenInfo) : null;
+      if (usage) {
+        return usage;
       }
-
-      let inputTokens = 0;
-      let outputTokens = 0;
-      let totalTokens = 0;
-      if (tokenInfo.total_token_usage) {
-        inputTokens = readUsageNumber(tokenInfo.total_token_usage.input_tokens);
-        outputTokens = readUsageNumber(tokenInfo.total_token_usage.output_tokens);
-        totalTokens = readUsageNumber(tokenInfo.total_token_usage.total_tokens)
-          || inputTokens + outputTokens;
-      }
-      return {
-        used: totalTokens,
-        total: readUsageNumber(tokenInfo.model_context_window) || 200_000,
-        inputTokens,
-        outputTokens,
-        breakdown: { input: inputTokens, output: outputTokens },
-      };
     } catch {
       // A provider may be writing the last JSONL line while this read happens.
     }
@@ -226,10 +214,13 @@ function findCodexTokenUsage(fileContent: string): TokenUsageResult | null {
   return null;
 }
 
+/**
+ * A Codex session with no `token_count` yet has used nothing. No window is
+ * given: Codex states it with its first count, and models' windows differ.
+ */
 function emptyCodexTokenUsage(): TokenUsageResult {
   return {
     used: 0,
-    total: 200_000,
     inputTokens: 0,
     outputTokens: 0,
     breakdown: { input: 0, output: 0 },
