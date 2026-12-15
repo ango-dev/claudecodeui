@@ -41,6 +41,7 @@ type NotificationEvent = {
   dedupeKey?: string | null;
   runDedupeKey?: string | null;
   previewText?: string | null;
+  holdForLateDesktopClientsMs?: number;
   createdAt?: string;
 };
 
@@ -212,7 +213,8 @@ export function createNotificationEvent({
   dedupeKey = null,
   runDedupeKey = null,
   previewText = null,
-  requiresUserAction = false
+  requiresUserAction = false,
+  holdForLateDesktopClientsMs = 0
 }: {
   provider: string;
   sessionId?: string | null;
@@ -224,6 +226,7 @@ export function createNotificationEvent({
   runDedupeKey?: string | null;
   previewText?: string | null;
   requiresUserAction?: boolean;
+  holdForLateDesktopClientsMs?: number;
 }) {
   return {
     provider,
@@ -239,6 +242,9 @@ export function createNotificationEvent({
     // The run's reply (or error) for channels that preview it; see
     // `readPreviewText`. Kept out of `meta`, which other channels read.
     previewText: typeof previewText === 'string' && previewText.trim() ? previewText : null,
+    // How long the desktop channel keeps the event for desktop apps that
+    // connect after it is sent (0: only the ones connected now get it).
+    holdForLateDesktopClientsMs,
     createdAt: new Date().toISOString()
   };
 }
@@ -446,7 +452,9 @@ const notificationChannels: NotificationChannel[] = [
   {
     id: 'desktop',
     isEnabled: (preferences) => Boolean(preferences?.channels?.desktop),
-    send: ({ userId, payload }) => sendDesktopNotificationToClients(userId, payload)
+    send: ({ userId, event, payload }) => sendDesktopNotificationToClients(userId, payload, {
+      holdForLateClientsMs: event.holdForLateDesktopClientsMs ?? 0
+    })
   },
   {
     id: 'webhook',
@@ -638,6 +646,22 @@ export function notifyRunFailed({
 }
 
 /**
+ * How long the restart notification waits for desktop apps that are not
+ * connected yet. It goes out about a second after boot when nothing is
+ * resumed (right after the last resume starts otherwise), while desktop apps
+ * are still in the reconnect backoff the restart put them in: it doubles from
+ * 2 s up to 30 s between attempts, so an app whose server was down for a
+ * while comes back up to 30 s after the server does, plus its registration
+ * round trip. Holding the notification for the desktop channel, and handing
+ * it to each app as it registers, reaches them whenever they come back within
+ * this window, where a fixed delay before sending would be a guess that
+ * either misses slow apps or holds back Web Push and Discord, which need no
+ * connection and still go out at once. Two minutes covers the backoff with a
+ * wide margin; an app that comes back later was not merely reconnecting.
+ */
+const SERVER_RESTART_DESKTOP_HOLD_MS = 2 * 60 * 1000;
+
+/**
  * Tells a user, once after the server has started, that it restarted while
  * some of their sessions were working: how many were resumed, and which were
  * not and why.
@@ -645,8 +669,9 @@ export function notifyRunFailed({
  * Uses the `stop` kind, like background work finishing, so it rides the "run
  * stopped" preference (the restart did stop those runs) rather than a new
  * opt-in. The names in `notResumed` reach only the user's own devices (Web
- * Push, desktop); Discord posts the counts. Used by the run-recovery module
- * once it has dealt with every run the restart interrupted.
+ * Push, desktop); Discord posts the counts. Desktop apps that reconnect
+ * within SERVER_RESTART_DESKTOP_HOLD_MS still get it. Used by the run-recovery
+ * module once it has dealt with every run the restart interrupted.
  */
 export function notifyServerRestarted({ userId, resumedCount, notResumed }: {
   userId: number;
@@ -663,7 +688,8 @@ export function notifyServerRestarted({ userId, resumedCount, notResumed }: {
       severity: notResumed.length > 0 ? 'warning' : 'info',
       // Sent once per startup and never a repeat of another: a server that
       // crash-loops restarts within the dedupe window, and each restart counts.
-      dedupeKey: `system:server.restarted:${userId}:${randomUUID()}`
+      dedupeKey: `system:server.restarted:${userId}:${randomUUID()}`,
+      holdForLateDesktopClientsMs: SERVER_RESTART_DESKTOP_HOLD_MS
     })
   });
 }

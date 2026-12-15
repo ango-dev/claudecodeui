@@ -182,7 +182,13 @@ async function resumeInterruptedRun(
   return leaveStopped(row, reason, resumedAt);
 }
 
-/** Sends each user one notification naming what the restart did to their sessions. */
+/**
+ * Sends each user one notification naming what the restart did to their
+ * sessions. It goes out as soon as recovery is done, often seconds after boot
+ * and before desktop apps have reconnected; the desktop channel keeps it for
+ * the apps that register shortly after (see notifyServerRestarted), so it is
+ * not delayed for them.
+ */
 function notifyUsers(outcomes: InterruptedRunOutcome[]): void {
   const byUser = new Map<number, InterruptedRunOutcome[]>();
   for (const outcome of outcomes) {
