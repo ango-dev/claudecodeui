@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import type { TestContext } from 'node:test';
 
 import { createMemoryWatchdog } from '@/modules/memory-watchdog/memory-watchdog.service.js';
 import type { MemoryWatchdogSettings } from '@/shared/types.js';
@@ -219,7 +220,8 @@ test('critical: the agent CLI is not stopped in place of its tool, and the serve
   });
 });
 
-test('critical with only untagged hogs: the user is told, nothing is stopped', async () => {
+test('critical with only untagged hogs: the user is told, nothing is stopped', async (t) => {
+  const logs = captureLogs(t);
   await withHarness({}, async ({ proc, watchdog, deliveries, notifications, signals, advance }) => {
     await proc.removeProcess(4812);
     await proc.addProcess({ pid: 900, ppid: 1, name: 'java', argv: ['java', '-jar', 'big.jar'], rssMiB: 20 * 1024 });
@@ -230,12 +232,85 @@ test('critical with only untagged hogs: the user is told, nothing is stopped', a
     assert.deepEqual(notifications.map((entry) => entry.kind).sort(), ['critical', 'untagged']);
     const untagged = notifications.find((entry) => entry.kind === 'untagged');
     assert.match(untagged?.text ?? '', /`java -jar big\.jar` \(PID 900, 20\.0 GB\), was not started by CloudCLI, so it was not stopped/);
+    // Stopping is on: the session and the user hear why nothing was stopped, not that stopping is off.
+    const critical = notifications.find((entry) => entry.kind === 'critical');
+    assert.match(critical?.text ?? '', /No session process is large enough to stop; the session was told\.$/);
     assert.equal(deliveries.length, 1);
+    assert.match(deliveries[0].text, /None of this session's processes is large enough for CloudCLI to stop/);
+    assert.doesNotMatch(deliveries[0].text, /turned off/);
+    const lines = logs();
+    assert.ok(lines.some((line) => line.includes('Memory critical, nothing stopped (no session process is large enough to stop): warning session app-1')), lines.join('\n'));
+    assert.ok(lines.some((line) => line.includes('Memory critical, nothing stopped: the largest process is not a CloudCLI session\'s')), lines.join('\n'));
 
     // Debounced like a session warning.
     advance(60_000);
     await watchdog.tick();
     assert.equal(notifications.length, 2);
+  });
+});
+
+/** Records the watchdog's log lines (console.log and console.warn) for the rest of the test, and silences them. */
+function captureLogs(t: TestContext): () => string[] {
+  const lines: string[] = [];
+  const record = (...args: unknown[]) => {
+    lines.push(args.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' '));
+  };
+  t.mock.method(console, 'log', record);
+  t.mock.method(console, 'warn', record);
+  return () => lines.filter((line) => line.startsWith('[MemoryWatchdog]'));
+}
+
+test('critical stop with a larger outsider: one notification, and the log says what was stopped and what was only reported', async (t) => {
+  const logs = captureLogs(t);
+  await withHarness({}, async ({ proc, watchdog, deliveries, notifications, signals, setOnSignal }) => {
+    setOnSignal(async (pid, signal) => {
+      if (signal === 'SIGTERM') await proc.removeProcess(pid);
+    });
+    // A process CloudCLI did not start uses more than the whole session.
+    await proc.addProcess({ pid: 900, ppid: 1, name: 'java', argv: ['java', '-jar', 'big.jar'], rssMiB: 20 * 1024 });
+    await proc.setMemory(32_000, 600);
+    await watchdog.tick();
+
+    assert.deepEqual(signals, [{ pid: 4812, signal: 'SIGTERM' }]);
+    assert.equal(deliveries.length, 1);
+    assert.deepEqual(notifications.map((entry) => [entry.kind, entry.sessionId, entry.pid]), [['stopped', 'app-1', 4812]]);
+    assert.equal(
+      notifications[0].text,
+      'Memory critically low (1% left): stopped `python3 g3.py` (PID 4812, 11.0 GB). The session was told. '
+        + 'A larger process, `java -jar big.jar` (PID 900, 20.0 GB), was not started by CloudCLI, so it was left running.',
+    );
+    const lines = logs();
+    assert.ok(lines.some((line) => line.includes('Memory critical: stopped PID 4812 (11.0 GB) of session app-1')), lines.join('\n'));
+    assert.ok(lines.some((line) => line.includes('PID 900 (20.0 GB) is not a CloudCLI session\'s process: reported, not stopped')), lines.join('\n'));
+    assert.ok(!lines.some((line) => line.includes('nothing was stopped')), lines.join('\n'));
+  });
+});
+
+test('the ticks after a critical stop do not report "nothing was stopped" for the same episode', async (t) => {
+  const logs = captureLogs(t);
+  await withHarness({}, async ({ proc, watchdog, deliveries, notifications, signals, setOnSignal, advance }) => {
+    setOnSignal(async (pid, signal) => {
+      if (signal === 'SIGTERM') await proc.removeProcess(pid);
+    });
+    // An outsider smaller than the session, and an agent CLI too small to stop on a 64 GB machine.
+    await proc.addProcess({ pid: 900, ppid: 1, name: 'node', argv: ['node', 'vscode-server'], rssMiB: 900 });
+    await proc.setMemory(64_000, 1_500);
+    await watchdog.tick();
+    assert.deepEqual(signals.map((entry) => entry.pid), [4812]);
+    assert.deepEqual(notifications.map((entry) => entry.kind), ['stopped']);
+
+    // Memory is still critical while the freed memory shows up: the outsider is now the largest process.
+    for (let index = 0; index < 3; index += 1) {
+      advance(10_000);
+      await watchdog.tick();
+    }
+    assert.equal(watchdog.getStatus().level, 'critical');
+    assert.deepEqual(signals.map((entry) => entry.pid), [4812], 'nothing else is stopped');
+    assert.deepEqual(notifications.map((entry) => entry.kind), ['stopped'], 'no second notification');
+    assert.equal(deliveries.length, 1);
+    const lines = logs();
+    assert.ok(!lines.some((line) => line.includes('nothing was stopped')), lines.join('\n'));
+    assert.equal(watchdog.getStatus().lastAction?.kind, 'stopped');
   });
 });
 

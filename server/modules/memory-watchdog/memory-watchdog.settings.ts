@@ -18,10 +18,18 @@ const DEFAULT_SETTINGS: MemoryWatchdogSettings = {
   stopOnCritical: true,
 };
 
-/** Whole percentages only; the warning threshold leaves room for a critical one below it. */
+/**
+ * Whole percentages only. The warning threshold goes up to 90 for machines
+ * whose memory normally sits well used, or for users who want an early
+ * warning; the critical one stops at 80, so it is never set close to "always
+ * critical" by accident, and must also stay below the warning one
+ * (`isValidPair`). The minimums leave room for a critical threshold below a
+ * warning one.
+ */
 const MIN_WARNING_PERCENT = 2;
-const MAX_WARNING_PERCENT = 50;
+const MAX_WARNING_PERCENT = 90;
 const MIN_CRITICAL_PERCENT = 1;
+const MAX_CRITICAL_PERCENT = 80;
 
 /** The environment variable that pins each setting. */
 const ENVIRONMENT_OVERRIDES: Record<keyof MemoryWatchdogSettings, string> = {
@@ -73,7 +81,7 @@ function mergeSettings(base: MemoryWatchdogSettings, source: Partial<Record<keyo
   const settings: MemoryWatchdogSettings = {
     enabled: pick('enabled', readBoolean(source.enabled)),
     warningPercent: pick('warningPercent', readPercent(source.warningPercent, MIN_WARNING_PERCENT, MAX_WARNING_PERCENT)),
-    criticalPercent: pick('criticalPercent', readPercent(source.criticalPercent, MIN_CRITICAL_PERCENT, MAX_WARNING_PERCENT - 1)),
+    criticalPercent: pick('criticalPercent', readPercent(source.criticalPercent, MIN_CRITICAL_PERCENT, MAX_CRITICAL_PERCENT)),
     stopOnCritical: pick('stopOnCritical', readBoolean(source.stopOnCritical)),
   };
   if (!isValidPair(settings.warningPercent, settings.criticalPercent)) {
@@ -152,8 +160,8 @@ export function saveMemoryWatchdogSettings(
     next.warningPercent = value;
   }
   if (update.criticalPercent !== undefined) {
-    const value = readPercent(update.criticalPercent, MIN_CRITICAL_PERCENT, MAX_WARNING_PERCENT - 1);
-    if (value === null) throw invalid(`The critical threshold must be a whole number from ${MIN_CRITICAL_PERCENT} to ${MAX_WARNING_PERCENT - 1}.`);
+    const value = readPercent(update.criticalPercent, MIN_CRITICAL_PERCENT, MAX_CRITICAL_PERCENT);
+    if (value === null) throw invalid(`The critical threshold must be a whole number from ${MIN_CRITICAL_PERCENT} to ${MAX_CRITICAL_PERCENT}.`);
     next.criticalPercent = value;
   }
   if (!isValidPair(next.warningPercent, next.criticalPercent)) {

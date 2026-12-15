@@ -203,6 +203,24 @@ export function chooseStopTarget(
   return null;
 }
 
+/**
+ * The largest process CloudCLI did not start, when it is also the largest
+ * process of all (bigger than every session's): only then can a report call
+ * it "the largest process". Null when there is none, or a session's process
+ * is at least as large.
+ *
+ * Used by the memory watchdog service at the critical level when nothing was
+ * stopped, and by the tests.
+ */
+export function findLargestOutsider(attribution: MemoryAttribution): AttributedProcess | null {
+  const outsider = attribution.untagged[0];
+  if (!outsider) {
+    return null;
+  }
+  const largestSessionProcessBytes = Math.max(0, ...attribution.sessions.map((session) => session.processes[0]?.rssBytes ?? 0));
+  return outsider.rssBytes > largestSessionProcessBytes ? outsider : null;
+}
+
 /** When a session was last warned, and at which level. */
 type SessionWarningRecord = { level: MemoryPressureLevel; at: number };
 
@@ -261,9 +279,11 @@ const MESSAGE_PREFIX = '[CloudCLI memory watchdog]';
 
 /**
  * The message a session gets at the warning level, or at the critical level
- * when automatic stopping is off. Names the session's largest process, how
- * much it and the session use, how fast it grew when known, and what happens
- * next.
+ * when nothing of it was stopped: automatic stopping is off
+ * (`stopOnCritical` false), or none of the sessions' processes is large
+ * enough to be worth stopping (`stopOnCritical` true). Names the session's
+ * largest process, how much it and the session use, how fast it grew when
+ * known, and what happens next.
  *
  * Used by the memory watchdog service, and by the tests.
  */
@@ -291,7 +311,9 @@ export function buildWarningMessage(input: {
     parts.push(`This session's processes use ${formatBytes(input.sessionTotalBytes)} in total.`);
   }
   if (input.level === 'critical') {
-    parts.push('Stop it now or rerun it using less memory. Automatic stopping is turned off, so the system may soon kill processes on its own, possibly CloudCLI itself.');
+    parts.push(input.stopOnCritical
+      ? 'Stop it now or rerun it using less memory. None of this session\'s processes is large enough for CloudCLI to stop, so the system may soon kill processes on its own, possibly CloudCLI itself.'
+      : 'Stop it now or rerun it using less memory. Automatic stopping is turned off, so the system may soon kill processes on its own, possibly CloudCLI itself.');
   } else if (input.stopOnCritical) {
     parts.push('Stop it or rerun it using less memory, or CloudCLI will stop it if memory runs critically low.');
   } else {
@@ -325,9 +347,18 @@ export function buildStoppedMessage(input: {
   ].filter(Boolean).join(' ');
 }
 
+/** A process as the user's notifications name it. */
+function formatNotificationSubject(process: ReportedProcess): string {
+  return `${formatCommand(process.command)} (PID ${process.pid}, ${formatBytes(process.rssBytes)})`;
+}
+
 /**
  * The short line the user's notification channels (push, desktop, Discord
- * aside, which posts fixed text) show for what the watchdog did.
+ * aside, which posts fixed text) show for what the watchdog did. One tick
+ * sends at most one of these per session, so each says everything that
+ * happened: `stopped` also names a larger `outsider` that was left running,
+ * and `critical` says why nothing was stopped (`stopOnCritical` off, or
+ * nothing large enough).
  *
  * Used by the memory watchdog service, and by the tests.
  */
@@ -335,16 +366,21 @@ export function buildUserNotificationText(input: {
   kind: 'warning' | 'critical' | 'stopped' | 'untagged';
   availablePercent: number;
   process: ReportedProcess | null;
+  stopOnCritical?: boolean;
+  outsider?: ReportedProcess | null;
 }): string {
   const left = formatPercent(input.availablePercent);
-  const subject = input.process
-    ? `${formatCommand(input.process.command)} (PID ${input.process.pid}, ${formatBytes(input.process.rssBytes)})`
-    : null;
+  const subject = input.process ? formatNotificationSubject(input.process) : null;
   switch (input.kind) {
     case 'stopped':
-      return `Memory critically low (${left} left): stopped ${subject ?? 'a process'}. The session was told.`;
+      return [
+        `Memory critically low (${left} left): stopped ${subject ?? 'a process'}. The session was told.`,
+        input.outsider ? `A larger process, ${formatNotificationSubject(input.outsider)}, was not started by CloudCLI, so it was left running.` : '',
+      ].filter(Boolean).join(' ');
     case 'critical':
-      return `Memory critically low (${left} left)${subject ? `: ${subject} is the largest process of its session` : ''}. Automatic stopping is off; the session was told.`;
+      return `Memory critically low (${left} left)${subject ? `: ${subject} is the largest process of its session` : ''}. ${
+        input.stopOnCritical ? 'No session process is large enough to stop' : 'Automatic stopping is off'
+      }; the session was told.`;
     case 'untagged':
       return `Memory critically low (${left} left)${subject ? `. The largest process, ${subject}, was not started by CloudCLI, so it was not stopped` : ''}.`;
     default:

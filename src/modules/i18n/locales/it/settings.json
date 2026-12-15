@@ -210,9 +210,9 @@
       "lastStopped": "Ultima azione: fermato {{command}} (PID {{pid}}, {{size}})",
       "enabled": "Controlla la memoria",
       "warningPercent": "Avvisa sotto (% di memoria libera)",
-      "warningHint": "La sessione che usa più memoria riceve un messaggio, al massimo ogni 10 minuti.",
+      "warningHint": "Da {{min}} a {{max}}. Un valore più alto avvisa prima. La sessione che usa più memoria riceve un messaggio, al massimo ogni 10 minuti.",
       "criticalPercent": "Critica sotto (% di memoria libera)",
-      "criticalHint": "Deve essere inferiore alla soglia di avviso.",
+      "criticalHint": "Da {{min}} a {{max}}, e inferiore alla soglia di avviso.",
       "stopOnCritical": "Ferma il processo quando la memoria è critica",
       "stopOnCriticalHint": "Ferma il processo più grande della sessione che usa più memoria (uno strumento avviato da essa piuttosto che l'agente stesso), poi spiega alla sessione il motivo. I processi non avviati da CloudCLI vengono solo segnalati.",
       "overridden": "Impostato da una variabile d'ambiente sul server.",
@@ -222,7 +222,7 @@
       "errors": {
         "loadFailed": "Impossibile caricare le impostazioni del controllo della memoria.",
         "saveFailed": "Impossibile salvare le impostazioni del controllo della memoria.",
-        "invalidThresholds": "Usa numeri interi: avviso fino a 50, critica almeno 1 e inferiore all'avviso."
+        "invalidThresholds": "Usa numeri interi: avviso da {{warningMin}} a {{warningMax}}, critica da {{criticalMin}} a {{criticalMax}} e inferiore all'avviso."
       }
     }
   },

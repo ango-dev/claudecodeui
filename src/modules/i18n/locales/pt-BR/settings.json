@@ -236,9 +236,9 @@
       "lastStopped": "Último: {{command}} parado (PID {{pid}}, {{size}})",
       "enabled": "Vigiar a memória",
       "warningPercent": "Avisar abaixo de (% de memória livre)",
-      "warningHint": "A sessão que mais usa memória recebe uma mensagem, no máximo a cada 10 minutos.",
+      "warningHint": "De {{min}} a {{max}}. Um valor mais alto avisa mais cedo. A sessão que mais usa memória recebe uma mensagem, no máximo a cada 10 minutos.",
       "criticalPercent": "Crítico abaixo de (% de memória livre)",
-      "criticalHint": "Deve ser menor que o nível de aviso.",
+      "criticalHint": "De {{min}} a {{max}}, e menor que o nível de aviso.",
       "stopOnCritical": "Parar o processo quando a memória estiver crítica",
       "stopOnCriticalHint": "Para o maior processo da sessão que mais usa memória (uma ferramenta que ela iniciou, e não o próprio agente) e depois explica o motivo à sessão. Processos que o CloudCLI não iniciou são apenas informados.",
       "overridden": "Definido por uma variável de ambiente no servidor.",
@@ -248,7 +248,7 @@
       "errors": {
         "loadFailed": "Não foi possível carregar as configurações da vigilância de memória.",
         "saveFailed": "Não foi possível salvar as configurações da vigilância de memória.",
-        "invalidThresholds": "Use números inteiros: aviso até 50, crítico no mínimo 1 e menor que o aviso."
+        "invalidThresholds": "Use números inteiros: aviso de {{warningMin}} a {{warningMax}}, crítico de {{criticalMin}} a {{criticalMax}} e menor que o aviso."
       }
     }
   },

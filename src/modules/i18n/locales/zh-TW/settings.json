@@ -211,9 +211,9 @@
       "lastStopped": "最近：已停止 {{command}}（PID {{pid}}，{{size}}）",
       "enabled": "監視記憶體",
       "warningPercent": "低於此值時提醒（剩餘記憶體 %）",
-      "warningHint": "使用最多記憶體的工作階段會收到訊息，最多每 10 分鐘一次。",
+      "warningHint": "{{min}} 到 {{max}}。數值越高，提醒越早。使用最多記憶體的工作階段會收到訊息，最多每 10 分鐘一次。",
       "criticalPercent": "低於此值時視為嚴重（剩餘記憶體 %）",
-      "criticalHint": "必須低於提醒門檻。",
+      "criticalHint": "{{min}} 到 {{max}}，且必須低於提醒門檻。",
       "stopOnCritical": "記憶體嚴重不足時停止程序",
       "stopOnCriticalHint": "停止使用最多記憶體的工作階段中最大的程序（它啟動的工具，而不是代理本身），然後告訴該工作階段原因。不是由 CloudCLI 啟動的程序只會被回報。",
       "overridden": "由伺服器上的環境變數設定。",
@@ -223,7 +223,7 @@
       "errors": {
         "loadFailed": "無法載入記憶體看守設定。",
         "saveFailed": "無法儲存記憶體看守設定。",
-        "invalidThresholds": "請使用整數：提醒不超過 50，嚴重至少為 1 且低於提醒。"
+        "invalidThresholds": "請使用整數：提醒為 {{warningMin}} 到 {{warningMax}}，嚴重為 {{criticalMin}} 到 {{criticalMax}} 且低於提醒。"
       }
     }
   },

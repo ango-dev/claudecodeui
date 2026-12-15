@@ -324,9 +324,9 @@
       "lastStopped": "最近：已停止 {{command}}（PID {{pid}}，{{size}}）",
       "enabled": "监视内存",
       "warningPercent": "低于此值时提醒（剩余内存 %）",
-      "warningHint": "占用内存最多的会话会收到消息，最多每 10 分钟一次。",
+      "warningHint": "{{min}} 到 {{max}}。值越高，提醒越早。占用内存最多的会话会收到消息，最多每 10 分钟一次。",
       "criticalPercent": "低于此值时视为严重（剩余内存 %）",
-      "criticalHint": "必须低于提醒阈值。",
+      "criticalHint": "{{min}} 到 {{max}}，且必须低于提醒阈值。",
       "stopOnCritical": "内存严重不足时停止进程",
       "stopOnCriticalHint": "停止占用内存最多的会话中最大的进程（它启动的工具，而不是代理本身），然后告诉该会话原因。不是由 CloudCLI 启动的进程只会被报告。",
       "overridden": "由服务器上的环境变量设置。",
@@ -336,7 +336,7 @@
       "errors": {
         "loadFailed": "无法加载内存看守设置。",
         "saveFailed": "无法保存内存看守设置。",
-        "invalidThresholds": "请使用整数：提醒不超过 50，严重至少为 1 且低于提醒。"
+        "invalidThresholds": "请使用整数：提醒为 {{warningMin}} 到 {{warningMax}}，严重为 {{criticalMin}} 到 {{criticalMax}} 且低于提醒。"
       }
     }
   },

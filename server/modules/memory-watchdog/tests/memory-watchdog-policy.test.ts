@@ -7,6 +7,7 @@ import {
   buildUserNotificationText,
   buildWarningMessage,
   chooseStopTarget,
+  findLargestOutsider,
   formatBytes,
   nextMemoryLevel,
   readAvailablePercent,
@@ -160,6 +161,17 @@ test('stop target: moves on to the next session when the heaviest has nothing wo
   assert.equal(chooseStopTarget(attribution, 256 * MiB)?.target.pid, 410);
 });
 
+test('the largest outsider is named only when it is larger than every session process', () => {
+  const sessionProcesses = [proc(200, SERVER_PID, 'claude', 500, 'app-1'), proc(4812, 1, 'python3', 2048, 'app-1')];
+  const small = attributeProcesses([...sessionProcesses, proc(900, 1, 'java', 1024, null)], { serverPid: SERVER_PID, isKnownSession });
+  assert.equal(findLargestOutsider(small), null);
+  const large = attributeProcesses([...sessionProcesses, proc(900, 1, 'java', 4096, null)], { serverPid: SERVER_PID, isKnownSession });
+  assert.equal(findLargestOutsider(large)?.pid, 900);
+  assert.equal(findLargestOutsider(attributeProcesses(sessionProcesses, { serverPid: SERVER_PID, isKnownSession })), null);
+  // With no session at all, any outsider is the largest process.
+  assert.equal(findLargestOutsider(attributeProcesses([proc(900, 1, 'java', 10, null)], { serverPid: SERVER_PID, isKnownSession }))?.pid, 900);
+});
+
 test('messages name the process, its memory and what happens next', () => {
   const hog = { pid: 4812, command: 'python3 g3.py', rssBytes: 11.2 * GiB, role: 'tool' as const };
   const warning = buildWarningMessage({
@@ -193,6 +205,23 @@ test('messages name the process, its memory and what happens next', () => {
   assert.equal(
     buildUserNotificationText({ kind: 'untagged', availablePercent: 2, process: { pid: 9, command: 'java -jar big.jar', rssBytes: 20 * GiB, role: 'untagged' } }),
     'Memory critically low (2% left). The largest process, `java -jar big.jar` (PID 9, 20.0 GB), was not started by CloudCLI, so it was not stopped.',
+  );
+  const python = { pid: 4812, command: 'python3 g3.py', rssBytes: 11 * GiB, role: 'tool' as const };
+  const java = { pid: 9, command: 'java -jar big.jar', rssBytes: 20 * GiB, role: 'untagged' as const };
+  assert.equal(
+    buildUserNotificationText({ kind: 'stopped', availablePercent: 2, process: python, outsider: java }),
+    'Memory critically low (2% left): stopped `python3 g3.py` (PID 4812, 11.0 GB). The session was told. '
+      + 'A larger process, `java -jar big.jar` (PID 9, 20.0 GB), was not started by CloudCLI, so it was left running.',
+  );
+  assert.equal(
+    buildUserNotificationText({ kind: 'stopped', availablePercent: 2, process: python }),
+    'Memory critically low (2% left): stopped `python3 g3.py` (PID 4812, 11.0 GB). The session was told.',
+  );
+  assert.match(buildUserNotificationText({ kind: 'critical', availablePercent: 2, process: python, stopOnCritical: false }), /Automatic stopping is off; the session was told\.$/);
+  assert.match(buildUserNotificationText({ kind: 'critical', availablePercent: 2, process: python, stopOnCritical: true }), /No session process is large enough to stop; the session was told\.$/);
+  assert.match(
+    buildWarningMessage({ level: 'critical', availablePercent: 3, process: hog, sessionTotalBytes: hog.rssBytes, growth: null, stopOnCritical: true }),
+    /None of this session's processes is large enough for CloudCLI to stop, so the system may soon kill processes on its own/,
   );
   assert.equal(formatBytes(512 * MiB), '512 MB');
   assert.equal(formatBytes(150 * GiB), '150 GB');

@@ -240,9 +240,9 @@
       "lastStopped": "최근: {{command}} 중지 (PID {{pid}}, {{size}})",
       "enabled": "메모리 감시",
       "warningPercent": "경고 기준 (남은 메모리 %)",
-      "warningHint": "메모리를 가장 많이 쓰는 세션은 최대 10분에 한 번 메시지를 받습니다.",
+      "warningHint": "{{min}}~{{max}}. 값이 높을수록 더 일찍 경고합니다. 메모리를 가장 많이 쓰는 세션은 최대 10분에 한 번 메시지를 받습니다.",
       "criticalPercent": "심각 기준 (남은 메모리 %)",
-      "criticalHint": "경고 기준보다 낮아야 합니다.",
+      "criticalHint": "{{min}}~{{max}}, 경고 기준보다 낮아야 합니다.",
       "stopOnCritical": "메모리가 심각할 때 프로세스 중지",
       "stopOnCriticalHint": "메모리를 가장 많이 쓰는 세션의 가장 큰 프로세스(에이전트 자체가 아닌, 에이전트가 실행한 도구)를 중지한 뒤 세션에 이유를 알립니다. CloudCLI가 실행하지 않은 프로세스는 보고만 합니다.",
       "overridden": "서버의 환경 변수로 설정되었습니다.",
@@ -252,7 +252,7 @@
       "errors": {
         "loadFailed": "메모리 감시 설정을 불러오지 못했습니다.",
         "saveFailed": "메모리 감시 설정을 저장하지 못했습니다.",
-        "invalidThresholds": "정수를 사용하세요: 경고는 50 이하, 심각은 1 이상이며 경고보다 낮아야 합니다."
+        "invalidThresholds": "정수를 사용하세요: 경고는 {{warningMin}}~{{warningMax}}, 심각은 {{criticalMin}}~{{criticalMax}}이며 경고보다 낮아야 합니다."
       }
     }
   },

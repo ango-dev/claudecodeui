@@ -210,9 +210,9 @@
       "lastStopped": "Zuletzt: {{command}} beendet (PID {{pid}}, {{size}})",
       "enabled": "Speicher überwachen",
       "warningPercent": "Warnen unter (% freier Speicher)",
-      "warningHint": "Die Sitzung mit dem größten Verbrauch erhält höchstens alle 10 Minuten eine Nachricht.",
+      "warningHint": "{{min}} bis {{max}}. Ein höherer Wert warnt früher. Die Sitzung mit dem größten Verbrauch erhält höchstens alle 10 Minuten eine Nachricht.",
       "criticalPercent": "Kritisch unter (% freier Speicher)",
-      "criticalHint": "Muss unter der Warnstufe liegen.",
+      "criticalHint": "{{min}} bis {{max}} und unter der Warnstufe.",
       "stopOnCritical": "Prozess beenden, wenn der Speicher kritisch ist",
       "stopOnCriticalHint": "Beendet den größten Prozess der Sitzung mit dem größten Verbrauch (eher ein von ihr gestartetes Werkzeug als den Agenten selbst) und teilt der Sitzung den Grund mit. Prozesse, die CloudCLI nicht gestartet hat, werden nur gemeldet.",
       "overridden": "Durch eine Umgebungsvariable auf dem Server festgelegt.",
@@ -222,7 +222,7 @@
       "errors": {
         "loadFailed": "Die Einstellungen des Speicherwächters konnten nicht geladen werden.",
         "saveFailed": "Die Einstellungen des Speicherwächters konnten nicht gespeichert werden.",
-        "invalidThresholds": "Ganze Zahlen verwenden: Warnung höchstens 50, kritisch mindestens 1 und unter der Warnung."
+        "invalidThresholds": "Ganze Zahlen verwenden: Warnung {{warningMin}} bis {{warningMax}}, kritisch {{criticalMin}} bis {{criticalMax}} und unter der Warnung."
       }
     }
   },

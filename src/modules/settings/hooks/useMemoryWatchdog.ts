@@ -13,6 +13,19 @@ type MemoryWatchdogDraft = {
   stopOnCritical: boolean;
 };
 
+/**
+ * The thresholds the server accepts (memory-watchdog.settings.ts on the
+ * server enforces the same), so the card can limit its inputs and explain
+ * them, and save() can refuse a value before sending it. The critical one
+ * must also stay below the warning one.
+ *
+ * Used by MemoryWatchdogCard for its inputs' limits, hints and error text.
+ */
+export const MEMORY_WATCHDOG_THRESHOLD_LIMITS = {
+  warningPercent: { min: 2, max: 90 },
+  criticalPercent: { min: 1, max: 80 },
+} as const;
+
 const draftFrom = (settings: MemoryWatchdogSettings): MemoryWatchdogDraft => ({
   enabled: settings.enabled,
   warningPercent: String(settings.warningPercent),
@@ -77,7 +90,12 @@ export function useMemoryWatchdog() {
     }
     const warningPercent = readPercent(draft.warningPercent);
     const criticalPercent = readPercent(draft.criticalPercent);
-    if (warningPercent === null || criticalPercent === null || criticalPercent >= warningPercent || criticalPercent < 1 || warningPercent > 50) {
+    const { warningPercent: warningLimits, criticalPercent: criticalLimits } = MEMORY_WATCHDOG_THRESHOLD_LIMITS;
+    if (
+      warningPercent === null || criticalPercent === null || criticalPercent >= warningPercent
+      || warningPercent < warningLimits.min || warningPercent > warningLimits.max
+      || criticalPercent < criticalLimits.min || criticalPercent > criticalLimits.max
+    ) {
       setErrorMessageKey('invalidThresholds');
       return;
     }

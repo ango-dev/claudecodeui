@@ -1,7 +1,7 @@
 import { Loader2, MemoryStick } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { useMemoryWatchdog } from '@/modules/settings/hooks/useMemoryWatchdog';
+import { MEMORY_WATCHDOG_THRESHOLD_LIMITS, useMemoryWatchdog } from '@/modules/settings/hooks/useMemoryWatchdog';
 import { Button, Input, Switch } from '@/shared/ui';
 import type { MemoryWatchdogSettings, MemoryWatchdogStatus } from '@/shared/types';
 
@@ -59,6 +59,7 @@ export default function MemoryWatchdogCard() {
     });
   };
 
+  const limits = MEMORY_WATCHDOG_THRESHOLD_LIMITS;
   const disabled = saving || !draft;
   const lastAction = state ? describeLastAction(state.status) : null;
 
@@ -115,13 +116,13 @@ export default function MemoryWatchdogCard() {
               <Input
                 type="number"
                 inputMode="numeric"
-                min={2}
-                max={50}
+                min={limits.warningPercent.min}
+                max={limits.warningPercent.max}
                 value={draft.warningPercent}
                 disabled={disabled || isPinned('warningPercent')}
                 onChange={(event) => updateDraft({ warningPercent: event.target.value })}
               />
-              <span className="block text-xs text-muted-foreground">{t('notifications.memoryWatchdog.warningHint')}</span>
+              <span className="block text-xs text-muted-foreground">{t('notifications.memoryWatchdog.warningHint', limits.warningPercent)}</span>
               {pinnedNote('warningPercent')}
             </label>
             <label className="space-y-1 text-sm text-foreground">
@@ -129,13 +130,13 @@ export default function MemoryWatchdogCard() {
               <Input
                 type="number"
                 inputMode="numeric"
-                min={1}
-                max={49}
+                min={limits.criticalPercent.min}
+                max={limits.criticalPercent.max}
                 value={draft.criticalPercent}
                 disabled={disabled || isPinned('criticalPercent')}
                 onChange={(event) => updateDraft({ criticalPercent: event.target.value })}
               />
-              <span className="block text-xs text-muted-foreground">{t('notifications.memoryWatchdog.criticalHint')}</span>
+              <span className="block text-xs text-muted-foreground">{t('notifications.memoryWatchdog.criticalHint', limits.criticalPercent)}</span>
               {pinnedNote('criticalPercent')}
             </label>
           </div>
@@ -165,7 +166,12 @@ export default function MemoryWatchdogCard() {
             {saved ? <span className="text-sm text-green-600 dark:text-green-400">{t('notifications.memoryWatchdog.saved')}</span> : null}
             {errorMessageKey && errorMessageKey !== 'loadFailed' ? (
               <span className="text-sm text-red-600 dark:text-red-400" role="alert">
-                {t(`notifications.memoryWatchdog.errors.${errorMessageKey}`)}
+                {t(`notifications.memoryWatchdog.errors.${errorMessageKey}`, {
+                  warningMin: limits.warningPercent.min,
+                  warningMax: limits.warningPercent.max,
+                  criticalMin: limits.criticalPercent.min,
+                  criticalMax: limits.criticalPercent.max,
+                })}
               </span>
             ) : null}
           </div>

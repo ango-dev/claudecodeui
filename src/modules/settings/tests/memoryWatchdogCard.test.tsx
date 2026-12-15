@@ -109,6 +109,35 @@ describe('MemoryWatchdogCard', () => {
     await waitFor(() => expect(saveButton().disabled).toBe(true));
   });
 
+  it('accepts thresholds above 50 up to 90 and 80, and says what the limits are', async () => {
+    render(<MemoryWatchdogCard />);
+    await screen.findByTestId('memory-watchdog-status');
+
+    const warning = screen.getByLabelText(/Warn below/) as HTMLInputElement;
+    const critical = screen.getByLabelText(/Critical below/) as HTMLInputElement;
+    expect([warning.min, warning.max, critical.min, critical.max]).toEqual(['2', '90', '1', '80']);
+    expect(screen.getByText(/^2 to 90\. A higher value warns earlier\./)).toBeTruthy();
+    expect(screen.getByText('1 to 80, and lower than the warning level.')).toBeTruthy();
+
+    // Past the limits: refused before anything is sent, with the limits in the message.
+    fireEvent.change(warning, { target: { value: '91' } });
+    fireEvent.click(saveButton());
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Use whole numbers: warning from 2 to 90, critical from 1 to 80 and lower than warning.',
+    );
+    fireEvent.change(warning, { target: { value: '90' } });
+    fireEvent.change(critical, { target: { value: '81' } });
+    fireEvent.click(saveButton());
+    expect((await screen.findByRole('alert')).textContent).toContain('critical from 1 to 80');
+    expect(calls.some((call) => call.method === 'PUT')).toBe(false);
+
+    fireEvent.change(warning, { target: { value: '75' } });
+    fireEvent.change(critical, { target: { value: '60' } });
+    fireEvent.click(saveButton());
+    await screen.findByText('Saved');
+    expect(calls.filter((call) => call.method === 'PUT').at(-1)?.body).toMatchObject({ warningPercent: 75, criticalPercent: 60 });
+  });
+
   it('shows a setting pinned by an environment variable read-only, and says when the server is not Linux', async () => {
     state = {
       ...BASE,

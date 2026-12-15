@@ -334,9 +334,9 @@
       "lastStopped": "Last: stopped {{command}} (PID {{pid}}, {{size}})",
       "enabled": "Watch memory",
       "warningPercent": "Warn below (% memory left)",
-      "warningHint": "The session using the most memory gets a message, at most every 10 minutes.",
+      "warningHint": "{{min}} to {{max}}. A higher value warns earlier. The session using the most memory gets a message, at most every 10 minutes.",
       "criticalPercent": "Critical below (% memory left)",
-      "criticalHint": "Must be lower than the warning level.",
+      "criticalHint": "{{min}} to {{max}}, and lower than the warning level.",
       "stopOnCritical": "Stop the process when memory is critical",
       "stopOnCriticalHint": "Stops the largest process of the session using the most memory (a tool it started rather than the agent itself), then tells the session why. Processes CloudCLI did not start are only reported.",
       "overridden": "Set by an environment variable on the server.",
@@ -346,7 +346,7 @@
       "errors": {
         "loadFailed": "Could not load the memory watchdog settings.",
         "saveFailed": "Could not save the memory watchdog settings.",
-        "invalidThresholds": "Use whole numbers: warning up to 50, critical at least 1 and lower than warning."
+        "invalidThresholds": "Use whole numbers: warning from {{warningMin}} to {{warningMax}}, critical from {{criticalMin}} to {{criticalMax}} and lower than warning."
       }
     }
   },

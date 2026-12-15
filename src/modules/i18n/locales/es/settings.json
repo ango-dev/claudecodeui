@@ -237,9 +237,9 @@
       "lastStopped": "Último: se detuvo {{command}} (PID {{pid}}, {{size}})",
       "enabled": "Vigilar la memoria",
       "warningPercent": "Avisar por debajo de (% de memoria libre)",
-      "warningHint": "La sesión que más memoria usa recibe un mensaje, como mucho cada 10 minutos.",
+      "warningHint": "De {{min}} a {{max}}. Un valor más alto avisa antes. La sesión que más memoria usa recibe un mensaje, como mucho cada 10 minutos.",
       "criticalPercent": "Crítico por debajo de (% de memoria libre)",
-      "criticalHint": "Debe ser menor que el nivel de aviso.",
+      "criticalHint": "De {{min}} a {{max}}, y menor que el nivel de aviso.",
       "stopOnCritical": "Detener el proceso cuando la memoria sea crítica",
       "stopOnCriticalHint": "Detiene el proceso más grande de la sesión que más memoria usa (una herramienta que inició, no el propio agente) y luego le explica el motivo. Los procesos que CloudCLI no inició solo se notifican.",
       "overridden": "Definido por una variable de entorno en el servidor.",
@@ -249,7 +249,7 @@
       "errors": {
         "loadFailed": "No se pudieron cargar los ajustes de la vigilancia de memoria.",
         "saveFailed": "No se pudieron guardar los ajustes de la vigilancia de memoria.",
-        "invalidThresholds": "Usa números enteros: aviso hasta 50, crítico al menos 1 y menor que el aviso."
+        "invalidThresholds": "Usa números enteros: aviso de {{warningMin}} a {{warningMax}}, crítico de {{criticalMin}} a {{criticalMax}} y menor que el aviso."
       }
     }
   },

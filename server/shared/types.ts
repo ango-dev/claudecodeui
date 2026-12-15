@@ -2426,8 +2426,9 @@ export type MemoryPressureLevel = 'ok' | 'warning' | 'critical';
  * optional environment overrides):
  * - `enabled`: run the watchdog at all (on by default; Linux only).
  * - `warningPercent` / `criticalPercent`: `MemAvailable` as a percentage of
- *   `MemTotal` below which the level is `warning` / `critical`. Always
- *   `0 < criticalPercent < warningPercent <= 50`.
+ *   `MemTotal` below which the level is `warning` / `critical`. Whole
+ *   numbers, always `1 <= criticalPercent <= 80`, `2 <= warningPercent <= 90`
+ *   and `criticalPercent < warningPercent`.
  * - `stopOnCritical`: at `critical`, stop the heaviest session's largest
  *   process (on by default); off, the session and the user are only told.
  */

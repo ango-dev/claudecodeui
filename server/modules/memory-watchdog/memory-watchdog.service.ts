@@ -7,6 +7,7 @@ import {
   buildUserNotificationText,
   buildWarningMessage,
   chooseStopTarget,
+  findLargestOutsider,
   formatBytes,
   nextMemoryLevel,
   readAvailablePercent,
@@ -124,8 +125,12 @@ export function createMemoryWatchdog(dependencies: MemoryWatchdogDependencies) {
   let level: MemoryPressureLevel = 'ok';
   // Per session, the last warning (or stop) it got, for the ten-minute debounce.
   const sessionWarnings = new Map<string, { level: MemoryPressureLevel; at: number }>();
-  // The last report of a critical level that no session accounts for.
-  let untaggedReport: { level: MemoryPressureLevel; at: number } | undefined;
+  // The last time the user heard about a critical level from a report of its
+  // own (nothing stopped; an outsider is the largest process, or there is no
+  // session) or from a stop. A stop counts so that the ticks after it, while
+  // the freed memory shows up and memory is still critical, do not report the
+  // same episode again as "nothing was stopped".
+  let criticalReport: { level: MemoryPressureLevel; at: number } | undefined;
   // The previous scan's memory per process (`pid:startTime`), to report growth.
   let previousScan: { at: number; rssByProcess: Map<string, number> } | null = null;
   // What Settings shows: support, the last reading and the last action.
@@ -160,29 +165,47 @@ export function createMemoryWatchdog(dependencies: MemoryWatchdogDependencies) {
     status.lastAction = { ...action, at: new Date(dependencies.now()).toISOString() };
   };
 
-  /** Reports a critical level that no stoppable session process accounts for: the user is told, nothing is stopped. */
-  const reportUntagged = (attribution: MemoryAttribution, availablePercent: number) => {
+  /**
+   * At the critical level, on a tick that stopped nothing and where no
+   * session warning covers it (there is no session, or a process CloudCLI did
+   * not start is the largest of all): tells the user, debounced. It names the
+   * outsider only when it is the largest process.
+   */
+  const reportNothingStopped = (attribution: MemoryAttribution, availablePercent: number) => {
     const now = dependencies.now();
-    if (!shouldWarnSession(untaggedReport, 'critical', now)) {
+    if (!shouldWarnSession(criticalReport, 'critical', now)) {
       return;
     }
-    untaggedReport = { level: 'critical', at: now };
-    const largest = attribution.untagged[0] ?? null;
-    console.warn('[MemoryWatchdog] Memory critically low; the largest process is not a session\'s, so nothing was stopped', {
-      availablePercent: Math.round(availablePercent),
-      ...(largest ? { pid: largest.pid, command: largest.command, rss: formatBytes(largest.rssBytes) } : {}),
-    });
+    criticalReport = { level: 'critical', at: now };
+    const outsider = findLargestOutsider(attribution);
+    if (outsider) {
+      console.warn('[MemoryWatchdog] Memory critical, nothing stopped: the largest process is not a CloudCLI session\'s', {
+        availablePercent: Math.round(availablePercent),
+        pid: outsider.pid,
+        command: outsider.command,
+        rss: formatBytes(outsider.rssBytes),
+      });
+    } else {
+      console.warn('[MemoryWatchdog] Memory critical, nothing stopped: no CloudCLI session process is running', {
+        availablePercent: Math.round(availablePercent),
+      });
+    }
     dependencies.notifyUser({
       kind: 'untagged',
       sessionId: null,
-      text: buildUserNotificationText({ kind: 'untagged', availablePercent, process: largest }),
+      text: buildUserNotificationText({ kind: 'untagged', availablePercent, process: outsider }),
       availablePercent,
-      processBytes: largest?.rssBytes ?? null,
-      pid: largest?.pid ?? null,
+      processBytes: outsider?.rssBytes ?? null,
+      pid: outsider?.pid ?? null,
     });
   };
 
-  /** Tells the heaviest session (debounced) that memory is short, and the user too. */
+  /**
+   * Tells the heaviest session (debounced) that memory is short, and the user
+   * too. At the critical level it is only called when nothing was stopped:
+   * stopping is off, or (`settings.stopOnCritical` on) no session process is
+   * large enough to stop.
+   */
   const warnHeaviestSession = async (
     warningLevel: MemoryPressureLevel,
     attribution: MemoryAttribution,
@@ -192,7 +215,7 @@ export function createMemoryWatchdog(dependencies: MemoryWatchdogDependencies) {
     const heaviest = attribution.sessions[0];
     if (!heaviest) {
       if (warningLevel === 'critical') {
-        reportUntagged(attribution, availablePercent);
+        reportNothingStopped(attribution, availablePercent);
       }
       return;
     }
@@ -210,7 +233,12 @@ export function createMemoryWatchdog(dependencies: MemoryWatchdogDependencies) {
       growth: readGrowth(hog),
       stopOnCritical: settings.stopOnCritical,
     });
-    console.warn(`[MemoryWatchdog] Memory ${warningLevel}: warning session ${heaviest.sessionId}`, {
+    const outcome = warningLevel !== 'critical'
+      ? 'Memory warning'
+      : settings.stopOnCritical
+        ? 'Memory critical, nothing stopped (no session process is large enough to stop)'
+        : 'Memory critical, nothing stopped (automatic stopping is off)';
+    console.warn(`[MemoryWatchdog] ${outcome}: warning session ${heaviest.sessionId}`, {
       availablePercent: Math.round(availablePercent),
       pid: hog.pid,
       command: hog.command,
@@ -222,7 +250,12 @@ export function createMemoryWatchdog(dependencies: MemoryWatchdogDependencies) {
     dependencies.notifyUser({
       kind: warningLevel === 'critical' ? 'critical' : 'warning',
       sessionId: heaviest.sessionId,
-      text: buildUserNotificationText({ kind: warningLevel === 'critical' ? 'critical' : 'warning', availablePercent, process: hog }),
+      text: buildUserNotificationText({
+        kind: warningLevel === 'critical' ? 'critical' : 'warning',
+        availablePercent,
+        process: hog,
+        stopOnCritical: settings.stopOnCritical,
+      }),
       availablePercent,
       processBytes: hog.rssBytes,
       pid: hog.pid,
@@ -276,9 +309,14 @@ export function createMemoryWatchdog(dependencies: MemoryWatchdogDependencies) {
   ): Promise<void> => {
     const choice = chooseStopTarget(attribution, Math.max(MIN_STOP_BYTES, totalBytes * MIN_STOP_SHARE));
     if (!choice) {
-      // Nothing of any session is worth stopping: the sessions are told, the user hears about the rest.
-      await warnHeaviestSession('critical', attribution, availablePercent, { ...settings, stopOnCritical: false });
-      reportUntagged(attribution, availablePercent);
+      // Nothing of any session is worth stopping. The heaviest session is
+      // told, and its warning tells the user; an outsider is reported on its
+      // own only when it is the largest process of all. Both are debounced,
+      // and a recent stop counts, so the ticks right after a stop stay quiet.
+      await warnHeaviestSession('critical', attribution, availablePercent, settings);
+      if (attribution.sessions.length > 0 && findLargestOutsider(attribution)) {
+        reportNothingStopped(attribution, availablePercent);
+      }
       return;
     }
     const { session, target } = choice;
@@ -287,25 +325,38 @@ export function createMemoryWatchdog(dependencies: MemoryWatchdogDependencies) {
       // The next tick scans again.
       return;
     }
-    sessionWarnings.set(session.sessionId, { level: 'critical', at: dependencies.now() });
+    const stoppedAt = dependencies.now();
+    sessionWarnings.set(session.sessionId, { level: 'critical', at: stoppedAt });
+    criticalReport = { level: 'critical', at: stoppedAt };
     const delivery = await dependencies.deliverToSession(
       session.sessionId,
       buildStoppedMessage({ availablePercent, process: target, killed: result.killed }),
     );
     recordAction({ kind: 'stopped', sessionId: session.sessionId, pid: target.pid, command: target.command, rssBytes: target.rssBytes, delivery });
+    console.warn(`[MemoryWatchdog] Memory critical: stopped PID ${target.pid} (${formatBytes(target.rssBytes)}) of session ${session.sessionId}`, {
+      availablePercent: Math.round(availablePercent),
+      command: target.command,
+      killed: result.killed,
+      delivery,
+    });
+    // A process outside CloudCLI using more than the whole session is worth
+    // the user's attention too. It goes in the same notification: one tick,
+    // one account of what was stopped and what was left running.
+    const largestUntagged = attribution.untagged[0];
+    const outsider = largestUntagged && largestUntagged.rssBytes > session.totalBytes ? largestUntagged : null;
+    if (outsider) {
+      console.warn(`[MemoryWatchdog] PID ${outsider.pid} (${formatBytes(outsider.rssBytes)}) is not a CloudCLI session's process: reported, not stopped`, {
+        command: outsider.command,
+      });
+    }
     dependencies.notifyUser({
       kind: 'stopped',
       sessionId: session.sessionId,
-      text: buildUserNotificationText({ kind: 'stopped', availablePercent, process: target }),
+      text: buildUserNotificationText({ kind: 'stopped', availablePercent, process: target, outsider }),
       availablePercent,
       processBytes: target.rssBytes,
       pid: target.pid,
     });
-    // A process outside CloudCLI using more than the whole session is worth the user's attention too.
-    const largestUntagged = attribution.untagged[0];
-    if (largestUntagged && largestUntagged.rssBytes > session.totalBytes) {
-      reportUntagged(attribution, availablePercent);
-    }
   };
 
   /** One check. Exported through the returned object so tests can drive it without timers. */

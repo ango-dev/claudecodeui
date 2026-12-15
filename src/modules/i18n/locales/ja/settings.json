@@ -240,9 +240,9 @@
       "lastStopped": "直近: {{command}} を停止（PID {{pid}}、{{size}}）",
       "enabled": "メモリを監視する",
       "warningPercent": "警告のしきい値（空きメモリ %）",
-      "warningHint": "最も多くのメモリを使っているセッションに、最大で 10 分に 1 回メッセージを送ります。",
+      "warningHint": "{{min}}〜{{max}}。値が高いほど早く警告します。最も多くのメモリを使っているセッションに、最大で 10 分に 1 回メッセージを送ります。",
       "criticalPercent": "危機的のしきい値（空きメモリ %）",
-      "criticalHint": "警告のしきい値より低くする必要があります。",
+      "criticalHint": "{{min}}〜{{max}}。警告のしきい値より低くする必要があります。",
       "stopOnCritical": "メモリが危機的なときにプロセスを停止する",
       "stopOnCriticalHint": "最も多くのメモリを使っているセッションの最大のプロセス（エージェント自体ではなく、それが起動したツール）を停止し、理由をセッションに伝えます。CloudCLI が起動していないプロセスは報告のみ行います。",
       "overridden": "サーバーの環境変数で設定されています。",
@@ -252,7 +252,7 @@
       "errors": {
         "loadFailed": "メモリ監視の設定を読み込めませんでした。",
         "saveFailed": "メモリ監視の設定を保存できませんでした。",
-        "invalidThresholds": "整数を使用してください: 警告は 50 以下、危機的は 1 以上かつ警告より低い値。"
+        "invalidThresholds": "整数を使用してください: 警告は {{warningMin}}〜{{warningMax}}、危機的は {{criticalMin}}〜{{criticalMax}} かつ警告より低い値。"
       }
     }
   },
