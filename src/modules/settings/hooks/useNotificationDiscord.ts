@@ -31,7 +31,7 @@ const EMPTY_STATE: NotificationDiscordState = {
   webhookId: '',
   tokenHint: '',
   threadId: null,
-  events: { completed: true, failed: true, cancelled: false, background: true, decision: true },
+  events: { completed: true, failed: true, cancelled: false, background: true, decision: true, restart: true },
   includeNames: true,
   includeReplyPreview: true,
   mentionUserId: null,

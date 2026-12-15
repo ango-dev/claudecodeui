@@ -69,3 +69,12 @@ export function isVsCodeSessionListingEnabled(userId: string | number | null | u
 export function isQueuedMessageCombiningEnabled(userId: number): boolean {
   return settingsService.isQueuedMessageCombiningEnabled(userId);
 }
+
+/**
+ * Whether the user has "Resume interrupted sessions after a restart" on (the
+ * default). Used by the run-recovery module at boot to decide whether a
+ * session the restart cut off is started again or only told what happened.
+ */
+export function isInterruptedSessionResumeEnabled(userId: number | null): boolean {
+  return settingsService.isInterruptedSessionResumeEnabled(userId);
+}

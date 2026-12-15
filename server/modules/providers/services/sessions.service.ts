@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
-import { projectsDb, sessionPinsDb, sessionsDb } from '@/modules/database/index.js';
+import { inFlightRunsDb, projectsDb, sessionNoticesDb, sessionPinsDb, sessionsDb } from '@/modules/database/index.js';
 import { broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { listBusyClaudeCliSessions } from '@/modules/providers/services/claude-cli-liveness.service.js';
@@ -15,6 +15,7 @@ import type {
   FetchHistoryResult,
   LLMProvider,
   NormalizedMessage,
+  SessionRestartNotice,
   WorkflowAgentActivity,
 } from '@/shared/index.js';
 import { AppError, buildCloudCliSessionName, createNormalizedMessage, sliceTailPage } from '@/shared/index.js';
@@ -205,6 +206,82 @@ async function readClearedContextSegment(
     contextCleared: true,
   }));
   return messages;
+}
+
+/** The English text of a restart notice row; the chat draws its own, localized, from `restartNotice`. */
+function describeRestartNotice(notice: SessionRestartNotice): string {
+  return notice.outcome === 'resumed'
+    ? 'CloudCLI restarted while this session was working. It was resumed automatically.'
+    : 'CloudCLI restarted while this session was working. It was not resumed.';
+}
+
+/** Reads a stored restart notice's detail, or null when it is not one this version understands. */
+function readRestartNotice(detail: string): SessionRestartNotice | null {
+  try {
+    const parsed = JSON.parse(detail) as { outcome?: unknown; reason?: unknown } | null;
+    if (parsed?.outcome === 'resumed') {
+      return { outcome: 'resumed' };
+    }
+    if (parsed?.outcome === 'not_resumed' && typeof parsed.reason === 'string') {
+      return { outcome: 'not_resumed', reason: parsed.reason as Extract<SessionRestartNotice, { outcome: 'not_resumed' }>['reason'] };
+    }
+  } catch {
+    // An unreadable notice is left out rather than shown wrong.
+  }
+  return null;
+}
+
+/**
+ * The notices CloudCLI posted into a session (today: that a restart cut it
+ * off, see the run-recovery module), as history rows flagged for the chat.
+ */
+function readSessionNoticeRows(sessionId: string, provider: LLMProvider): NormalizedMessage[] {
+  return sessionNoticesDb.listForSession(sessionId).flatMap((row) => {
+    const notice = row.kind === 'restart' ? readRestartNotice(row.detail) : null;
+    if (!notice) {
+      return [];
+    }
+    return [createNormalizedMessage({
+      // Stable across reads, so the client can tell it already has this row.
+      id: `session_notice_${row.id}`,
+      sessionId,
+      timestamp: row.created_at,
+      provider,
+      kind: 'text',
+      role: 'assistant',
+      content: describeRestartNotice(notice),
+      restartNotice: notice,
+    })];
+  });
+}
+
+/**
+ * Puts each notice into the conversation at its time: before the first row
+ * that is not older than it. A notice and the turn it announces (a resume)
+ * can share a millisecond, and the notice goes first. Rows without a readable
+ * time never move a notice past them.
+ */
+function placeSessionNotices(messages: NormalizedMessage[], notices: NormalizedMessage[]): NormalizedMessage[] {
+  if (notices.length === 0) {
+    return messages;
+  }
+  const placed = [...messages];
+  for (const notice of notices) {
+    const noticeTime = Date.parse(notice.timestamp);
+    const index = placed.findIndex((message) => {
+      if (message.id.startsWith('session_notice_')) {
+        return false;
+      }
+      const messageTime = Date.parse(message.timestamp);
+      return Number.isFinite(messageTime) && messageTime >= noticeTime;
+    });
+    if (index === -1) {
+      placed.push(notice);
+    } else {
+      placed.splice(index, 0, notice);
+    }
+  }
+  return placed;
 }
 
 /**
@@ -802,6 +879,9 @@ export const sessionsService = {
 
     const cleared = sessionsDb.clearProviderSessionContext(sessionId);
     if (cleared) {
+      // Whatever was in flight belonged to the context just left; a restart
+      // must not resume it into the new one.
+      inFlightRunsDb.deleteForSession(sessionId);
       // A process can outlive its turn while it waits on work the busy check
       // above does not see (a Monitor or a scheduled wake-up reports no task).
       // Held, it would take the next message, or push a follow-up turn, in the
@@ -834,9 +914,12 @@ export const sessionsService = {
 
     // A session whose context was cleared reads as one conversation: every
     // earlier part, each closed by its marker, then whatever has run since.
+    // Notices CloudCLI posted into the session go in at their time, so a page
+    // is cut from the whole conversation in both cases.
     const clearedSegments = sessionsDb.getClearedContextSegments(sessionId);
-    if (clearedSegments.length > 0) {
-      const messages: NormalizedMessage[] = [];
+    const notices = readSessionNoticeRows(sessionId, provider);
+    if (clearedSegments.length > 0 || notices.length > 0) {
+      let messages: NormalizedMessage[] = [];
       for (const segment of clearedSegments) {
         messages.push(...await readClearedContextSegment(sessionId, provider, projectPath, segment));
       }
@@ -844,12 +927,13 @@ export const sessionsService = {
       // Nothing has run since the last clear until the next run announces its
       // provider session, and an explicit null usage says so — leaving it out
       // would let the client keep showing the cleared context's numbers.
-      let tokenUsage: unknown = null;
+      let tokenUsage: unknown = clearedSegments.length > 0 ? null : undefined;
       if (session.provider_session_id) {
         const current = await readCurrentContextHistory(session, null, 0);
         messages.push(...current.messages);
         tokenUsage = current.tokenUsage;
       }
+      messages = placeSessionNotices(messages, notices);
 
       const { page, hasMore } = sliceTailPage(messages, requestedLimit, Math.max(0, requestedOffset));
       return {
@@ -997,6 +1081,9 @@ export const sessionsService = {
     // appending to the transcript and re-indexing it, and an archived one is
     // out of sight, where its work can neither be watched nor stopped.
     await stopSessionWork(sessionId, session.provider as LLMProvider);
+    // Stopped on purpose: a restart must not bring it back. (A force delete
+    // also cascades the row away with the session.)
+    inFlightRunsDb.deleteForSession(sessionId);
 
     if (!options.force) {
       sessionsDb.updateSessionIsArchived(sessionId, true);

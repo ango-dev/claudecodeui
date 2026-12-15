@@ -95,3 +95,23 @@ test('"Combine queued messages" is on unless the user turns it off', () => {
     [true, false, false, true, true, true, true, true],
   );
 });
+
+test('"Resume interrupted sessions after a restart" is on unless the user turns it off', () => {
+  const stored: Record<number, Record<string, unknown>> = {
+    1: {},
+    2: { uiPreferences: { resumeInterruptedSessions: false } },
+    3: { uiPreferences: { resumeInterruptedSessions: 'false' } },
+    4: { uiPreferences: { resumeInterruptedSessions: true } },
+    5: { uiPreferences: { combineQueuedMessages: false } },
+  };
+  const service = createSettingsService(dependencies({
+    preferences: { getPreferences: (userId) => stored[userId] ?? {} },
+  }));
+
+  assert.deepEqual(
+    [1, 2, 3, 4, 5].map((userId) => service.isInterruptedSessionResumeEnabled(userId)),
+    [true, false, false, true, true],
+  );
+  // A run with no signed-in user has nowhere to turn it off.
+  assert.equal(service.isInterruptedSessionResumeEnabled(null), true);
+});

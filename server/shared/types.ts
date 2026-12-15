@@ -646,6 +646,12 @@ export type NormalizedMessage = {
    * two parts of a conversation, never read from a provider transcript.
    */
   contextCleared?: boolean;
+  /**
+   * Set on the row saying CloudCLI restarted while the session was working,
+   * and whether the session was resumed. Synthesized by the sessions service
+   * from the session's stored notices, never read from a provider transcript.
+   */
+  restartNotice?: SessionRestartNotice;
   images?: unknown;
   /** Non-image files attached to a user turn after provider history normalization. */
   files?: unknown;
@@ -2290,3 +2296,71 @@ export type ChatRunReplySnapshot = {
   lastError: string | null;
   running: boolean;
 };
+
+// ---------------------------
+//----------------- INTERRUPTED RUN RECOVERY TYPES ------------
+/**
+ * One chat turn the websocket gateway has just admitted, as its turn-lifecycle
+ * listeners hear of it (see the websocket module's `onChatTurnLifecycle`).
+ *
+ * Produced by the gateway for every turn, whoever started it (a browser, a
+ * queued or scheduled message, a resume after a restart), and consumed by the
+ * run-recovery module, which records it as in flight. `options` are the
+ * composer options the turn was sent with, attachments left out: enough to
+ * start the session's turn again with the same model, effort, permission
+ * mode and tool rules. `runId` is the chat run registry's id of the run.
+ */
+export type ChatTurnStartedEvent = {
+  appSessionId: string;
+  runId: string;
+  provider: LLMProvider;
+  userId: string | number | null;
+  projectPath: string | null;
+  options: AnyRecord;
+  startedAt: number;
+};
+
+/**
+ * One chat turn whose provider run has settled: it completed, failed, was
+ * stopped, or (for a Claude process held open past its turn for background
+ * work) handed the session back. Produced by the websocket gateway once the
+ * runtime's promise for the turn has resolved or rejected, and consumed by the
+ * run-recovery module to forget the in-flight row the turn wrote.
+ */
+export type ChatTurnSettledEvent = {
+  appSessionId: string;
+  runId: string;
+};
+
+/**
+ * Listener the websocket gateway calls, synchronously, as each chat turn
+ * starts and settles. Registered by the run-recovery module through
+ * `onChatTurnLifecycle`; a throwing listener is logged and never breaks the
+ * turn.
+ */
+export type ChatTurnLifecycleListener = {
+  turnStarted(event: ChatTurnStartedEvent): void;
+  turnSettled(event: ChatTurnSettledEvent): void;
+};
+
+/**
+ * Why a session the restart interrupted was not resumed:
+ * - `disabled`: its user turned "Resume interrupted sessions after a restart" off;
+ * - `crash_loop`: it was resumed shortly before this restart, so its own work
+ *   may be what brought the server down;
+ * - `unavailable`: its agent is turned off or not available;
+ * - `continued`: a turn of the session was already running again (the user,
+ *   or a queued or scheduled message, got there first);
+ * - `failed`: the resume turn could not be started.
+ */
+export type InterruptedRunSkipReason = 'disabled' | 'crash_loop' | 'unavailable' | 'continued' | 'failed';
+
+/**
+ * What a session's restart notice says. Written by the run-recovery module as
+ * a stored session notice, read back by the providers module's sessions
+ * service into the session's history as a row flagged `restartNotice`, which
+ * the chat draws as a notice instead of an agent reply.
+ */
+export type SessionRestartNotice =
+  | { outcome: 'resumed' }
+  | { outcome: 'not_resumed'; reason: InterruptedRunSkipReason };

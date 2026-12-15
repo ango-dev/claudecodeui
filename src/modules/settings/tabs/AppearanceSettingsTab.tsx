@@ -27,6 +27,11 @@ const CHAT_TOGGLES: { key: PreferenceToggleKey; labelKey: string; descriptionKey
     labelKey: 'quickSettings.combineQueuedMessages',
     descriptionKey: 'quickSettings.combineQueuedMessagesDescription',
   },
+  {
+    key: 'resumeInterruptedSessions',
+    labelKey: 'quickSettings.resumeInterruptedSessions',
+    descriptionKey: 'quickSettings.resumeInterruptedSessionsDescription',
+  },
 ];
 
 type AppearanceSettingsTabProps = {

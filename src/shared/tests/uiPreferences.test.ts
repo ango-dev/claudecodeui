@@ -39,6 +39,7 @@ test('a fresh install gets the documented defaults', () => {
     sidebarAsDrawer: false,
     keepProjectsExpanded: false,
     combineQueuedMessages: true,
+    resumeInterruptedSessions: true,
     voiceEnabled: false,
     speakSessionNames: false,
   });

@@ -171,7 +171,7 @@ test('the webhook URL is a secret: stored server-side, shown masked, kept when o
     assert.equal(view.tokenHint, '…QWER');
     assert.ok(!JSON.stringify(view).includes(TOKEN.slice(0, 20)));
     // Defaults: decisions, finished, failed and background work on; a stopped run off; names on.
-    assert.deepEqual(view.events, { completed: true, failed: true, cancelled: false, background: true, decision: true });
+    assert.deepEqual(view.events, { completed: true, failed: true, cancelled: false, background: true, decision: true, restart: true });
     assert.equal(view.includeNames, true);
     assert.deepEqual(view.mentionOn, { decision: true, failed: true });
 
@@ -184,7 +184,7 @@ test('the webhook URL is a secret: stored server-side, shown masked, kept when o
     const edited = notifier.saveConfig(userId, { includeNames: false, events: { cancelled: true }, mentionUserId: OWNER_ID });
     assert.equal(edited.webhookId, WEBHOOK_ID);
     assert.equal(edited.includeNames, false);
-    assert.deepEqual(edited.events, { completed: true, failed: true, cancelled: true, background: true, decision: true });
+    assert.deepEqual(edited.events, { completed: true, failed: true, cancelled: true, background: true, decision: true, restart: true });
     assert.equal(edited.mentionUserId, OWNER_ID);
     assert.ok(!JSON.stringify(notifier.getConfig(userId)).includes(TOKEN.slice(0, 20)));
 

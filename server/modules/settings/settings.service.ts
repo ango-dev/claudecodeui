@@ -55,6 +55,8 @@ const SHOW_SESSIONS_IN_VS_CODE_KEY = 'showSessionsInVsCode';
  */
 const UI_PREFERENCES_KEY = 'uiPreferences';
 const COMBINE_QUEUED_MESSAGES_KEY = 'combineQueuedMessages';
+/** The toggle inside `uiPreferences` behind "Resume interrupted sessions after a restart". */
+const RESUME_INTERRUPTED_SESSIONS_KEY = 'resumeInterruptedSessions';
 
 /**
  * Reads one stored interface toggle the way the client does: a boolean, or the
@@ -209,6 +211,23 @@ export function createSettingsService(dependencies: SettingsDependencies) {
         return true;
       }
       return readUiToggle((uiPreferences as Record<string, unknown>)[COMBINE_QUEUED_MESSAGES_KEY], true);
+    },
+    /**
+     * Whether "Resume interrupted sessions after a restart" is on: a session
+     * a server restart cut off mid-turn is started again on its own once the
+     * server is back. On unless the user has turned it off, so a missing or
+     * unreadable preference reads as on, and so does a run with no signed-in
+     * user, who has nowhere to turn it off.
+     */
+    isInterruptedSessionResumeEnabled(userId: number | null): boolean {
+      if (typeof userId !== 'number' || !Number.isInteger(userId)) {
+        return true;
+      }
+      const uiPreferences = dependencies.preferences.getPreferences(userId)[UI_PREFERENCES_KEY];
+      if (!uiPreferences || typeof uiPreferences !== 'object' || Array.isArray(uiPreferences)) {
+        return true;
+      }
+      return readUiToggle((uiPreferences as Record<string, unknown>)[RESUME_INTERRUPTED_SESSIONS_KEY], true);
     },
     subscribeToPush(userId: number, input: Record<string, unknown>) {
       const endpoint = requiredString(input.endpoint, 'Endpoint', 'PUSH_SUBSCRIPTION_REQUIRED');

@@ -82,28 +82,31 @@ const EMBED_COLORS = {
   cancelled: 0x6b7280,
   background: 0x3b82f6,
   decision: 0xf59e0b,
+  restart: 0xf97316,
   test: 0x5865f2,
 } as const;
 
-type DiscordEventKey = 'completed' | 'failed' | 'cancelled' | 'background' | 'decision';
+type DiscordEventKey = 'completed' | 'failed' | 'cancelled' | 'background' | 'decision' | 'restart';
 type DiscordMentionEventKey = 'decision' | 'failed';
 type DiscordDecisionKind = 'approval' | 'question' | 'plan' | 'input';
 
 type DiscordEventSelection = Record<DiscordEventKey, boolean>;
 type DiscordMentionSelection = Record<DiscordMentionEventKey, boolean>;
 
-const DISCORD_EVENT_KEYS: readonly DiscordEventKey[] = ['completed', 'failed', 'cancelled', 'background', 'decision'];
+const DISCORD_EVENT_KEYS: readonly DiscordEventKey[] = ['completed', 'failed', 'cancelled', 'background', 'decision', 'restart'];
 const DISCORD_MENTION_EVENT_KEYS: readonly DiscordMentionEventKey[] = ['decision', 'failed'];
 
 // A run the owner stopped is usually one they are looking at, so it is off
 // until chosen; every pending decision is on, since a waiting run makes no
-// progress until someone answers.
+// progress until someone answers. A restart that cut sessions off is on: it
+// happens while the owner is away, which is when they need to hear of it.
 const DEFAULT_EVENTS: DiscordEventSelection = {
   completed: true,
   failed: true,
   cancelled: false,
   background: true,
   decision: true,
+  restart: true,
 };
 const DEFAULT_MENTION_ON: DiscordMentionSelection = { decision: true, failed: true };
 
@@ -120,6 +123,7 @@ type DiscordDeliveryType =
   | 'decision.question'
   | 'decision.plan'
   | 'decision.input'
+  | 'server.restarted'
   | 'discord.test';
 
 type DiscordDelivery = {
@@ -480,6 +484,8 @@ function describeEvent(event: OrchestratorEvent): DescribedEvent | null {
       return { key: 'background', type: 'run.background_completed', decision: null, toolName: null };
     case 'run.failed':
       return { key: 'failed', type: 'run.failed', decision: null, toolName: null };
+    case 'server.restarted':
+      return { key: 'restart', type: 'server.restarted', decision: null, toolName: null };
     default:
       break;
   }
@@ -791,6 +797,21 @@ function formatDuration(durationMs: number): string {
   return `${seconds}s`;
 }
 
+/**
+ * A restart's tally for its Discord message: counts only. The sessions' names
+ * stay on the owner's own devices, since most are derived from what was said.
+ */
+function describeRestartCounts(meta: OrchestratorEvent['meta']): string {
+  const resumed = typeof meta?.resumedCount === 'number' ? meta.resumedCount : 0;
+  const notResumed = typeof meta?.notResumedCount === 'number' ? meta.notResumedCount : 0;
+  const sessions = (count: number) => `${count} interrupted session${count === 1 ? '' : 's'}`;
+  let text = `CloudCLI restarted while sessions were working. Resumed ${sessions(resumed)}.`;
+  if (notResumed > 0) {
+    text += ` ${notResumed} ${notResumed === 1 ? 'was' : 'were'} not resumed; open CloudCLI to see which and why.`;
+  }
+  return text;
+}
+
 const EVENT_TEXT: Record<DiscordDeliveryType, { title: string; description: string; color: number }> = {
   'run.completed': { title: 'Run finished', description: 'The agent finished its turn.', color: EMBED_COLORS.completed },
   'run.failed': { title: 'Run failed', description: 'The run ended with an error. Open CloudCLI for details.', color: EMBED_COLORS.failed },
@@ -804,6 +825,11 @@ const EVENT_TEXT: Record<DiscordDeliveryType, { title: string; description: stri
   'decision.question': { title: 'Question waiting', description: 'The agent asked you a question.', color: EMBED_COLORS.decision },
   'decision.plan': { title: 'Plan ready for review', description: 'The agent has a plan for you to approve.', color: EMBED_COLORS.decision },
   'decision.input': { title: 'Input needed', description: 'The agent is waiting for you.', color: EMBED_COLORS.decision },
+  'server.restarted': {
+    title: 'CloudCLI restarted',
+    description: 'CloudCLI restarted while sessions were working.',
+    color: EMBED_COLORS.restart,
+  },
   'discord.test': {
     title: 'CloudCLI test message',
     description: 'Discord notifications are set up. Run events will appear here.',
@@ -826,6 +852,8 @@ function buildDiscordMessage(input: {
   durationMs: number | null;
   mentionUserId: string | null;
   preview?: string | null;
+  /** Fixed text with counts only (a restart's tally), shown in place of the event's description. */
+  summary?: string | null;
 }): DiscordMessage {
   const text = EVENT_TEXT[input.described.type];
   const fields: DiscordEmbedField[] = [];
@@ -846,7 +874,9 @@ function buildDiscordMessage(input: {
   }
 
   let description = text.description;
-  if (input.preview) {
+  if (input.summary) {
+    description = input.summary;
+  } else if (input.preview) {
     description = escapeDiscordPreview(input.preview);
   } else if (input.described.type === 'decision.approval' && input.described.toolName) {
     description = `Approval for **${escapeDiscordText(input.described.toolName)}** is waiting.`;
@@ -1232,18 +1262,22 @@ export function createDiscordNotificationsService(overrides: Partial<DiscordNoti
           }
         }
 
+        const summary = described.key === 'restart' ? describeRestartCounts(event.meta) : null;
+
         return startDelivery(
           userId,
           discord.target,
           async () => buildDiscordMessage({
             described,
             createdAt,
-            agentName,
+            // A restart is the server's, not an agent's.
+            agentName: described.key === 'restart' ? null : agentName,
             projectName: discord.includeNames ? await resolveProjectName(sessionId) : null,
             sessionName: discord.includeNames ? sessionName : null,
             durationMs,
             mentionUserId: mention,
             preview,
+            summary,
           }),
           { eventId: `evt_${randomUUID()}`, type: described.type },
           options.retryDelaysMs.length + 1,

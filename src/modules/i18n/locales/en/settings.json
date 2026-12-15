@@ -83,6 +83,8 @@
     "sendByCtrlEnterDescription": "When enabled, pressing {{shortcut}} will send the message instead of just Enter. This is useful for IME users to avoid accidental sends.",
     "combineQueuedMessages": "Combine queued messages",
     "combineQueuedMessagesDescription": "Messages sent while Claude is replying are joined into one message, sent when the reply finishes. Turn off to send each one as its own turn, in order.",
+    "resumeInterruptedSessions": "Resume interrupted sessions after a restart",
+    "resumeInterruptedSessionsDescription": "When CloudCLI restarts while an agent is working (a crash, an update or a manual restart), the session is told what happened and continues on its own, one session at a time. A session that was resumed less than 30 minutes before the restart is left stopped, in case its work caused it. Either way, the session shows a notice.",
     "dragHandle": {
       "dragging": "Dragging handle",
       "closePanel": "Close settings panel",
@@ -252,7 +254,8 @@
         "completed": "Run finished",
         "failed": "Run failed",
         "background": "Background work finished",
-        "cancelled": "Run stopped"
+        "cancelled": "Run stopped",
+        "restart": "CloudCLI restarted while sessions were working"
       },
       "includeNames": "Include project and session names",
       "includeNamesNote": "Project names, and session names you typed yourself, will be posted to Discord. Automatic session names come from your first message, so they are never sent. Prompts, tool input and output, and file contents are never sent.",
@@ -284,6 +287,7 @@
         "question": "question waiting",
         "plan": "plan to review",
         "input": "input needed",
+        "restart": "CloudCLI restarted",
         "test": "test message"
       },
       "status": {

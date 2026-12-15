@@ -1,17 +1,21 @@
+import { randomUUID } from 'node:crypto';
+
+// @ts-expect-error -- web-push ships no type declarations in this project (see vapid-keys.service).
 import webPush from 'web-push';
 
 import { notificationPreferencesDb, pushSubscriptionsDb, sessionsDb } from '@/modules/database/index.js';
 import { sendDesktopNotification as sendDesktopNotificationToClients } from '@/modules/notifications/services/desktop-notification-clients.service.js';
 import { discordNotificationsService } from '@/modules/notifications/services/discord-notifications.service.js';
 import { webhookNotificationsService } from '@/modules/notifications/services/webhook-notifications.service.js';
+import type { AnyRecord, ChatRunReplySnapshot, InterruptedRunSkipReason } from '@/shared/types.js';
 
-const KIND_TO_PREF_KEY = {
+const KIND_TO_PREF_KEY: Record<string, string> = {
   action_required: 'actionRequired',
   stop: 'stop',
   error: 'error'
 };
 
-const PROVIDER_LABELS = {
+const PROVIDER_LABELS: Record<string, string> = {
   claude: 'Claude',
   cursor: 'Cursor',
   codex: 'Codex',
@@ -20,7 +24,42 @@ const PROVIDER_LABELS = {
   system: 'System'
 };
 
-const recentEventKeys = new Map();
+/**
+ * One notification as the orchestrator and its channels see it. Runtimes build
+ * it with `createNotificationEvent`; callers that build one by hand (tests,
+ * older call sites) may leave any field out, so every field is optional here
+ * and read defensively.
+ */
+type NotificationEvent = {
+  provider?: string;
+  sessionId?: string | null;
+  kind?: string;
+  code?: string;
+  meta?: AnyRecord;
+  severity?: string;
+  requiresUserAction?: boolean;
+  dedupeKey?: string | null;
+  runDedupeKey?: string | null;
+  previewText?: string | null;
+  createdAt?: string;
+};
+
+type NotificationPreferences = ReturnType<typeof notificationPreferencesDb.getPreferences>;
+
+type NotificationPayload = ReturnType<typeof buildNotificationPayload>;
+
+/** What a channel is told about whether an event repeats one it already delivered. */
+type DedupeVerdict = { duplicate: boolean; runDuplicate: boolean | null };
+
+type NotificationChannel = {
+  id: string;
+  isEnabled: (preferences: NotificationPreferences) => boolean;
+  ownsEventSelection?: boolean;
+  isDuplicate?: (dedupe: DedupeVerdict) => boolean;
+  send: (input: { userId: number; event: NotificationEvent; payload: NotificationPayload }) => unknown;
+};
+
+const recentEventKeys = new Map<string, number>();
 const DEDUPE_WINDOW_MS = 20000;
 
 const cleanupOldEventKeys = () => {
@@ -32,15 +71,16 @@ const cleanupOldEventKeys = () => {
   }
 };
 
-function isNotificationEventEnabled(preferences, event) {
-  const prefEventKey = KIND_TO_PREF_KEY[event.kind];
-  const eventEnabled = prefEventKey ? Boolean(preferences?.events?.[prefEventKey]) : true;
+function isNotificationEventEnabled(preferences: NotificationPreferences | undefined, event: NotificationEvent): boolean {
+  const prefEventKey = KIND_TO_PREF_KEY[event.kind as string];
+  const events = preferences?.events as Record<string, unknown> | undefined;
+  const eventEnabled = prefEventKey ? Boolean(events?.[prefEventKey]) : true;
 
   return eventEnabled;
 }
 
 /** Records `key` and answers whether it was already seen inside the dedupe window. */
-function isRecentKey(key) {
+function isRecentKey(key: string): boolean {
   if (recentEventKeys.has(key)) {
     return true;
   }
@@ -48,7 +88,7 @@ function isRecentKey(key) {
   return false;
 }
 
-function isDuplicate(event) {
+function isDuplicate(event: NotificationEvent): boolean {
   cleanupOldEventKeys();
   return isRecentKey(event.dedupeKey || `${event.provider}:${event.kind || 'info'}:${event.code || 'generic'}:${event.sessionId || 'none'}`);
 }
@@ -58,7 +98,7 @@ function isDuplicate(event) {
  * the window: `null` when the run is unknown. Keyed by the run, so the next
  * turn of the same session is never collapsed into the previous one.
  */
-function isDuplicateOfRun(event) {
+function isDuplicateOfRun(event: NotificationEvent): boolean | null {
   if (!event.runDedupeKey) {
     return null;
   }
@@ -71,19 +111,19 @@ function isDuplicateOfRun(event) {
  * by the composition root from the chat run registry; the runtimes that
  * report run ends do not know the registry's run ids.
  */
-let resolveRunId = null;
+let resolveRunId: ((appSessionId: string) => unknown) | null = null;
 
 /**
  * Installs (or, with `null`, removes) the lookup from app session id to the
  * id of its current or just-finished chat run. Used by the server
  * composition root (wired to the chat run registry) and by tests.
  */
-function setNotificationRunResolver(resolver) {
-  resolveRunId = typeof resolver === 'function' ? resolver : null;
+export function setNotificationRunResolver(resolver: unknown): void {
+  resolveRunId = typeof resolver === 'function' ? resolver as (appSessionId: string) => unknown : null;
 }
 
 /** The run a lifecycle event belongs to: an explicit id, else the registry's. */
-function readRunId({ provider, sessionId, runId }) {
+function readRunId({ provider, sessionId, runId }: { provider: string; sessionId: string | null; runId?: string | null }): string | null {
   if (typeof runId === 'string' && runId) {
     return runId;
   }
@@ -103,21 +143,22 @@ function readRunId({ provider, sessionId, runId }) {
  * Reads what an app session's current or just-finished chat run last said
  * (its last reply and last error). Installed by the composition root from the
  * chat run registry, like `resolveRunId`.
- * @type {((appSessionId: string) => import('@/shared/types.js').ChatRunReplySnapshot | null) | null}
  */
-let resolveRunReply = null;
+let resolveRunReply: ((appSessionId: string) => ChatRunReplySnapshot | null) | null = null;
 
 /**
  * Installs (or, with `null`, removes) the lookup from app session id to what
  * its current or just-finished chat run last said. Used by the server
  * composition root (wired to the chat run registry) and by tests.
  */
-function setNotificationReplyResolver(resolver) {
-  resolveRunReply = typeof resolver === 'function' ? resolver : null;
+export function setNotificationReplyResolver(resolver: unknown): void {
+  resolveRunReply = typeof resolver === 'function'
+    ? resolver as (appSessionId: string) => ChatRunReplySnapshot | null
+    : null;
 }
 
 /** The reply snapshot of the run a lifecycle event belongs to, or null when unknown. */
-function readRunReply({ provider, sessionId }) {
+function readRunReply({ provider, sessionId }: { provider: string; sessionId: string | null }): ChatRunReplySnapshot | null {
   if (!resolveRunReply || !sessionId) {
     return null;
   }
@@ -140,7 +181,10 @@ function readRunReply({ provider, sessionId }) {
  * - a failed run: the error the chat showed, else the runtime's error.
  * Only the Discord channel reads it, and only when its owner allows previews.
  */
-function readPreviewText(snapshot, { code, stopReason = null, errorMessage = null }) {
+function readPreviewText(
+  snapshot: ChatRunReplySnapshot | null,
+  { code, stopReason = null, errorMessage = null }: { code: string; stopReason?: string | null; errorMessage?: string | null },
+): string | null {
   if (code === 'run.stopped') {
     return stopReason === 'completed' ? snapshot?.finalReply ?? null : null;
   }
@@ -153,7 +197,12 @@ function readPreviewText(snapshot, { code, stopReason = null, errorMessage = nul
   return null;
 }
 
-function createNotificationEvent({
+/**
+ * Builds a normalized notification event. Used by the provider runtimes and the
+ * settings module (the "push enabled" confirmation) to describe what happened,
+ * before handing it to `notifyUserIfEnabled`.
+ */
+export function createNotificationEvent({
   provider,
   sessionId = null,
   kind = 'info',
@@ -161,9 +210,20 @@ function createNotificationEvent({
   meta = {},
   severity = 'info',
   dedupeKey = null,
-  runDedupeKey = /** @type {string | null} */ (null),
-  previewText = /** @type {string | null} */ (null),
+  runDedupeKey = null,
+  previewText = null,
   requiresUserAction = false
+}: {
+  provider: string;
+  sessionId?: string | null;
+  kind?: string;
+  code?: string;
+  meta?: AnyRecord;
+  severity?: string;
+  dedupeKey?: string | null;
+  runDedupeKey?: string | null;
+  previewText?: string | null;
+  requiresUserAction?: boolean;
 }) {
   return {
     provider,
@@ -183,13 +243,13 @@ function createNotificationEvent({
   };
 }
 
-function normalizeErrorMessage(error) {
+function normalizeErrorMessage(error: unknown): string {
   if (typeof error === 'string') {
     return error;
   }
 
-  if (error && typeof error.message === 'string') {
-    return error.message;
+  if (error && typeof (error as { message?: unknown }).message === 'string') {
+    return (error as { message: string }).message;
   }
 
   if (error == null) {
@@ -199,7 +259,7 @@ function normalizeErrorMessage(error) {
   return String(error);
 }
 
-function normalizeSessionName(sessionName) {
+function normalizeSessionName(sessionName: unknown): string | null {
   if (typeof sessionName !== 'string') {
     return null;
   }
@@ -212,11 +272,13 @@ function normalizeSessionName(sessionName) {
   return normalized.length > 80 ? `${normalized.slice(0, 77)}...` : normalized;
 }
 
-function rowMatchesProvider(row, provider) {
-  return row && (!provider || row.provider === provider);
+type SessionRow = NonNullable<ReturnType<typeof sessionsDb.getSessionById>>;
+
+function rowMatchesProvider(row: SessionRow | null | undefined, provider: string | undefined): row is SessionRow {
+  return Boolean(row) && (!provider || row?.provider === provider);
 }
 
-function resolveSessionRow(sessionId, provider) {
+function resolveSessionRow(sessionId: string | null | undefined, provider: string | undefined): SessionRow | null {
   if (!sessionId) {
     return null;
   }
@@ -234,7 +296,7 @@ function resolveSessionRow(sessionId, provider) {
   return null;
 }
 
-function normalizeNotificationSession(event) {
+function normalizeNotificationSession(event: NotificationEvent): NotificationEvent {
   if (!event?.sessionId || !event.provider || event.provider === 'system') {
     return event;
   }
@@ -250,7 +312,7 @@ function normalizeNotificationSession(event) {
   };
 }
 
-function resolveSessionName(event) {
+function resolveSessionName(event: NotificationEvent): string | null {
   const explicitSessionName = normalizeSessionName(event.meta?.sessionName);
   if (explicitSessionName) {
     return explicitSessionName;
@@ -269,7 +331,7 @@ function resolveSessionName(event) {
  * first message, a provider's title, the runtime's `meta.sessionName`
  * summary) is derived from what was said, so it is never sent off-device.
  */
-function resolveUserSetSessionName(event) {
+function resolveUserSetSessionName(event: NotificationEvent): string | null {
   if (!event.sessionId || !event.provider || event.provider === 'system') {
     return null;
   }
@@ -277,9 +339,42 @@ function resolveUserSetSessionName(event) {
   return normalizeSessionName(sessionsDb.getUserSetSessionName(event.sessionId));
 }
 
-function buildNotificationPayload(event) {
+/** Why a session was not resumed, as the restart notification says it. */
+const RESTART_SKIP_REASON_TEXT: Record<InterruptedRunSkipReason, string> = {
+  disabled: 'resuming after a restart is turned off',
+  crash_loop: 'it had been resumed shortly before this restart',
+  unavailable: 'its agent is not available',
+  continued: 'a new turn had already started',
+  failed: 'the resume could not be started',
+};
+
+/**
+ * The text of a `server.restarted` notification, from the counts and (for the
+ * user's own devices only) the names of the sessions in its `meta`.
+ */
+function describeServerRestart(meta: AnyRecord | undefined): string {
+  const resumedCount = typeof meta?.resumedCount === 'number' ? meta.resumedCount : 0;
+  const notResumed: Array<{ sessionName?: unknown; reason?: unknown }> = Array.isArray(meta?.notResumed) ? meta.notResumed : [];
+  const plural = (count: number) => (count === 1 ? 'session' : 'sessions');
+  let text = `CloudCLI restarted — resumed ${resumedCount} ${plural(resumedCount)}`;
+  if (notResumed.length > 0) {
+    const named = notResumed.map((entry) => {
+      const name = normalizeSessionName(entry.sessionName) ?? 'Untitled session';
+      const reason = RESTART_SKIP_REASON_TEXT[entry.reason as InterruptedRunSkipReason];
+      return reason ? `"${name}" (${reason})` : `"${name}"`;
+    });
+    text += `. Not resumed: ${named.join('; ')}`;
+  }
+  return text;
+}
+
+/**
+ * The title, body and data a Web Push or desktop notification shows for an
+ * event. Used by `notifyUserIfEnabled` and by the notifications tests.
+ */
+export function buildNotificationPayload(event: NotificationEvent) {
   const normalizedEvent = normalizeNotificationSession(event);
-  const CODE_MAP = {
+  const CODE_MAP: Record<string, string> = {
     'permission.required': normalizedEvent.meta?.toolName
       ? `Action Required: Tool "${normalizedEvent.meta.toolName}" needs approval`
       : 'Action Required: A tool needs your approval',
@@ -287,11 +382,12 @@ function buildNotificationPayload(event) {
     'run.background_completed': 'Background work finished',
     'run.failed': normalizedEvent.meta?.error ? `Run Failed: ${normalizedEvent.meta.error}` : 'Run Failed: The run encountered an error',
     'agent.notification': normalizedEvent.meta?.message ? String(normalizedEvent.meta.message) : 'You have a new notification',
-    'push.enabled': 'Push notifications are now enabled!'
+    'push.enabled': 'Push notifications are now enabled!',
+    'server.restarted': describeServerRestart(normalizedEvent.meta)
   };
-  const providerLabel = PROVIDER_LABELS[normalizedEvent.provider] || 'Assistant';
+  const providerLabel = PROVIDER_LABELS[normalizedEvent.provider as string] || 'Assistant';
   const sessionName = resolveSessionName(normalizedEvent);
-  const message = CODE_MAP[normalizedEvent.code] || 'You have a new notification';
+  const message = CODE_MAP[normalizedEvent.code as string] || 'You have a new notification';
 
   return {
     title: sessionName || 'CloudCLI',
@@ -306,7 +402,7 @@ function buildNotificationPayload(event) {
   };
 }
 
-function sendWebPushPayload(userId, payload) {
+function sendWebPushPayload(userId: number, payload: NotificationPayload): Promise<void> {
   const subscriptions = pushSubscriptionsDb.getSubscriptions(userId);
   if (!subscriptions.length) return Promise.resolve();
 
@@ -327,7 +423,7 @@ function sendWebPushPayload(userId, payload) {
   ).then((results) => {
     results.forEach((result, index) => {
       if (result.status === 'rejected') {
-        const statusCode = result.reason?.statusCode;
+        const statusCode = (result.reason as { statusCode?: unknown } | null)?.statusCode;
         if (statusCode === 410 || statusCode === 404) {
           pushSubscriptionsDb.removeSubscription(subscriptions[index].endpoint);
         }
@@ -336,7 +432,7 @@ function sendWebPushPayload(userId, payload) {
   });
 }
 
-const notificationChannels = [
+const notificationChannels: NotificationChannel[] = [
   {
     id: 'webPush',
     // TODO: Web push still uses push_subscriptions. Do not remove that table until
@@ -378,7 +474,7 @@ const notificationChannels = [
     send: ({ userId, event }) => discordNotificationsService.sendForEvent({
       userId,
       event,
-      agentName: PROVIDER_LABELS[event.provider] || null,
+      agentName: PROVIDER_LABELS[event.provider as string] || null,
       // Not `payload.data.sessionName`: Web Push and desktop stay on the
       // user's own devices, Discord does not.
       sessionName: resolveUserSetSessionName(event),
@@ -388,13 +484,22 @@ const notificationChannels = [
   }
 ];
 
-function notifyUserIfEnabled({ userId, event }) {
+/**
+ * Delivers one event to the user through every channel that is on for it.
+ * `userId` arrives as the chat writer carries it (a number, or a numeric
+ * string on some auth paths); `event` is what `createNotificationEvent` built.
+ * Used by the provider runtimes (approvals, agent notifications), the settings
+ * module, and every `notify*` helper below.
+ */
+export function notifyUserIfEnabled({ userId, event }: { userId: unknown; event: unknown }): void {
   if (!userId || !event) {
     return;
   }
 
-  const normalizedEvent = normalizeNotificationSession(event);
-  const preferences = notificationPreferencesDb.getPreferences(userId);
+  // Passed on unchanged: the repositories and channels accept both forms.
+  const ownerId = userId as number;
+  const normalizedEvent = normalizeNotificationSession(event as NotificationEvent);
+  const preferences = notificationPreferencesDb.getPreferences(ownerId);
   // The Event Types preferences gate every channel except those with their own
   // event choices (Discord), which filter the event themselves.
   const eventEnabled = isNotificationEventEnabled(preferences, normalizedEvent);
@@ -404,7 +509,7 @@ function notifyUserIfEnabled({ userId, event }) {
   if (channels.length === 0) {
     return;
   }
-  const dedupe = { duplicate: isDuplicate(normalizedEvent), runDuplicate: isDuplicateOfRun(normalizedEvent) };
+  const dedupe: DedupeVerdict = { duplicate: isDuplicate(normalizedEvent), runDuplicate: isDuplicateOfRun(normalizedEvent) };
 
   const payload = buildNotificationPayload(normalizedEvent);
   for (const channel of channels) {
@@ -412,7 +517,7 @@ function notifyUserIfEnabled({ userId, event }) {
     if (channel.isDuplicate ? channel.isDuplicate(dedupe) : dedupe.duplicate) {
       continue;
     }
-    Promise.resolve(channel.send({ userId, event: normalizedEvent, payload })).catch((err) => {
+    Promise.resolve(channel.send({ userId: ownerId, event: normalizedEvent, payload })).catch((err) => {
       console.error(`Notification channel "${channel.id}" send error:`, err);
     });
   }
@@ -422,7 +527,7 @@ function notifyUserIfEnabled({ userId, event }) {
  * `durationMs` is optional: a runtime that knows how long the run took passes
  * it, and channels that show a duration (Discord) use it when present.
  */
-function readDurationMeta(durationMs) {
+function readDurationMeta(durationMs: unknown): { durationMs?: number } {
   return typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs } : {};
 }
 
@@ -431,12 +536,35 @@ function readDurationMeta(durationMs) {
  * unknown. `runId` is optional: runtimes that do not know it leave it to the
  * chat run registry lookup.
  */
-function buildRunDedupeKey({ provider, sessionId, runId, suffix }) {
+function buildRunDedupeKey({ provider, sessionId, runId, suffix }: {
+  provider: string;
+  sessionId: string | null;
+  runId?: string | null;
+  suffix: string;
+}): string | null {
   const resolvedRunId = readRunId({ provider, sessionId, runId });
   return resolvedRunId ? `${provider}:run:${resolvedRunId}:${suffix}` : null;
 }
 
-function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'completed', sessionName = null, durationMs = /** @type {number | undefined} */ (undefined), runId = /** @type {string | null} */ (null) }) {
+/** What a runtime reports about a run's end; ids arrive as the runtime holds them. */
+type RunLifecycleReport = {
+  userId: unknown;
+  provider: string;
+  sessionId?: string | null;
+  sessionName?: string | null;
+  runId?: string | null;
+};
+
+/** Used by the provider runtimes to report a run that completed or was stopped. */
+export function notifyRunStopped({
+  userId,
+  provider,
+  sessionId = null,
+  stopReason = 'completed',
+  sessionName = null,
+  durationMs = undefined,
+  runId = null,
+}: RunLifecycleReport & { stopReason?: string; durationMs?: number }): void {
   notifyUserIfEnabled({
     userId,
     event: createNotificationEvent({
@@ -459,9 +587,10 @@ function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'co
  * Uses the `stop` kind so it rides the existing "run stopped" preference rather
  * than needing a new opt-in that would default to off. No explicit dedupeKey, so
  * the default composite key collapses repeats inside the dedupe window on Web
- * Push and desktop; Discord and the webhook collapse per run.
+ * Push and desktop; Discord and the webhook collapse per run. Used by the
+ * Claude runtime, the one runtime that holds background work past a turn.
  */
-function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, sessionName = null, runId = /** @type {string | null} */ (null) }) {
+export function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, sessionName = null, runId = null }: RunLifecycleReport): void {
   notifyUserIfEnabled({
     userId,
     event: createNotificationEvent({
@@ -477,7 +606,16 @@ function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, ses
   });
 }
 
-function notifyRunFailed({ userId, provider, sessionId = null, error, sessionName = null, durationMs = /** @type {number | undefined} */ (undefined), runId = /** @type {string | null} */ (null) }) {
+/** Used by the provider runtimes to report a run that ended with an error. */
+export function notifyRunFailed({
+  userId,
+  provider,
+  sessionId = null,
+  error,
+  sessionName = null,
+  durationMs = undefined,
+  runId = null,
+}: RunLifecycleReport & { error: unknown; durationMs?: number }): void {
   const errorMessage = normalizeErrorMessage(error);
 
   notifyUserIfEnabled({
@@ -496,13 +634,34 @@ function notifyRunFailed({ userId, provider, sessionId = null, error, sessionNam
   });
 }
 
-export {
-  buildNotificationPayload,
-  createNotificationEvent,
-  notifyUserIfEnabled,
-  notifyRunStopped,
-  notifyRunFailed,
-  notifyBackgroundWorkCompleted,
-  setNotificationRunResolver,
-  setNotificationReplyResolver
-};
+/**
+ * Tells a user, once after the server has started, that it restarted while
+ * some of their sessions were working: how many were resumed, and which were
+ * not and why.
+ *
+ * Uses the `stop` kind, like background work finishing, so it rides the "run
+ * stopped" preference (the restart did stop those runs) rather than a new
+ * opt-in. The names in `notResumed` reach only the user's own devices (Web
+ * Push, desktop); Discord posts the counts. Used by the run-recovery module
+ * once it has dealt with every run the restart interrupted.
+ */
+export function notifyServerRestarted({ userId, resumedCount, notResumed }: {
+  userId: number;
+  resumedCount: number;
+  notResumed: Array<{ sessionId: string; sessionName: string | null; reason: InterruptedRunSkipReason }>;
+}): void {
+  notifyUserIfEnabled({
+    userId,
+    event: createNotificationEvent({
+      provider: 'system',
+      kind: 'stop',
+      code: 'server.restarted',
+      meta: { resumedCount, notResumedCount: notResumed.length, notResumed },
+      severity: notResumed.length > 0 ? 'warning' : 'info',
+      // Sent once per startup and never a repeat of another: a server that
+      // crash-loops restarts within the dedupe window, and each restart counts.
+      dedupeKey: `system:server.restarted:${userId}:${randomUUID()}`
+    })
+  });
+}
+

@@ -18,6 +18,12 @@ import {
     reapOrphanedOpenCodeServers,
 } from '@/modules/providers/index.js';
 import { chatRunRegistry, createWebSocketServer } from '@/modules/websocket/index.js';
+import {
+    collectInterruptedRuns,
+    initializeInFlightRunTracking,
+    markServerShuttingDown,
+    recoverInterruptedRuns,
+} from '@/modules/run-recovery/index.js';
 
 import { getConnectableHost } from '../shared/networkHosts.js';
 
@@ -459,6 +465,12 @@ async function startServer() {
         // Initialize authentication database
         await initializeDatabase();
 
+        // Runs the previous process still had in flight are the ones its
+        // restart cut off. Read them before anything can start a turn (a new
+        // turn of a session replaces its row), then record every turn from now on.
+        const interruptedRuns = collectInterruptedRuns();
+        initializeInFlightRunTracking(providerRuntimeService);
+
         // Configure Web Push (VAPID keys)
         configureWebPush();
 
@@ -506,6 +518,12 @@ async function startServer() {
 
             // Start watching the projects folder for changes
             await initializeSessionsWatcher();
+            // Tells each session the restart cut off what happened and,
+            // unless the user turned it off, resumes it, one at a time. Before
+            // the dispatcher, so a queued message waits for the resumed turn.
+            void recoverInterruptedRuns(interruptedRuns, { runtime: providerRuntimeService }).catch((error) => {
+                console.error('[RunRecovery] Could not recover interrupted sessions:', getErrorMessage(error));
+            });
             // Sends anything that came due while the server was not running,
             // then keeps polling.
             initializeScheduledMessageDispatcher(providerRuntimeService);
@@ -520,6 +538,11 @@ async function startServer() {
         closeScheduledMessageDispatcher();
         // Clean up plugin processes on shutdown
         const shutdownRuntimeServices = async () => {
+            // First, before anything can settle: the runs this shutdown cuts
+            // off (agents stopped with the service, runs ending as the process
+            // exits) keep their in-flight rows, so the next boot resumes them.
+            // A user's stop deletes its row; this must not look like one.
+            markServerShuttingDown();
             try {
                 await browserUseService.stopAllSessions();
             } catch (err) {

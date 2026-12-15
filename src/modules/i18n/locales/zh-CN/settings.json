@@ -244,7 +244,8 @@
         "completed": "运行完成",
         "failed": "运行失败",
         "background": "后台任务完成",
-        "cancelled": "运行已停止"
+        "cancelled": "运行已停止",
+        "restart": "CloudCLI 在会话运行期间重启"
       },
       "includeNames": "包含项目和会话名称",
       "includeNamesNote": "项目名称以及你亲自输入的会话名称将发送到 Discord。自动生成的会话名称来自你的第一条消息，因此绝不会发送。绝不会发送提示词、工具输入输出或文件内容。",
@@ -276,6 +277,7 @@
         "question": "有待回答的问题",
         "plan": "待审阅的计划",
         "input": "需要输入",
+        "restart": "CloudCLI 已重启",
         "test": "测试消息"
       },
       "status": {

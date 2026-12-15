@@ -22,6 +22,9 @@ import {
 import type {
   AnyRecord,
   AuthenticatedWebSocketRequest,
+  ChatTurnLifecycleListener,
+  ChatTurnSettledEvent,
+  ChatTurnStartedEvent,
   LLMProvider,
   ProviderPermissionDecision,
   ProviderRuntimeWriter,
@@ -283,6 +286,63 @@ function readVerifiedAttachments(clientOptions: AnyRecord): ChatAttachmentDescri
 
 type ChatRunHandle = NonNullable<ReturnType<typeof chatRunRegistry.startRun>>;
 
+/** Listeners told as each turn starts and settles; see `onChatTurnLifecycle`. */
+const turnLifecycleListeners = new Set<ChatTurnLifecycleListener>();
+
+/**
+ * Calls `listener.turnStarted` as each chat turn is admitted (its run is
+ * registered) and `listener.turnSettled` once the provider runtime's promise
+ * for that turn has settled — whichever way it ended: completed, failed, or
+ * stopped. Every turn passes through here: a browser's `chat.send` and
+ * `chat.edit-send`, and every turn the server starts itself
+ * (runDetachedChatTurn).
+ *
+ * The settle is the runtime's, not the registry's `complete`: a Claude turn
+ * that leaves background work running completes at its `result` while the
+ * CLI process is held open, and the runtime's promise only settles when that
+ * process lets go (or hands its next turn to a new run).
+ *
+ * Consumed by the run-recovery module, which keeps a database row for every
+ * turn in flight so a server restart can tell which sessions it cut off.
+ * Listeners are called synchronously; one that throws is logged. Returns the
+ * unsubscribe function.
+ */
+export function onChatTurnLifecycle(listener: ChatTurnLifecycleListener): () => void {
+  turnLifecycleListeners.add(listener);
+  return () => {
+    turnLifecycleListeners.delete(listener);
+  };
+}
+
+function notifyTurnLifecycle(
+  phase: 'turnStarted' | 'turnSettled',
+  event: ChatTurnStartedEvent | ChatTurnSettledEvent,
+): void {
+  for (const listener of turnLifecycleListeners) {
+    try {
+      if (phase === 'turnStarted') {
+        listener.turnStarted(event as ChatTurnStartedEvent);
+      } else {
+        listener.turnSettled(event);
+      }
+    } catch (error) {
+      console.error(`[Chat] Turn ${phase} listener failed`, {
+        sessionId: event.appSessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
+/** The composer options a turn's listeners are given: what it was sent with, minus its attachments. */
+function readListenerTurnOptions(clientOptions: AnyRecord): AnyRecord {
+  const options: AnyRecord = { ...clientOptions };
+  delete options.attachments;
+  delete options.images;
+  delete options.files;
+  return options;
+}
+
 /**
  * The id a client may give the optimistic echo of the message it sends
  * (`clientMessageId` on `chat.send` / `chat.edit-send`). It is repeated on the
@@ -400,6 +460,18 @@ async function dispatchRun(
     files: uniqueAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
   };
 
+  // Right before the try, so every turn that is announced as started is also
+  // announced as settled by the finally below.
+  notifyTurnLifecycle('turnStarted', {
+    appSessionId: sessionId,
+    runId: run.runId,
+    provider,
+    userId,
+    projectPath: session.project_path ?? null,
+    options: readListenerTurnOptions(clientOptions),
+    startedAt: run.startedAt,
+  });
+
   let failure: string | null = null;
   try {
     // Record what this turn runs with so reopening the session later restores the
@@ -437,6 +509,7 @@ async function dispatchRun(
     // a queued message can start the session's next run before this promise
     // settles, and the session-keyed completeRun would kill that new run.
     chatRunRegistry.completeRunIfCurrent(run, { exitCode: 1 });
+    notifyTurnLifecycle('turnSettled', { appSessionId: sessionId, runId: run.runId });
   }
 
   return { started: true, error: failure };

@@ -23,7 +23,7 @@ const EMPTY: NotificationDiscordState = {
   webhookId: '',
   tokenHint: '',
   threadId: null,
-  events: { completed: true, failed: true, cancelled: false, background: true, decision: true },
+  events: { completed: true, failed: true, cancelled: false, background: true, decision: true, restart: true },
   includeNames: true,
   includeReplyPreview: true,
   mentionUserId: null,
@@ -157,7 +157,7 @@ describe('NotificationDiscordCard', () => {
     expect(calls.filter((call) => call.method === 'PUT').at(-1)?.body).toEqual({
       url: VALID_URL,
       enabled: true,
-      events: { completed: true, failed: true, cancelled: false, background: true, decision: true },
+      events: { completed: true, failed: true, cancelled: false, background: true, decision: true, restart: true },
       includeNames: true,
       includeReplyPreview: true,
       mentionUserId: null,
@@ -194,7 +194,7 @@ describe('NotificationDiscordCard', () => {
     expect('url' in sent).toBe(false);
     expect(sent).toEqual({
       enabled: true,
-      events: { completed: true, failed: true, cancelled: true, background: true, decision: true },
+      events: { completed: true, failed: true, cancelled: true, background: true, decision: true, restart: true },
       includeNames: false,
       includeReplyPreview: true,
       mentionUserId: '987654321098765432',

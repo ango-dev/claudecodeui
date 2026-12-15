@@ -574,6 +574,16 @@
     "tokensUsed_other": "{{count}} tokens used",
     "compacted": "Compacted",
     "contextCleared": "Context cleared",
+    "restartNotice": {
+      "resumed": "CloudCLI restarted while this session was working. It was resumed automatically.",
+      "notResumed": {
+        "disabled": "CloudCLI restarted while this session was working. It was not resumed: resuming after a restart is turned off in Settings.",
+        "crash_loop": "CloudCLI restarted while this session was working. It was not resumed, because it had been resumed shortly before this restart and may have caused it.",
+        "unavailable": "CloudCLI restarted while this session was working. It was not resumed, because its agent is not available.",
+        "continued": "CloudCLI restarted while this session was working. A new turn had already started, so it was not resumed separately.",
+        "failed": "CloudCLI restarted while this session was working. Resuming it failed; send a message to continue."
+      }
+    },
     "clearContext": "Clear context",
     "clearContextConfirm": "Clear this session's context? The conversation stays here, but the next message starts fresh.",
     "clearContextEmpty": "The context is already clear.",

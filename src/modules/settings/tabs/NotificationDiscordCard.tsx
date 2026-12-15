@@ -11,7 +11,7 @@ import type {
 } from '@/shared/types';
 
 // The order the event choices are listed in, each with its `notifications.discord.events.*` label.
-const EVENT_KEYS: ReadonlyArray<keyof NotificationDiscordEvents> = ['decision', 'completed', 'failed', 'background', 'cancelled'];
+const EVENT_KEYS: ReadonlyArray<keyof NotificationDiscordEvents> = ['decision', 'completed', 'failed', 'background', 'cancelled', 'restart'];
 const MENTION_KEYS: ReadonlyArray<keyof NotificationDiscordMentionEvents> = ['decision', 'failed'];
 
 // Delivery `type` values from the server → `notifications.discord.eventTypes.*` labels.
@@ -24,6 +24,7 @@ const DELIVERY_TYPE_KEYS: Record<string, string> = {
   'decision.question': 'question',
   'decision.plan': 'plan',
   'decision.input': 'input',
+  'server.restarted': 'restart',
   'discord.test': 'test',
 };
 

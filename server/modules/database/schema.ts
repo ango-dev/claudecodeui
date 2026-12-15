@@ -338,6 +338,69 @@ CREATE TABLE IF NOT EXISTS session_pins (
 CREATE INDEX IF NOT EXISTS idx_session_pins_user_order ON session_pins(user_id, pin_id DESC);
 `;
 
+/**
+ * Chat runs that are working right now, one row per app session.
+ *
+ * Every agent process is a child of the CloudCLI server, so a server restart
+ * (an out-of-memory kill, an unattended upgrade, a manual restart) ends every
+ * run for good. A row is written when a run starts and deleted when it
+ * settles; the shutdown itself never deletes one. So any row still here when
+ * the server boots is a run the restart cut off, and it holds what is needed
+ * to start the session's turn again: its provider, working directory, user
+ * and composer options. A Claude process held open past its turn for
+ * background work keeps its row until that work is over.
+ *
+ * `resume_attempts` and `last_resumed_at` survive the upsert of the resumed
+ * run itself: they are the crash-loop guard, which leaves a session stopped
+ * when the server went down again soon after resuming it.
+ *
+ * Created in `runMigrations` only, after the sessions table repairs, because
+ * the foreign key needs `sessions.session_id` as its primary key.
+ */
+export const IN_FLIGHT_RUNS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS in_flight_runs (
+    session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE ON UPDATE CASCADE,
+    -- The chat run registry's id of the run that wrote the row; a settle only
+    -- deletes its own run's row, never a newer run's.
+    run_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    project_path TEXT,
+    -- NULL when the run had no signed-in user.
+    user_id INTEGER,
+    model TEXT,
+    permission_mode TEXT,
+    effort TEXT,
+    -- The composer options the turn was sent with (JSON, attachments left out),
+    -- so a resume runs the way the interrupted turn did.
+    options TEXT NOT NULL DEFAULT '{}',
+    -- ISO-8601 UTC, written by the repository.
+    started_at TEXT NOT NULL,
+    resume_attempts INTEGER NOT NULL DEFAULT 0,
+    last_resumed_at TEXT DEFAULT NULL
+);
+`;
+
+/**
+ * Notices CloudCLI puts into a session's conversation itself, rather than
+ * the agent: today, that the server restarted while the session was working,
+ * and whether it was resumed. They are read back into the session's history
+ * at their time (see the providers module's sessions service), since no
+ * provider transcript can hold them.
+ *
+ * `detail` is JSON whose shape depends on `kind`. Timestamps are ISO-8601 UTC
+ * strings written by the repository, so they compare with transcript times.
+ */
+export const SESSION_NOTICES_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS session_notices (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE ON UPDATE CASCADE,
+    kind TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_session_notices_session ON session_notices(session_id, created_at);
+`;
+
 export const INIT_SCHEMA_SQL = `
 -- Initialize authentication database
 PRAGMA foreign_keys = ON;

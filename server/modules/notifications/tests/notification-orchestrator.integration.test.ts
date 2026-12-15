@@ -18,6 +18,7 @@ import {
   notifyBackgroundWorkCompleted as notifyBackgroundWorkCompletedJs,
   notifyRunFailed as notifyRunFailedJs,
   notifyRunStopped as notifyRunStoppedJs,
+  notifyServerRestarted,
   notifyUserIfEnabled,
   setNotificationReplyResolver,
   setNotificationRunResolver,
@@ -165,6 +166,60 @@ test('discord: run events and pending decisions reach the channel with agent, pr
     // No run is known for these sessions, so no reply to preview.
     assert.equal(byTitle['Run finished'].description, 'The agent finished its turn.');
     assert.equal(byTitle['Background work finished'].description, 'Work that kept running after the turn has finished.');
+  });
+});
+
+test('discord: a restart posts its tally, with no session names, and follows its own choice', async (t) => {
+  await withDiscord(t, async ({ userId, posted, notifier }) => {
+    notifier.saveConfig(userId, { url: DISCORD_URL });
+    sessionsDb.createAppSession('app-restarted', 'claude', '/workspace/payments');
+    sessionsDb.updateSessionNameState('app-restarted', 'Secret migration', false);
+
+    notifyServerRestarted({
+      userId,
+      resumedCount: 2,
+      notResumed: [{ sessionId: 'app-restarted', sessionName: 'Secret migration', reason: 'crash_loop' }],
+    });
+    await settle(notifier);
+
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0].title, 'CloudCLI restarted');
+    assert.equal(
+      posted[0].description,
+      'CloudCLI restarted while sessions were working. Resumed 2 interrupted sessions. 1 was not resumed; open CloudCLI to see which and why.',
+    );
+    // The server restarted, not an agent; and names stay on the owner's devices.
+    assert.equal(posted[0].fields.find((entry) => entry.name === 'Agent'), undefined);
+    assert.doesNotMatch(posted[0].body, /Secret migration/);
+
+    notifier.saveConfig(userId, { events: { restart: false } });
+    notifyServerRestarted({ userId, resumedCount: 1, notResumed: [] });
+    await settle(notifier);
+    assert.equal(posted.length, 1, 'turned off on the Discord card');
+  });
+});
+
+test('a restart notification names, on the user\'s own devices, the sessions that were not resumed', async () => {
+  await withIsolatedDatabase(() => {
+    const payload = buildNotificationPayload({
+      provider: 'system',
+      kind: 'stop',
+      code: 'server.restarted',
+      meta: {
+        resumedCount: 1,
+        notResumedCount: 2,
+        notResumed: [
+          { sessionId: 's1', sessionName: 'Nightly build', reason: 'disabled' },
+          { sessionId: 's2', sessionName: null, reason: 'failed' },
+        ],
+      },
+    });
+
+    assert.equal(payload.title, 'CloudCLI');
+    assert.equal(
+      payload.body,
+      'System: CloudCLI restarted — resumed 1 session. Not resumed: "Nightly build" (resuming after a restart is turned off); "Untitled session" (the resume could not be started)',
+    );
   });
 });
 

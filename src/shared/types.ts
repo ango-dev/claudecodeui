@@ -367,6 +367,17 @@ export type CompactionInfo = {
   error?: string | null;
 };
 
+/**
+ * What a restart notice row says: CloudCLI restarted while the session was
+ * working, and either resumed it or left it stopped for `reason` (its user
+ * turned resuming off, it was resumed shortly before this restart, its agent
+ * is unavailable, a new turn had already started, or the resume failed). Set
+ * by the server on history rows; the chat draws it as a notice.
+ */
+export type SessionRestartNotice =
+  | { outcome: 'resumed' }
+  | { outcome: 'not_resumed'; reason: 'disabled' | 'crash_loop' | 'unavailable' | 'continued' | 'failed' };
+
 /** Where a background task — a spawned agent, a workflow run or a backgrounded command — stands: `stopped` is one whose session process ended before it reported, so no outcome exists and none is coming. */
 export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 
@@ -434,6 +445,8 @@ export type ChatMessage = {
   compactSummary?: string;
   /** Set on the row marking where the session's context was cleared, so it is drawn as a divider. */
   contextCleared?: boolean;
+  /** Set on the row saying CloudCLI restarted while the session was working, so it is drawn as a notice. */
+  restartNotice?: SessionRestartNotice;
   isSubagentContainer?: boolean;
   /** The agent this row spawned, when it spawned one. Its presence is what makes a row a subagent container. */
   subagent?: SubagentInfo;
@@ -643,6 +656,8 @@ export type NormalizedMessage = {
   compact?: CompactionInfo;
   /** Set by the server on the row marking where the session's context was cleared. */
   contextCleared?: boolean;
+  /** Set by the server on the row saying CloudCLI restarted while the session was working. */
+  restartNotice?: SessionRestartNotice;
   images?: Array<{ path?: string; data?: string; name?: string }>;
   files?: Array<{ path?: string; name?: string; mimeType?: string; size?: number }>;
   /**
@@ -1636,6 +1651,7 @@ export type PreferenceToggleKey =
   | 'showThinking'
   | 'sendByCtrlEnter'
   | 'combineQueuedMessages'
+  | 'resumeInterruptedSessions'
   | 'sidebarAsDrawer'
   | 'voiceEnabled';
 
@@ -1856,13 +1872,14 @@ export type NotificationWebhookState = {
 
 //----------------- SETTINGS NOTIFICATION DISCORD ------------
 
-/** The events the owner can choose to post to Discord; `decision` covers every pending decision (tool approval, question, plan review, other prompts the chat waits on). */
+/** The events the owner can choose to post to Discord; `decision` covers every pending decision (tool approval, question, plan review, other prompts the chat waits on), `restart` a CloudCLI restart that cut sessions off. */
 export type NotificationDiscordEvents = {
   completed: boolean;
   failed: boolean;
   cancelled: boolean;
   background: boolean;
   decision: boolean;
+  restart: boolean;
 };
 
 /** The events on which the optional Discord mention (`<@id>`) is added. */

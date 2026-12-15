@@ -23,6 +23,11 @@ export type UiPreferences = {
    * off sends each as its own turn. Read by the server, which sends them.
    */
   combineQueuedMessages: boolean;
+  /**
+   * A session a server restart cut off mid-turn is started again on its own
+   * once the server is back. Read by the server, which resumes it.
+   */
+  resumeInterruptedSessions: boolean;
   voiceEnabled: boolean;
   /** Says the project and session name after the notification sound. */
   speakSessionNames: boolean;
@@ -42,6 +47,7 @@ const DEFAULTS: UiPreferences = {
   sidebarAsDrawer: false,
   keepProjectsExpanded: false,
   combineQueuedMessages: true,
+  resumeInterruptedSessions: true,
   voiceEnabled: false,
   speakSessionNames: false,
 };

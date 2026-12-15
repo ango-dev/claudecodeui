@@ -18,4 +18,8 @@ export { checkSendStopsBackgroundWork } from './services/chat-websocket.service.
 // `stopBackgroundTask`; they stop a turn or task exactly as the chat's Stop
 // button (`chat.abort`) and the background-tasks strip's ✕ (`chat.stop-task`) do.
 export { stopSessionBackgroundTask, stopSessionTurn } from './services/chat-websocket.service.js';
+// onChatTurnLifecycle: used by the run-recovery module to record every chat
+// turn in flight (all providers, every way a turn starts) and forget it when
+// the turn settles, so a server restart can tell which sessions it cut off.
+export { onChatTurnLifecycle } from './services/chat-websocket.service.js';
 export type { ProviderRuntimeGateway } from './services/chat-websocket.service.js';

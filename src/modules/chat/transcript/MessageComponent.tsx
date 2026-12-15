@@ -1,9 +1,10 @@
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Bot, GitBranchIcon, PencilIcon, XIcon } from 'lucide-react';
+import { Bot, GitBranchIcon, PencilIcon, RotateCcw, XIcon } from 'lucide-react';
+import type { TFunction } from 'i18next';
 
-import type { ChatMessage, ClaudePermissionSuggestion, PermissionGrantResult, LLMProvider,DiffLine,Project,QuoteReference } from '@/shared/types';
+import type { ChatMessage, ClaudePermissionSuggestion, PermissionGrantResult, LLMProvider,DiffLine,Project,QuoteReference,SessionRestartNotice } from '@/shared/types';
 import { formatUsageLimitText, stripProposedPlanEnvelope } from '@/modules/chat/utils/chatFormatting';
 import { ToolRenderer, ToolErrorDisplay, SubagentPanel, WorkflowPanel, shouldHideToolResult } from '@/modules/chat/tools';
 import { ActionMenu, LLMProviderLogo, Shimmer } from '@/shared/ui';
@@ -21,6 +22,21 @@ import MessageSpeakControl from '@/modules/chat/transcript/MessageSpeakControl';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import { MemoryCitations } from '@/modules/chat/transcript/MemoryCitations';
 import { useDismissSideQuestion } from '@/modules/chat/hooks/useSideQuestions';
+
+/** The restart notice's sentence: what happened, then whether the session was resumed or why not. */
+function describeRestartNotice(t: TFunction, notice: SessionRestartNotice): string {
+  if (notice.outcome === 'resumed') {
+    return t('chat:misc.restartNotice.resumed', 'CloudCLI restarted while this session was working. It was resumed automatically.');
+  }
+  const fallbacks: Record<typeof notice.reason, string> = {
+    disabled: 'CloudCLI restarted while this session was working. It was not resumed: resuming after a restart is turned off in Settings.',
+    crash_loop: 'CloudCLI restarted while this session was working. It was not resumed, because it had been resumed shortly before this restart and may have caused it.',
+    unavailable: 'CloudCLI restarted while this session was working. It was not resumed, because its agent is not available.',
+    continued: 'CloudCLI restarted while this session was working. A new turn had already started, so it was not resumed separately.',
+    failed: 'CloudCLI restarted while this session was working. Resuming it failed; send a message to continue.',
+  };
+  return t(`chat:misc.restartNotice.notResumed.${notice.reason}`, fallbacks[notice.reason] ?? fallbacks.failed);
+}
 
 type MessageComponentProps = {
   message: ChatMessage;
@@ -317,6 +333,15 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             {t('chat:misc.contextCleared', 'Context cleared')}
           </span>
           <span className="h-px flex-1 bg-border" />
+        </div>
+      ) : message.restartNotice ? (
+        /* Said by CloudCLI, not the agent: a restart cut this session off */
+        <div
+          className="flex w-full items-start gap-2 rounded-md border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200"
+          role="note"
+        >
+          <RotateCcw className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
+          <span>{describeRestartNotice(t, message.restartNotice)}</span>
         </div>
       ) : message.compact ? (
         /* A compaction: one row, its numbers, and its summary folded into it */

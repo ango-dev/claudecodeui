@@ -13,6 +13,8 @@ export { assertEnabledProvider, enabledProviderSqlCondition } from './utils.js';
 
 // Providers uses the shared history and runtime summary contracts through this barrel.
 export type { BackgroundTaskSummary, ClearedContextSegment, FetchHistoryOptions, FetchHistoryResult, NormalizedMessage, WorkflowAgentActivity } from './types.js';
+// Providers reads the restart notices the run-recovery module posts into a session's history.
+export type { SessionRestartNotice } from './types.js';
 // Providers turns the plugin API's session and task stops into responses.
 export type { SessionStopResult } from './types.js';
 export { sliceTailPage } from './utils.js';

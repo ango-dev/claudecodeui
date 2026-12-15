@@ -3,6 +3,7 @@ import type { Database } from 'better-sqlite3';
 import {
   ANTIGRAVITY_HISTORY_TIMES_TABLE_SCHEMA_SQL,
   APP_CONFIG_TABLE_SCHEMA_SQL,
+  IN_FLIGHT_RUNS_TABLE_SCHEMA_SQL,
   LAST_SCANNED_AT_SQL,
   NOTIFICATION_CHANNEL_ENDPOINTS_TABLE_SCHEMA_SQL,
   PROJECTS_TABLE_SCHEMA_SQL,
@@ -10,6 +11,7 @@ import {
   PROVIDER_MODELS_TABLE_SCHEMA_SQL,
   PUSH_SUBSCRIPTIONS_TABLE_SCHEMA_SQL,
   SESSION_DRAFTS_TABLE_SCHEMA_SQL,
+  SESSION_NOTICES_TABLE_SCHEMA_SQL,
   SUPERSEDED_PROVIDER_SESSIONS_TABLE_SCHEMA_SQL,
   SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL,
   SESSIONS_TABLE_SCHEMA_SQL,
@@ -644,6 +646,9 @@ export const runMigrations = (db: Database) => {
     ensureProjectsForSessionPaths(db);
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);
     addScheduledMessageCustomCommandColumn(db);
+    // Both reference sessions(session_id), so they follow the session-table repairs too.
+    db.exec(IN_FLIGHT_RUNS_TABLE_SCHEMA_SQL);
+    db.exec(SESSION_NOTICES_TABLE_SCHEMA_SQL);
     // After the projects rebuild above: the table's foreign key targets projects.project_id.
     db.exec(PROMPT_PRESETS_TABLE_SCHEMA_SQL);
     db.exec('CREATE INDEX IF NOT EXISTS idx_prompt_presets_user_project ON prompt_presets(user_id, project_id)');

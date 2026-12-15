@@ -11,6 +11,9 @@ export {
   notifyRunStopped,
   // Used by provider runtimes to report background work that finished after its turn ended.
   notifyBackgroundWorkCompleted,
+  // Used by the run-recovery module to tell each user, once after startup,
+  // which of their sessions a restart interrupted and which were resumed.
+  notifyServerRestarted,
   // Used by the server composition root to tell run lifecycle notifications
   // which chat run they belong to, so they dedupe per run, not per session.
   setNotificationRunResolver,
