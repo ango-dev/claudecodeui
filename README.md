@@ -276,6 +276,39 @@ Claude Code will not skip permission checks with root privileges, so when CloudC
 
 </details>
 
+<details>
+<summary>My sessions stop while I'm away</summary>
+
+Every agent process is a child of the CloudCLI server, so anything that stops or restarts the server stops every running session with it. There are three usual causes.
+
+**1. The server was restarted because something ran out of memory.** By default systemd stops a whole service when the kernel's out-of-memory killer kills *any* process in it (`OOMPolicy=stop`). An agent's tools run inside CloudCLI's service too, so one memory-hungry script started by one session takes down the server and every other session. If `Restart=` is set, systemd then starts it again, which looks like a mystery restart. Add these lines to the `[Service]` section of the unit (`sudo systemctl edit cloudcli`):
+
+```ini
+# Kill only the process that ran out of memory, not the whole service.
+OOMPolicy=continue
+# Optional: cap the service so a runaway job cannot starve the rest of the machine.
+# Size it to your machine; with OOMPolicy=continue only the biggest process is killed.
+# MemoryMax=12G
+```
+
+Check whether this happened with `journalctl -u cloudcli | grep -i -E "oom|memory"` or `journalctl -k | grep -i "out of memory"`.
+
+**2. The server was restarted cleanly by something else.** On Ubuntu and Debian this is usually `unattended-upgrades` followed by `needrestart`, which restarts services whose binaries were updated (an apt-installed Node.js update counts). To find out, look at what happened in the minutes before the restart:
+
+```bash
+journalctl -u cloudcli --since "YYYY-MM-DD HH:MM" --until "YYYY-MM-DD HH:MM"   # "Stopping ..." means something asked
+grep -B2 -A8 "YYYY-MM-DD  HH:" /var/log/apt/history.log                          # packages upgraded then
+journalctl --since "YYYY-MM-DD HH:MM" --until "YYYY-MM-DD HH:MM" | grep -i -E "needrestart|unattended|systemctl"
+```
+
+If it was needrestart, stop it restarting CloudCLI automatically by creating `/etc/needrestart/conf.d/cloudcli.conf` containing `$nrconf{override_rc}{qr(^cloudcli\.service$)} = 0;`. Then restart CloudCLI yourself when nothing is running.
+
+**3. A Claude session stopped waiting for its own background work.** After a turn ends, CloudCLI keeps the Claude process open while background work it started is still going. Background tasks Claude reports as running, such as subagents and backgrounded shell commands, are waited for however long they take. Work Claude does not report on (`Monitor`, `ScheduleWakeup`, `CronCreate`) is given up after 6 hours with no activity, and the chat says so when that happens. To change that limit, set `CLAUDE_BG_WAIT_CEILING_MS` in CloudCLI's environment, in milliseconds (`0` means no limit), and restart CloudCLI.
+
+Use the unit name your service actually has in place of `cloudcli` above.
+
+</details>
+
 ---
 
 ## Community & Support

@@ -7,6 +7,7 @@ import test from 'node:test';
 import { ClaudeSessionsProvider } from '@/modules/providers/list/claude/claude-sessions.provider.js';
 import { CLAUDE_PREDEFINED_MODELS } from '@/modules/providers/list/claude/claude-models.provider.js';
 import {
+  BG_WAIT_CEILING_MS,
   claudeRuntime,
   queryClaudeSDK,
 } from '@/modules/providers/list/claude/claude-runtime.provider.js';
@@ -475,7 +476,7 @@ test('a native side question answered on a superseded run does not touch the pen
 
 test('a native side question the CLI never answers still releases once the idle ceiling passes', { concurrency: false }, async (t) => {
   // Pins review-fixes-2 item 3: the backstop. The idle ceiling
-  // (`BG_WAIT_CEILING_MS` in the runtime file, not exported — 30 minutes) is
+  // (`BG_WAIT_CEILING_MS` in the runtime file) is
   // re-armed every time a release is deferred for a pending native question,
   // and forces the release through once it passes, so a question the CLI
   // never answers cannot hold the process (and its MCP servers) forever.
@@ -517,7 +518,7 @@ test('a native side question the CLI never answers still releases once the idle 
     await waitForImmediate(() => nativeCalled() && script.consumed() >= 2);
     assert.equal(script.released(), false, 'the hung question keeps stdin open past the turn\'s own result');
 
-    t.mock.timers.tick(30 * 60 * 1000);
+    t.mock.timers.tick(BG_WAIT_CEILING_MS);
     await waitForImmediate(() => script.released());
     assert.equal(script.released(), true, 'the idle ceiling forces the release even though the question never settled');
 

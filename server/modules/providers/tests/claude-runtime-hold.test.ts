@@ -7,10 +7,12 @@ import test from 'node:test';
 import { ClaudeSessionsProvider } from '@/modules/providers/list/claude/claude-sessions.provider.js';
 import { CLAUDE_PREDEFINED_MODELS } from '@/modules/providers/list/claude/claude-models.provider.js';
 import {
+  BG_WAIT_CEILING_MS,
   claudeRuntime,
   listClaudeSDKBackgroundWork,
   queryClaudeSDK,
   onClaudeSDKBackgroundWorkEnded,
+  readBgWaitCeilingMs,
   steerClaudeSDKSession,
   stopClaudeSDKTask,
   wouldClaudeSDKSendStopBackgroundWork,
@@ -838,5 +840,65 @@ test('a hold with no tracked task (ScheduleWakeup) still counts as background wo
     assert.deepEqual(await preview({ sessionId: SESSION_ID, cwd, effort: 'low' }), { stops: false });
     first.script.end();
     await firstRun;
+  });
+});
+
+// With setTimeout mocked, `settle`/`waitFor` would never wake; these poll on
+// real setImmediate rounds instead.
+async function waitForImmediate(condition: () => boolean): Promise<void> {
+  for (let round = 0; round < 2000 && !condition(); round += 1) {
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+  }
+  assert.ok(condition(), 'condition never became true');
+}
+
+test('CLAUDE_BG_WAIT_CEILING_MS is read as milliseconds, 0 turns it off, junk falls back to 6 hours', () => {
+  const sixHours = 6 * 60 * 60 * 1000;
+  assert.equal(readBgWaitCeilingMs(undefined), sixHours);
+  assert.equal(readBgWaitCeilingMs(''), sixHours);
+  assert.equal(readBgWaitCeilingMs('soon'), sixHours);
+  assert.equal(readBgWaitCeilingMs('-5'), sixHours);
+  assert.equal(readBgWaitCeilingMs('0'), 0);
+  assert.equal(readBgWaitCeilingMs('7200000'), 7200000);
+  assert.equal(readBgWaitCeilingMs(String(10 ** 12)), 2 ** 31 - 1, 'clamped to what setTimeout can hold');
+});
+
+test('a subagent still running keeps its session held past the idle ceiling', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await withRun(async ({ script, sent }) => {
+    script.emit(init());
+    script.emit(toolUse('toolu_agent', 'Agent', { prompt: 'wait on the rented box', run_in_background: true }));
+    script.emit(taskStarted('a1', 'toolu_agent', 'local_agent'));
+    script.emit(result());
+    await waitForImmediate(() => sent.some((message) => message.kind === 'complete') && listClaudeSDKBackgroundWork().length === 1);
+
+    // Hours of silence: the agent is waiting on a long job, not abandoned.
+    for (let period = 0; period < 3; period += 1) {
+      t.mock.timers.tick(BG_WAIT_CEILING_MS);
+      await waitForImmediate(() => true);
+    }
+    assert.equal(script.released(), false, 'still held while the agent runs');
+    assert.equal(sent.some((message) => message.kind === 'error'), false, 'no give-up notice');
+
+    script.emit(taskNotification('a1', 'toolu_agent', 'completed'));
+    script.emit(result());
+    await waitForImmediate(() => script.released());
+  });
+});
+
+test('a hold with nothing tracked ends at the idle ceiling and says so in the chat', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await withRun(async ({ script, sent }) => {
+    script.emit(init());
+    script.emit(toolUse('toolu_wake', 'ScheduleWakeup', { delaySeconds: 600, prompt: 'check the build' }));
+    script.emit(ack('toolu_wake', 'Wake-up scheduled', {}));
+    script.emit(result());
+    await waitForImmediate(() => sent.some((message) => message.kind === 'complete'));
+    assert.equal(script.released(), false, 'held for the wake-up');
+
+    t.mock.timers.tick(BG_WAIT_CEILING_MS);
+    await waitForImmediate(() => script.released());
+    const notice = sent.find((message) => message.kind === 'error');
+    assert.match(String(notice?.content), /CLAUDE_BG_WAIT_CEILING_MS/);
   });
 });

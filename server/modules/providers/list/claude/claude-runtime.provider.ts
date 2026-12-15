@@ -198,7 +198,45 @@ const TOOL_APPROVAL_TIMEOUT_MS = parseInt(process.env.CLAUDE_TOOL_APPROVAL_TIMEO
 // new turn supersedes the previous hold. This ceiling only catches background work
 // that never reports at all, so an abandoned session cannot leak a CLI process
 // forever. The timer resets on every message, so it measures silence, not total time.
-const BG_WAIT_CEILING_MS = 30 * 60 * 1000;
+//
+// Background tasks the stream reports as still running (subagents, backgrounded
+// shells) are never cut by it: while the tracker lists any, the countdown re-arms
+// instead of releasing, because silence is normal for an agent waiting on a long
+// job. The ceiling only ends holds for work nothing reports on (Monitor,
+// ScheduleWakeup, CronCreate) once it has been quiet this long.
+//
+// Self-hosters set it with CLAUDE_BG_WAIT_CEILING_MS (milliseconds; 0 = no
+// ceiling). The default of 6 hours outlasts ScheduleWakeup's one-hour maximum and
+// hour-scale Monitors, which the old 30-minute value cut short.
+export const BG_WAIT_CEILING_MS = readBgWaitCeilingMs(process.env.CLAUDE_BG_WAIT_CEILING_MS);
+
+/**
+ * Parses CLAUDE_BG_WAIT_CEILING_MS. Unset, blank or invalid values fall back to
+ * 6 hours; 0 turns the ceiling off; values past what setTimeout can hold are
+ * clamped to it. Exported for the provider's tests.
+ */
+export function readBgWaitCeilingMs(raw: string | undefined): number {
+  const fallback = 6 * 60 * 60 * 1000;
+  if (raw === undefined || raw.trim() === '') {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    console.warn(`[Claude SDK] Ignoring CLAUDE_BG_WAIT_CEILING_MS=${JSON.stringify(raw)}; using ${fallback} ms.`);
+    return fallback;
+  }
+  return Math.min(Math.floor(value), 2 ** 31 - 1);
+}
+
+// Plain-language length of the ceiling, for the log and the chat notice.
+function describeDuration(ms: number): string {
+  const minutes = Math.round(ms / 60000);
+  if (minutes < 60) {
+    return `${minutes} minute${minutes === 1 ? '' : 's'}`;
+  }
+  const hours = Math.round((minutes / 60) * 10) / 10;
+  return `${hours} hour${hours === 1 ? '' : 's'}`;
+}
 
 // How long a turn that ended with steered messages still unread waits for the
 // follow-up turn the CLI runs them in, before giving up and ending the run.
@@ -1567,8 +1605,29 @@ async function queryClaudeSDK(
       clearTimeout(idleReleaseTimer);
       idleReleaseTimer = null;
     }
+    if (BG_WAIT_CEILING_MS === 0) {
+      // CLAUDE_BG_WAIT_CEILING_MS=0: hold until the work reports back.
+      return;
+    }
     idleReleaseTimer = setTimeout(() => {
       idleReleaseTimer = null;
+      const key = sessionKey();
+      const running = key ? backgroundWork.outstanding(key).length : 0;
+      if (running > 0) {
+        // Reported tasks are still running; silence is not abandonment.
+        console.log(`[Claude SDK] Session ${key} has been quiet for ${describeDuration(BG_WAIT_CEILING_MS)} with ${running} background task(s) still running; still holding it open.`);
+        scheduleRelease();
+        return;
+      }
+      console.warn(`[Claude SDK] Session ${key} sent nothing for ${describeDuration(BG_WAIT_CEILING_MS)} while held for background work; releasing it.`);
+      if (heldForBackgroundWork) {
+        ws.send(createNormalizedMessage({
+          kind: 'error',
+          content: `Stopped waiting for this session's background work after ${describeDuration(BG_WAIT_CEILING_MS)} with no activity, so monitors or wake-ups it scheduled will not report back. To wait longer, set CLAUDE_BG_WAIT_CEILING_MS (in milliseconds, 0 for no limit) in CloudCLI's environment and restart it.`,
+          sessionId: capturedSessionId || sessionId || null,
+          provider: 'claude',
+        }));
+      }
       maybeReleasePromptStream(true);
     }, BG_WAIT_CEILING_MS);
     // Never let the hold keep the server process alive on its own.
