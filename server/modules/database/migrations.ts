@@ -2,6 +2,7 @@ import type { Database } from 'better-sqlite3';
 
 import {
   ANTIGRAVITY_HISTORY_TIMES_TABLE_SCHEMA_SQL,
+  ANTIGRAVITY_LIVE_TIMES_TABLE_SCHEMA_SQL,
   APP_CONFIG_TABLE_SCHEMA_SQL,
   IN_FLIGHT_RUNS_TABLE_SCHEMA_SQL,
   LAST_SCANNED_AT_SQL,
@@ -625,6 +626,7 @@ export const runMigrations = (db: Database) => {
     db.exec(SESSION_DRAFTS_TABLE_SCHEMA_SQL);
     db.exec(SUPERSEDED_PROVIDER_SESSIONS_TABLE_SCHEMA_SQL);
     db.exec(ANTIGRAVITY_HISTORY_TIMES_TABLE_SCHEMA_SQL);
+    db.exec(ANTIGRAVITY_LIVE_TIMES_TABLE_SCHEMA_SQL);
     addSupersededTranscriptPathColumn(db);
     addSupersededReasonColumn(db);
 

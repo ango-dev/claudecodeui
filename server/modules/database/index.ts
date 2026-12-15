@@ -2,6 +2,8 @@ export { initializeDatabase } from '@/modules/database/init-db.js';
 export { closeConnection, getConnection, getDatabasePath } from '@/modules/database/connection.js';
 // antigravityHistoryTimesDb: used by the Antigravity sessions provider to keep each history row's first time.
 export { antigravityHistoryTimesDb } from '@/modules/database/repositories/antigravity-history-times.db.js';
+// antigravityLiveTimesDb: used by the Antigravity history stamping to keep what a turn showed live across a restart.
+export { antigravityLiveTimesDb } from '@/modules/database/repositories/antigravity-live-times.db.js';
 export { apiKeysDb } from '@/modules/database/repositories/api-keys.js';
 export { appConfigDb } from '@/modules/database/repositories/app-config.js';
 export { credentialsDb } from '@/modules/database/repositories/credentials.js';

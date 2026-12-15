@@ -125,3 +125,26 @@ test('a conversation made outside CloudCLI ends at agy\'s updatedAt, not at the 
   assert.ok(stamps.every((value) => value > Date.parse(updatedAt) - 60_000), 'rows sit just before it');
   assertNonDecreasing(stamps);
 });
+
+test('the rows that close a turn stay within it, however long before the next prompt it ended', async () => {
+  env.useScenario({ prompts: [TOOL_TURN] });
+  const providerSessionId = await promptedSession(['list files', 'and again']);
+  const firstAt = Date.parse('2026-12-14T08:00:00.000Z');
+  const toolAt = Date.parse('2026-12-14T08:00:05.000Z');
+  const endAt = Date.parse('2026-12-14T08:00:09.000Z');
+  // An hour later: spread evenly up to it, the first turn's reply would sit half an hour after that turn ended.
+  const secondAt = Date.parse('2026-12-14T09:00:00.000Z');
+  recordAntigravityLivePrompt(providerSessionId, [{ type: 'text', text: 'list files' }], firstAt);
+  recordAntigravityLiveTool(providerSessionId, 'call_ls', toolAt);
+  recordAntigravityLiveTurnEnd(providerSessionId, endAt);
+  recordAntigravityLivePrompt(providerSessionId, [{ type: 'text', text: 'and again' }], secondAt);
+
+  const messages = await readHistory(providerSessionId);
+  const second = messages.findIndex((message) => message.kind === 'text' && message.role === 'user' && message.content === 'and again');
+  assert.ok(second > 0);
+  assert.equal(Date.parse(String(messages[second].timestamp)), secondAt);
+  const firstReply = messages.slice(0, second).reverse().find((message) => message.kind === 'text' && message.role === 'assistant')!;
+  const replyAt = Date.parse(String(firstReply.timestamp));
+  assert.ok(replyAt > toolAt && replyAt <= endAt, 'the first turn\'s reply is dated within that turn');
+  assertNonDecreasing(times(messages));
+});

@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
-import { antigravityHistoryTimesDb } from '@/modules/database/index.js';
+import { antigravityHistoryTimesDb, antigravityLiveTimesDb } from '@/modules/database/index.js';
 import type { NormalizedMessage } from '@/shared/types.js';
 
 /**
@@ -17,45 +17,59 @@ import type { NormalizedMessage } from '@/shared/types.js';
  *   this store): a time just after the last known row, no later than agy's
  *   `updatedAt` for the session (or now), or just before the next known row.
  *
+ * What the runtime sees live is written to the database as the turn streams
+ * (tool times straight into the row times, prompts and turn ends into
+ * `antigravity_live_times`), not kept in memory: a restart in the middle of a
+ * turn would lose it, and that turn's rows would be dated after the restart,
+ * below the restart notice about them. A turn that never ended (the restart
+ * cut it off) ends where it last streamed.
+ *
  * Times never decrease in transcript order. A row is named by its content
  * (kind, role, a hash of what it shows, and how many identical rows came
  * before it), not its position, so a conversation that was rewound and
  * continued gives its new rows new times.
  */
 
-/** What the runtime saw live, kept until the next history load uses it. */
-type LiveRecord = {
-  /** Prompts sent, in order: the hash of their text and when. */
-  prompts: Array<{ textHash: string; at: number }>;
-  /** When each tool call was first seen, by agy's toolCallId. */
-  tools: Map<string, number>;
-  /** When turns ended, in order. */
-  turnEnds: number[];
-  touchedAt: number;
-};
+/**
+ * Live records older than this are of no use to a history load any more.
+ * Long enough to outlast a server that stayed down for days after a crash.
+ */
+const LIVE_RECORD_TTL_MS = 7 * 24 * 60 * 60_000;
+/** A running turn's end so far is written at most this often while it streams. */
+const TURN_PROGRESS_WRITE_INTERVAL_MS = 1_000;
 
-const MAX_LIVE_SESSIONS = 200;
-/** Live records older than this are of no use to a history load any more. */
-const LIVE_RECORD_TTL_MS = 24 * 60 * 60_000;
+/**
+ * The turn the runtime is running in each session: its id in
+ * `antigravity_live_times` and when its end was last written. Only the
+ * throttling lives here; the times themselves are in the database, since the
+ * point is that they outlive this process.
+ */
+const runningTurns = new Map<string, { turnId: string; writtenAt: number }>();
 
-const liveRecords = new Map<string, LiveRecord>();
+/** Write failures are logged once: they repeat on every streamed update. */
+let liveWriteWarned = false;
 
-function liveRecordFor(providerSessionId: string): LiveRecord {
-  let record = liveRecords.get(providerSessionId);
-  if (!record || Date.now() - record.touchedAt > LIVE_RECORD_TTL_MS) {
-    record = { prompts: [], tools: new Map(), turnEnds: [], touchedAt: Date.now() };
-  }
-  record.touchedAt = Date.now();
-  liveRecords.delete(providerSessionId);
-  liveRecords.set(providerSessionId, record);
-  while (liveRecords.size > MAX_LIVE_SESSIONS) {
-    const oldest = liveRecords.keys().next().value;
-    if (oldest === undefined) {
-      break;
+function writeLive(write: () => void): void {
+  try {
+    write();
+  } catch (error) {
+    if (!liveWriteWarned) {
+      liveWriteWarned = true;
+      console.warn('[Antigravity] Could not store live history times:', error);
     }
-    liveRecords.delete(oldest);
   }
-  return record;
+}
+
+/** Moves the session's running turn's end to `at`, opening the turn if none is running. */
+function markRunningTurn(providerSessionId: string, at: number): void {
+  let turn = runningTurns.get(providerSessionId);
+  if (!turn) {
+    turn = { turnId: randomUUID(), writtenAt: at };
+    runningTurns.set(providerSessionId, turn);
+  }
+  turn.writtenAt = at;
+  const { turnId } = turn;
+  writeLive(() => antigravityLiveTimesDb.markTurn(providerSessionId, turnId, at));
 }
 
 function hashText(value: string): string {
@@ -77,23 +91,41 @@ export function recordAntigravityLivePrompt(providerSessionId: string, blocks: u
       ? String((block as { text?: unknown }).text ?? '')
       : ''))
     .join('');
-  liveRecordFor(providerSessionId).prompts.push({ textHash: hashText(normalizePromptText(text)), at });
+  const textHash = hashText(normalizePromptText(text));
+  writeLive(() => {
+    antigravityLiveTimesDb.pruneOlderThan(at - LIVE_RECORD_TTL_MS);
+    antigravityLiveTimesDb.addPrompt(providerSessionId, textHash, at);
+  });
+  markRunningTurn(providerSessionId, at);
 }
 
 /**
  * Records when the runtime first saw a tool call live (tool rows share agy's
- * `toolCallId` live and in history). Used by the Antigravity runtime.
+ * `toolCallId` live and in history, so the time is stored as that row's
+ * time right away). Used by the Antigravity runtime.
  */
 export function recordAntigravityLiveTool(providerSessionId: string, toolCallId: string, at = Date.now()): void {
-  const { tools } = liveRecordFor(providerSessionId);
-  if (!tools.has(toolCallId)) {
-    tools.set(toolCallId, at);
+  writeLive(() => antigravityHistoryTimesDb.recordMissing(providerSessionId, [[`tool:${toolCallId}`, new Date(at).toISOString()]]));
+  markRunningTurn(providerSessionId, at);
+}
+
+/**
+ * Records that the running turn streamed something: its end so far, so a
+ * turn a restart cuts off still has an end its rows are dated by. Throttled;
+ * used by the Antigravity runtime for each update of a turn.
+ */
+export function recordAntigravityLiveActivity(providerSessionId: string, at = Date.now()): void {
+  const turn = runningTurns.get(providerSessionId);
+  // Before the turn's first prompt (agy's own updates while it opens the session) there is no turn to extend.
+  if (turn && at - turn.writtenAt >= TURN_PROGRESS_WRITE_INTERVAL_MS) {
+    markRunningTurn(providerSessionId, at);
   }
 }
 
 /** Records when a turn ended. Used by the Antigravity runtime. */
 export function recordAntigravityLiveTurnEnd(providerSessionId: string, at = Date.now()): void {
-  liveRecordFor(providerSessionId).turnEnds.push(at);
+  markRunningTurn(providerSessionId, at);
+  runningTurns.delete(providerSessionId);
 }
 
 /** Text of what a row shows, for its key. */
@@ -163,16 +195,17 @@ export function stampAntigravityHistory(
   const keys = buildRowKeys(messages);
   const times: Array<number | null> = keys.map((key) => parseTime(stored.get(key)));
 
-  // Rows of turns the runtime ran take the time it saw them: the prompt when
-  // it was sent, a tool call when it first arrived.
-  const live = liveRecords.get(providerSessionId);
-  const prompts = live?.prompts ?? [];
+  // Prompts of turns the runtime ran take the time it sent them (tool calls
+  // were stored with the time they first arrived, above).
+  let live: ReturnType<typeof antigravityLiveTimesDb.read> = { prompts: [], turnEnds: [] };
+  try {
+    live = antigravityLiveTimesDb.read(providerSessionId);
+  } catch (error) {
+    console.warn('[Antigravity] Could not read live history times:', error);
+  }
+  const { prompts, turnEnds } = live;
+  const usedPromptIds: string[] = [];
   messages.forEach((message, index) => {
-    const liveToolAt = keys[index].startsWith('tool:') ? live?.tools.get(keys[index].slice('tool:'.length)) : undefined;
-    if (times[index] === null && liveToolAt !== undefined) {
-      times[index] = liveToolAt;
-      return;
-    }
     const text = readUserText(message);
     if (times[index] !== null || text === null) {
       return;
@@ -181,10 +214,16 @@ export function stampAntigravityHistory(
     const match = prompts.findIndex((prompt) => prompt.textHash === textHash);
     if (match !== -1) {
       times[index] = prompts[match].at;
+      usedPromptIds.push(prompts[match].id);
       prompts.splice(match, 1);
     }
   });
-  const turnEnds = live?.turnEnds ?? [];
+
+  const fill = (start: number, count: number, at: (position: number) => number) => {
+    for (let position = 0; position < count; position += 1) {
+      times[start + position] = Math.round(at(position));
+    }
+  };
 
   // Fill each run of rows without a time between the known times around it.
   let index = 0;
@@ -200,34 +239,45 @@ export function stampAntigravityHistory(
     const count = index - start;
     const before = start > 0 ? times[start - 1] : null;
     const after = index < times.length ? times[index] : null;
-    const fill = (at: (position: number) => number) => {
-      for (let position = 0; position < count; position += 1) {
-        times[start + position] = Math.round(at(position));
-      }
-    };
 
-    if (before !== null && after !== null) {
-      // Between two known rows: evenly spread.
-      const step = Math.max(0, after - before) / (count + 1);
-      fill((position) => before + step * (position + 1));
-    } else if (before !== null) {
-      // After the last known row: up to the end of a turn CloudCLI saw, else
-      // up to agy's last update (or now) for a turn run elsewhere.
-      const turnEnd = turnEnds.find((end) => end > before) ?? null;
-      if (turnEnd !== null) {
-        const step = (turnEnd - before) / count;
-        fill((position) => before + step * (position + 1));
-      } else {
-        const upper = Math.max(before + count, updatedAt !== null && updatedAt > before ? updatedAt : now);
-        fill((position) => upper - (count - 1 - position));
+    // The rows that close a turn CloudCLI saw end with it, up to the next
+    // prompt CloudCLI did not send: spreading them towards the next known
+    // row instead would date the tail of a turn a restart cut off after the
+    // restart, below the restart notice about it.
+    const turnEnd = before === null
+      ? null
+      : turnEnds.find((end) => end >= before && (after === null || end < after)) ?? null;
+    let tail = 0;
+    if (before !== null && turnEnd !== null) {
+      while (tail < count && readUserText(messages[start + tail]) === null) {
+        tail += 1;
       }
+      const step = (turnEnd - before) / Math.max(1, tail);
+      fill(start, tail, (position) => before + step * (position + 1));
+    }
+    const restStart = start + tail;
+    const restCount = count - tail;
+    const restBefore = tail > 0 ? turnEnd : before;
+    if (restCount === 0) {
+      continue;
+    }
+
+    if (restBefore !== null && after !== null) {
+      // Between two known rows: evenly spread.
+      const step = Math.max(0, after - restBefore) / (restCount + 1);
+      fill(restStart, restCount, (position) => restBefore + step * (position + 1));
+    } else if (restBefore !== null) {
+      // After the last known row, a turn run elsewhere: up to agy's last
+      // update (or now).
+      const upper = Math.max(restBefore + restCount, updatedAt !== null && updatedAt > restBefore ? updatedAt : now);
+      fill(restStart, restCount, (position) => upper - (restCount - 1 - position));
     } else if (after !== null) {
       // Before the first known row.
-      fill((position) => after - (count - position));
+      fill(restStart, restCount, (position) => after - (restCount - position));
     } else {
       // Nothing known: just before agy's last update, or now.
       const upper = updatedAt ?? now;
-      fill((position) => upper - (count - 1 - position));
+      fill(restStart, restCount, (position) => upper - (restCount - 1 - position));
     }
   }
 
@@ -243,13 +293,10 @@ export function stampAntigravityHistory(
     message.timestamp = new Date(previous).toISOString();
   });
 
-  if (live) {
-    // What this load has covered is spent (and now stored).
-    live.turnEnds = turnEnds.filter((end) => end > previous);
-    live.tools.clear();
-  }
   try {
     antigravityHistoryTimesDb.recordMissing(providerSessionId, newlyChosen);
+    // What this load has covered is spent (and now stored as row times).
+    antigravityLiveTimesDb.forgetUsed(providerSessionId, usedPromptIds, previous);
   } catch (error) {
     console.warn('[Antigravity] Could not store history times:', error);
   }

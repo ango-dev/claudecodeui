@@ -201,6 +201,31 @@ CREATE TABLE IF NOT EXISTS antigravity_history_times (
 `;
 
 /**
+ * What the Antigravity runtime saw live that a history load has not used yet:
+ * when each prompt was sent, and when each turn ended (or, for the turn still
+ * running, when it last streamed anything).
+ *
+ * The history stamping (see antigravity-history-times) dates a turn's rows
+ * from these. They are written as the turn streams rather than kept in memory
+ * so that a turn a restart cuts off keeps its real times: otherwise its rows
+ * were dated after the restart, below the restart notice about them.
+ *
+ * `kind` is `prompt` (`ref` the hash of the prompt's text) or `turn` (`ref`
+ * empty, `id` the turn's own id). `at` is epoch milliseconds.
+ */
+export const ANTIGRAVITY_LIVE_TIMES_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS antigravity_live_times (
+    id TEXT PRIMARY KEY NOT NULL,
+    provider_session_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_antigravity_live_times_session ON antigravity_live_times(provider_session_id, at);
+CREATE INDEX IF NOT EXISTS idx_antigravity_live_times_at ON antigravity_live_times(at);
+`;
+
+/**
  * Persistent custom-model library used by the Providers module.
  *
  * Only user-created models are stored here. Predefined models remain source-
@@ -456,4 +481,6 @@ ${SESSION_DRAFTS_TABLE_SCHEMA_SQL}
 ${SUPERSEDED_PROVIDER_SESSIONS_TABLE_SCHEMA_SQL}
 
 ${ANTIGRAVITY_HISTORY_TIMES_TABLE_SCHEMA_SQL}
+
+${ANTIGRAVITY_LIVE_TIMES_TABLE_SCHEMA_SQL}
 `;

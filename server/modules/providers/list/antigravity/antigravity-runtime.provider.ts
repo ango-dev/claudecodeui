@@ -44,6 +44,7 @@ import {
   parseAntigravitySessionState,
 } from '@/modules/providers/list/antigravity/antigravity-acp.client.js';
 import {
+  recordAntigravityLiveActivity,
   recordAntigravityLivePrompt,
   recordAntigravityLiveTool,
   recordAntigravityLiveTurnEnd,
@@ -585,6 +586,10 @@ async function runAntigravityTurn(
       return;
     }
     const update = readObjectRecord(record.update);
+    if (turn.providerSessionId) {
+      // The turn's end so far: if a restart cuts the turn off, its history rows are dated up to here.
+      recordAntigravityLiveActivity(turn.providerSessionId);
+    }
     normalizer ??= new AntigravityUpdateNormalizer({
       mode: 'live',
       sessionId: turn.sessionIdForChat(),
