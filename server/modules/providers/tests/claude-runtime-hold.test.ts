@@ -849,9 +849,11 @@ test('a hold with no tracked task (ScheduleWakeup) still counts as background wo
 });
 
 // With setTimeout mocked, `settle`/`waitFor` would never wake; these poll on
-// real setImmediate rounds instead.
-async function waitForImmediate(condition: () => boolean): Promise<void> {
-  for (let round = 0; round < 2000 && !condition(); round += 1) {
+// real setImmediate rounds instead, bounded by real elapsed time rather than a
+// round count, which a loaded machine could exhaust before the run catches up.
+async function waitForImmediate(condition: () => boolean, budgetMs = 10_000): Promise<void> {
+  const deadline = performance.now() + budgetMs;
+  while (!condition() && performance.now() < deadline) {
     await new Promise<void>((resolve) => { setImmediate(resolve); });
   }
   assert.ok(condition(), 'condition never became true');
@@ -908,17 +910,6 @@ test('a hold with nothing tracked ends at the idle ceiling and says so in the ch
   });
 });
 
-// Like waitForImmediate, but bounded by real elapsed time rather than a round
-// count: these runs also read and write a database, which can take more
-// rounds than that on a loaded machine. `performance.now` is not mocked.
-async function waitForImmediateWithin(condition: () => boolean, budgetMs = 10_000): Promise<void> {
-  const deadline = performance.now() + budgetMs;
-  while (!condition() && performance.now() < deadline) {
-    await new Promise<void>((resolve) => { setImmediate(resolve); });
-  }
-  assert.ok(condition(), 'condition never became true');
-}
-
 // The ceiling usually fires hours after anyone last looked, so its notice is
 // stored in the session's history as well as sent live, and the live row is
 // the stored one: a client that has it live recognises the history's copy.
@@ -938,10 +929,10 @@ test('the idle ceiling\'s notice is stored in the session\'s history at the time
       script.emit(toolUse('toolu_wake', 'ScheduleWakeup', { delaySeconds: 600, prompt: 'check the build' }));
       script.emit(ack('toolu_wake', 'Wake-up scheduled', {}));
       script.emit(result());
-      await waitForImmediateWithin(() => sent.some((message) => message.kind === 'complete'));
+      await waitForImmediate(() => sent.some((message) => message.kind === 'complete'));
 
       t.mock.timers.tick(BG_WAIT_CEILING_MS);
-      await waitForImmediateWithin(() => script.released());
+      await waitForImmediate(() => script.released());
 
       // Written on release, dated when the ceiling fired.
       const stored = sessionNoticesDb.listForSession(SESSION_ID);
@@ -986,10 +977,10 @@ test('a ceiling notice that cannot be stored is still sent live', async (t) => {
     script.emit(toolUse('toolu_wake', 'ScheduleWakeup', { delaySeconds: 600, prompt: 'check the build' }));
     script.emit(ack('toolu_wake', 'Wake-up scheduled', {}));
     script.emit(result());
-    await waitForImmediateWithin(() => sent.some((message) => message.kind === 'complete'));
+    await waitForImmediate(() => sent.some((message) => message.kind === 'complete'));
 
     t.mock.timers.tick(BG_WAIT_CEILING_MS);
-    await waitForImmediateWithin(() => script.released());
+    await waitForImmediate(() => script.released());
     assert.deepEqual(attempts, [{ sessionId: SESSION_ID, silentForMs: BG_WAIT_CEILING_MS }]);
     const notices = sent.filter((message) => message.kind === 'error');
     assert.equal(notices.length, 1);
