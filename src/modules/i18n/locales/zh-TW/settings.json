@@ -195,6 +195,36 @@
         "notConfigured": "請先儲存 Webhook URL。",
         "requestFailed": "請求失敗，請再試一次。"
       }
+    },
+    "memoryWatchdog": {
+      "title": "記憶體看守",
+      "description": "監視此伺服器的記憶體。記憶體不足時，會通知使用最多記憶體的工作階段，讓它的代理進行處理。記憶體嚴重不足時，CloudCLI 可以在系統自行終止程序之前，停止該工作階段中最大的程序。這些設定適用於整個伺服器。",
+      "loading": "載入中...",
+      "waiting": "正在檢查記憶體...",
+      "unsupported": "此伺服器無法使用：記憶體看守需要 Linux。",
+      "available": "可用記憶體：{{percent}}%（{{total}} 中的 {{available}}）",
+      "level": {
+        "warning": "不足",
+        "critical": "嚴重"
+      },
+      "lastWarned": "最近：已就 {{command}} 通知工作階段（PID {{pid}}，{{size}}）",
+      "lastStopped": "最近：已停止 {{command}}（PID {{pid}}，{{size}}）",
+      "enabled": "監視記憶體",
+      "warningPercent": "低於此值時提醒（剩餘記憶體 %）",
+      "warningHint": "使用最多記憶體的工作階段會收到訊息，最多每 10 分鐘一次。",
+      "criticalPercent": "低於此值時視為嚴重（剩餘記憶體 %）",
+      "criticalHint": "必須低於提醒門檻。",
+      "stopOnCritical": "記憶體嚴重不足時停止程序",
+      "stopOnCriticalHint": "停止使用最多記憶體的工作階段中最大的程序（它啟動的工具，而不是代理本身），然後告訴該工作階段原因。不是由 CloudCLI 啟動的程序只會被回報。",
+      "overridden": "由伺服器上的環境變數設定。",
+      "save": "儲存",
+      "saving": "正在儲存...",
+      "saved": "已儲存",
+      "errors": {
+        "loadFailed": "無法載入記憶體看守設定。",
+        "saveFailed": "無法儲存記憶體看守設定。",
+        "invalidThresholds": "請使用整數：提醒不超過 50，嚴重至少為 1 且低於提醒。"
+      }
     }
   },
   "appearanceSettings": {

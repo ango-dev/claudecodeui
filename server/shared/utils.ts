@@ -2177,3 +2177,47 @@ export const formatBedrockGeography = (profileId: string, vendor: string): strin
   const geography = profileId.slice(0, vendorIndex);
   return geography === 'global' ? 'Global' : geography.toUpperCase();
 };
+
+// ---------------------------
+//----------------- AGENT PROCESS SESSION TAG UTILITIES ------------
+/**
+ * The environment variable that names the CloudCLI app session an agent
+ * process works for. It holds the stable app session id (the key chat runs,
+ * steering and the queue use), never the provider-native id.
+ *
+ * Set on every agent CLI CloudCLI spawns (see `buildAgentSessionEnv`), and
+ * inherited by everything that CLI starts, including tools that detach with
+ * `nohup`/`&` and are reparented. The memory-watchdog module reads it from
+ * `/proc/<pid>/environ` to tell which session a memory hog belongs to. A
+ * process can change its own environment later, but `/proc/<pid>/environ`
+ * keeps what it was started with, which is what attribution needs.
+ */
+export const AGENT_SESSION_ID_ENV_KEY = 'CLOUDCLI_SESSION_ID';
+
+/** The provider of the tagged session, alongside `AGENT_SESSION_ID_ENV_KEY`, for anyone reading a process list. */
+const AGENT_PROVIDER_ENV_KEY = 'CLOUDCLI_PROVIDER';
+
+/**
+ * The environment entries that tag an agent process with its app session:
+ * `CLOUDCLI_SESSION_ID` and `CLOUDCLI_PROVIDER`. Callers spread it over the
+ * environment they already pass, after the host environment, so a tag
+ * inherited from an outer CloudCLI (one started from inside an agent session)
+ * is replaced by this server's own session.
+ *
+ * Returns no entries when the app session id is not known (a model listing,
+ * a fork, a commit-message helper): those processes keep whatever the host
+ * environment holds. Used by the Claude, Codex and Antigravity runtimes when
+ * they spawn their CLI.
+ */
+export function buildAgentSessionEnv(
+  appSessionId: string | null | undefined,
+  provider: LLMProvider,
+): Record<string, string> {
+  if (typeof appSessionId !== 'string' || !appSessionId.trim()) {
+    return {};
+  }
+  return {
+    [AGENT_SESSION_ID_ENV_KEY]: appSessionId,
+    [AGENT_PROVIDER_ENV_KEY]: provider,
+  };
+}

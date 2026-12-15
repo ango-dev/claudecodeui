@@ -5,6 +5,7 @@ import readline from 'node:readline';
 import { createCodexProcessEnv, resolveCodexCli } from '@/modules/providers/list/codex/codex-cli.js';
 import {
   AppError,
+  buildAgentSessionEnv,
   SIDE_CONVERSATION_BOUNDARY_PROMPT,
   SIDE_CONVERSATION_DEVELOPER_INSTRUCTIONS,
   SIDE_QUESTION_ANSWER_SEPARATOR,
@@ -79,6 +80,13 @@ type AppServerOptions = {
    * requires experimentalApi capability" otherwise.
    */
   experimentalApi?: boolean;
+  /**
+   * The app session this app-server works for. Set by the chat runtime, so
+   * the app-server and every command it runs carry `CLOUDCLI_SESSION_ID` (see
+   * buildAgentSessionEnv) and the memory watchdog can attribute them. Forks,
+   * side questions and model listings leave it unset.
+   */
+  appSessionId?: string | null;
 };
 
 /** What a connection opened by `codexAppServer.connect` hands its caller. */
@@ -129,7 +137,7 @@ async function withAppServer<T>(
   // script the same way they already replace `forkThread`.
   const launch = codexAppServer.resolveCommand();
   const child = spawn(launch.command, [...launch.args, 'app-server'], {
-    env: launch.env,
+    env: { ...launch.env, ...buildAgentSessionEnv(options.appSessionId, 'codex') },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 

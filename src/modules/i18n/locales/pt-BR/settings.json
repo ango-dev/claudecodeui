@@ -220,6 +220,36 @@
         "notConfigured": "Salve uma URL de webhook primeiro.",
         "requestFailed": "A requisição falhou. Tente novamente."
       }
+    },
+    "memoryWatchdog": {
+      "title": "Vigilância de memória",
+      "description": "Vigia a memória deste servidor. Quando ela fica baixa, a sessão que mais usa memória recebe uma mensagem para que seu agente possa resolver. Quando fica criticamente baixa, o CloudCLI pode parar o maior processo dessa sessão antes que o sistema comece a encerrar processos por conta própria. Estas configurações valem para o servidor inteiro.",
+      "loading": "Carregando...",
+      "waiting": "Verificando a memória...",
+      "unsupported": "Indisponível neste servidor: a vigilância de memória precisa de Linux.",
+      "available": "Memória disponível: {{percent}}% ({{available}} de {{total}})",
+      "level": {
+        "warning": "Baixa",
+        "critical": "Crítica"
+      },
+      "lastWarned": "Último: sessão avisada sobre {{command}} (PID {{pid}}, {{size}})",
+      "lastStopped": "Último: {{command}} parado (PID {{pid}}, {{size}})",
+      "enabled": "Vigiar a memória",
+      "warningPercent": "Avisar abaixo de (% de memória livre)",
+      "warningHint": "A sessão que mais usa memória recebe uma mensagem, no máximo a cada 10 minutos.",
+      "criticalPercent": "Crítico abaixo de (% de memória livre)",
+      "criticalHint": "Deve ser menor que o nível de aviso.",
+      "stopOnCritical": "Parar o processo quando a memória estiver crítica",
+      "stopOnCriticalHint": "Para o maior processo da sessão que mais usa memória (uma ferramenta que ela iniciou, e não o próprio agente) e depois explica o motivo à sessão. Processos que o CloudCLI não iniciou são apenas informados.",
+      "overridden": "Definido por uma variável de ambiente no servidor.",
+      "save": "Salvar",
+      "saving": "Salvando...",
+      "saved": "Salvo",
+      "errors": {
+        "loadFailed": "Não foi possível carregar as configurações da vigilância de memória.",
+        "saveFailed": "Não foi possível salvar as configurações da vigilância de memória.",
+        "invalidThresholds": "Use números inteiros: aviso até 50, crítico no mínimo 1 e menor que o aviso."
+      }
     }
   },
   "appearanceSettings": {

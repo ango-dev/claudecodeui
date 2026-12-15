@@ -840,3 +840,25 @@ test('live file-change and plan rows carry the tool ids history reads them back 
   assert.equal(JSON.parse(String(plans[0].toolInput)).todos[0].status, 'completed', 'showing the latest plan');
   assert.ok(plans[0].toolResult, 'and closed by its result');
 });
+
+// The memory watchdog tells which session a process belongs to by this tag,
+// which every command the app-server runs inherits.
+test('the app-server of a chat turn is tagged with the turn\'s app session', async () => {
+  const logPath = useFakeAppServer({ threadId: 'thread-env' });
+  const envLogPath = path.join(tempRoot, `app-server-env-${logCounter}.json`);
+  const fakeLaunch = codexAppServer.resolveCommand();
+  // Also carries a tag inherited from an outer CloudCLI, which the turn's own replaces.
+  codexAppServer.resolveCommand = () => ({
+    ...fakeLaunch,
+    env: { ...fakeLaunch.env, FAKE_CODEX_ENV_LOG: envLogPath, CLOUDCLI_SESSION_ID: 'outer-session' },
+  });
+  const { writer } = createWriter();
+
+  await codexRuntime.run('hi', { sessionId: 'app-env-session', cwd: tempRoot }, writer, createContext());
+
+  assert.ok((await readLog(logPath)).length > 0, 'the fake app-server ran the turn');
+  assert.deepEqual(JSON.parse(await readFile(envLogPath, 'utf8')), {
+    CLOUDCLI_SESSION_ID: 'app-env-session',
+    CLOUDCLI_PROVIDER: 'codex',
+  });
+});

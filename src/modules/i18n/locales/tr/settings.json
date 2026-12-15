@@ -221,6 +221,36 @@
         "notConfigured": "Önce bir webhook URL'si kaydet.",
         "requestFailed": "İstek başarısız oldu. Lütfen tekrar dene."
       }
+    },
+    "memoryWatchdog": {
+      "title": "Bellek bekçisi",
+      "description": "Bu sunucunun belleğini izler. Bellek azaldığında, en çok bellek kullanan oturuma bir mesaj gönderilir; böylece ajanı durumu çözebilir. Bellek kritik derecede azaldığında, sistem kendi başına süreçleri sonlandırmaya başlamadan önce CloudCLI o oturumun en büyük sürecini durdurabilir. Bu ayarlar tüm sunucu için geçerlidir.",
+      "loading": "Yükleniyor...",
+      "waiting": "Bellek denetleniyor...",
+      "unsupported": "Bu sunucuda kullanılamaz: bellek bekçisi Linux gerektirir.",
+      "available": "Kullanılabilir bellek: %{{percent}} ({{total}} içinden {{available}})",
+      "level": {
+        "warning": "Düşük",
+        "critical": "Kritik"
+      },
+      "lastWarned": "Son: bir oturum {{command}} hakkında uyarıldı (PID {{pid}}, {{size}})",
+      "lastStopped": "Son: {{command}} durduruldu (PID {{pid}}, {{size}})",
+      "enabled": "Belleği izle",
+      "warningPercent": "Şunun altında uyar (% boş bellek)",
+      "warningHint": "En çok bellek kullanan oturum en fazla 10 dakikada bir mesaj alır.",
+      "criticalPercent": "Şunun altında kritik (% boş bellek)",
+      "criticalHint": "Uyarı düzeyinden düşük olmalıdır.",
+      "stopOnCritical": "Bellek kritik olduğunda süreci durdur",
+      "stopOnCriticalHint": "En çok bellek kullanan oturumun en büyük sürecini (ajanın kendisini değil, başlattığı bir aracı) durdurur, ardından oturuma nedenini bildirir. CloudCLI'nin başlatmadığı süreçler yalnızca bildirilir.",
+      "overridden": "Sunucudaki bir ortam değişkeniyle ayarlandı.",
+      "save": "Kaydet",
+      "saving": "Kaydediliyor...",
+      "saved": "Kaydedildi",
+      "errors": {
+        "loadFailed": "Bellek bekçisi ayarları yüklenemedi.",
+        "saveFailed": "Bellek bekçisi ayarları kaydedilemedi.",
+        "invalidThresholds": "Tam sayı kullanın: uyarı en fazla 50, kritik en az 1 ve uyarıdan düşük."
+      }
     }
   },
   "appearanceSettings": {

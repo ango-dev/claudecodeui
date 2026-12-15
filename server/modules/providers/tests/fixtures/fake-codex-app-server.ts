@@ -60,6 +60,15 @@ let nextServerRequestId = 1000;
 
 setTimeout(() => process.exit(0), 20_000).unref();
 
+// The session tag CloudCLI puts on agent processes, written where a test asked
+// (FAKE_CODEX_ENV_LOG) so it can check the app-server was spawned with it.
+if (process.env.FAKE_CODEX_ENV_LOG) {
+  fs.writeFileSync(process.env.FAKE_CODEX_ENV_LOG, JSON.stringify({
+    CLOUDCLI_SESSION_ID: process.env.CLOUDCLI_SESSION_ID ?? null,
+    CLOUDCLI_PROVIDER: process.env.CLOUDCLI_PROVIDER ?? null,
+  }));
+}
+
 const log = (entry: unknown) => {
   if (LOG) {
     fs.appendFileSync(LOG, `${JSON.stringify(entry)}\n`);

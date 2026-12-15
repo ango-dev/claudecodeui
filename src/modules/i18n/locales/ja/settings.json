@@ -224,6 +224,36 @@
         "notConfigured": "先に Webhook の URL を保存してください。",
         "requestFailed": "リクエストに失敗しました。もう一度お試しください。"
       }
+    },
+    "memoryWatchdog": {
+      "title": "メモリ監視",
+      "description": "このサーバーのメモリを監視します。メモリが少なくなると、最も多くのメモリを使っているセッションにメッセージを送り、そのエージェントが対処できるようにします。メモリが危機的に少ないときは、システムが自らプロセスを強制終了し始める前に、CloudCLI がそのセッションの最大のプロセスを停止できます。この設定はサーバー全体に適用されます。",
+      "loading": "読み込み中...",
+      "waiting": "メモリを確認中...",
+      "unsupported": "このサーバーでは利用できません: メモリ監視には Linux が必要です。",
+      "available": "利用可能なメモリ: {{percent}}%（{{total}} 中 {{available}}）",
+      "level": {
+        "warning": "不足",
+        "critical": "危機的"
+      },
+      "lastWarned": "直近: {{command}} についてセッションに通知（PID {{pid}}、{{size}}）",
+      "lastStopped": "直近: {{command}} を停止（PID {{pid}}、{{size}}）",
+      "enabled": "メモリを監視する",
+      "warningPercent": "警告のしきい値（空きメモリ %）",
+      "warningHint": "最も多くのメモリを使っているセッションに、最大で 10 分に 1 回メッセージを送ります。",
+      "criticalPercent": "危機的のしきい値（空きメモリ %）",
+      "criticalHint": "警告のしきい値より低くする必要があります。",
+      "stopOnCritical": "メモリが危機的なときにプロセスを停止する",
+      "stopOnCriticalHint": "最も多くのメモリを使っているセッションの最大のプロセス（エージェント自体ではなく、それが起動したツール）を停止し、理由をセッションに伝えます。CloudCLI が起動していないプロセスは報告のみ行います。",
+      "overridden": "サーバーの環境変数で設定されています。",
+      "save": "保存",
+      "saving": "保存中...",
+      "saved": "保存しました",
+      "errors": {
+        "loadFailed": "メモリ監視の設定を読み込めませんでした。",
+        "saveFailed": "メモリ監視の設定を保存できませんでした。",
+        "invalidThresholds": "整数を使用してください: 警告は 50 以下、危機的は 1 以上かつ警告より低い値。"
+      }
     }
   },
   "appearanceSettings": {

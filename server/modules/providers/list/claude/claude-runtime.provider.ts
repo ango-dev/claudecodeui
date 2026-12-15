@@ -49,7 +49,13 @@ import {
   rememberClaudeContextWindows,
   resolveClaudeContextWindow,
 } from '@/modules/providers/services/provider-token-usage.service.js';
-import { createCompleteMessage, createNormalizedMessage, createStreamDeltaRelay, errorMessage } from '@/shared/utils.js';
+import {
+  buildAgentSessionEnv,
+  createCompleteMessage,
+  createNormalizedMessage,
+  createStreamDeltaRelay,
+  errorMessage,
+} from '@/shared/utils.js';
 import type {
   AnyRecord,
   BackgroundTaskSummary,
@@ -501,19 +507,26 @@ function matchesToolPermission(entry: string, toolName: string, input: unknown, 
  * "Show these sessions in VS Code": `claudecodeui` lists the session there,
  * and the SDK's own `sdk-ts` keeps it out. A host value still wins.
  *
+ * The CLI, and every tool it starts, is tagged with the app session it works
+ * for (`CLOUDCLI_SESSION_ID`, see buildAgentSessionEnv), so the memory
+ * watchdog can tell which session a runaway process belongs to. The tag wins
+ * over a host value: a CloudCLI started from inside an agent session inherits
+ * the outer session's tag, and its own sessions must not be reported as that one.
+ *
  * @param {NodeJS.ProcessEnv} [hostEnv] - Environment to forward, `process.env` by default
- * @param {{ listedInVsCode?: boolean }} [options] - Whether the session should appear in VS Code
+ * @param {{ listedInVsCode?: boolean, appSessionId?: string | null }} [options] - Whether the session should appear in VS Code, and the app session the CLI works for
  * @returns {NodeJS.ProcessEnv} Environment for the spawned CLI
  */
 export function buildClaudeSdkEnv(
   hostEnv: NodeJS.ProcessEnv = process.env,
-  { listedInVsCode = false }: { listedInVsCode?: boolean } = {},
+  { listedInVsCode = false, appSessionId = null }: { listedInVsCode?: boolean; appSessionId?: string | null } = {},
 ): NodeJS.ProcessEnv {
   return {
     CLAUDE_CODE_ARTIFACT: '1',
     CLAUDE_CODE_ENTRYPOINT: listedInVsCode ? 'claudecodeui' : 'sdk-ts',
     ...hostEnv,
     CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(BG_WAIT_CEILING_MS),
+    ...buildAgentSessionEnv(appSessionId, 'claude'),
   };
 }
 
@@ -555,7 +568,11 @@ export function mapCliOptionsToSDK(options: AnyRecord = {}) {
 
   const sdkOptions: AnyRecord = {};
 
-  sdkOptions.env = buildClaudeSdkEnv(process.env, { listedInVsCode: Boolean(options.listInVsCode) });
+  // `sessionId` is the app session id every caller (chat, queue, /api/agent) passes.
+  sdkOptions.env = buildClaudeSdkEnv(process.env, {
+    listedInVsCode: Boolean(options.listInVsCode),
+    appSessionId: typeof options.sessionId === 'string' ? options.sessionId : null,
+  });
 
   // Resolve the executable eagerly on Windows because the SDK uses raw child_process.spawn,
   // which does not reliably follow npm's shell wrappers like cross-spawn does.

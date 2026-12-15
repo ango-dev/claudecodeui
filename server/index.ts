@@ -11,6 +11,7 @@ import cors from 'cors';
 import compression from 'compression';
 
 import { AppError, findApplicationRoot, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
+import { closeMemoryWatchdog, initializeMemoryWatchdog, memoryWatchdogRoutes } from '@/modules/memory-watchdog/index.js';
 import {
     closeSessionsWatcher,
     initializeSessionsWatcher,
@@ -233,6 +234,9 @@ app.use('/api/settings', authenticateToken, parseAuthenticatedBody, settingsRout
 app.use('/api/system', authenticateToken, parseAuthenticatedBody, systemRoutes);
 
 app.use('/api/notifications', authenticateToken, parseAuthenticatedBody, notificationRoutes);
+
+// Memory watchdog settings and status (protected)
+app.use('/api/memory-watchdog', authenticateToken, parseAuthenticatedBody, memoryWatchdogRoutes);
 
 // User API Routes (protected)
 app.use('/api/user', authenticateToken, parseAuthenticatedBody, userRoutes);
@@ -527,6 +531,9 @@ async function startServer() {
             // Sends anything that came due while the server was not running,
             // then keeps polling.
             initializeScheduledMessageDispatcher(providerRuntimeService);
+            // Warns, and at worst stops, the session process using the most
+            // memory before the kernel's OOM killer picks a victim (Linux only).
+            initializeMemoryWatchdog(providerRuntimeService);
 
             // Start server-side plugin processes for enabled plugins
             startEnabledPluginServers().catch(err => {
@@ -543,6 +550,7 @@ async function startServer() {
             // exits) keep their in-flight rows, so the next boot resumes them.
             // A user's stop deletes its row; this must not look like one.
             markServerShuttingDown();
+            closeMemoryWatchdog();
             try {
                 await browserUseService.stopAllSessions();
             } catch (err) {

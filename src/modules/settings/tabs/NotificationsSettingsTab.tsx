@@ -1,6 +1,7 @@
 import { Bell, BellOff, BellRing, Loader2, Play, Volume2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import MemoryWatchdogCard from '@/modules/settings/tabs/MemoryWatchdogCard';
 import NotificationDiscordCard from '@/modules/settings/tabs/NotificationDiscordCard';
 import NotificationWebhookCard from '@/modules/settings/tabs/NotificationWebhookCard';
 import { Button } from '@/shared/ui';
@@ -294,6 +295,8 @@ export default function NotificationsSettingsTab({
       <NotificationWebhookCard />
 
       <NotificationDiscordCard />
+
+      <MemoryWatchdogCard />
     </div>
   );
 }

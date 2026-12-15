@@ -5,7 +5,7 @@ import {
 } from '@/shared/authToken';
 import { IS_PLATFORM } from '@/shared/utils';
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
-import type { NotificationDiscordSaveInput } from '@/shared/types';
+import type { MemoryWatchdogSettings, NotificationDiscordSaveInput } from '@/shared/types';
 
 // Headers are a plain record rather than the full `HeadersInit` union so the
 // defaults below can be merged with a caller's headers by spreading.
@@ -746,6 +746,12 @@ export const api = {
       save: (config: NotificationDiscordSaveInput) => put('/api/notifications/discord', config),
       remove: () => del('/api/notifications/discord'),
       sendTest: () => post('/api/notifications/discord/test'),
+    },
+
+    // The memory watchdog: its server-wide settings and current status.
+    memoryWatchdog: {
+      get: () => get('/api/memory-watchdog'),
+      save: (settings: Partial<MemoryWatchdogSettings>) => put('/api/memory-watchdog/settings', settings),
     },
   },
 

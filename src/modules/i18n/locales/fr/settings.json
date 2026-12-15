@@ -194,6 +194,36 @@
         "notConfigured": "Enregistrez d'abord une URL de webhook.",
         "requestFailed": "La requête a échoué. Veuillez réessayer."
       }
+    },
+    "memoryWatchdog": {
+      "title": "Surveillance de la mémoire",
+      "description": "Surveille la mémoire de ce serveur. Quand elle devient rare, la session qui en utilise le plus reçoit un message pour que son agent puisse réagir. Quand elle est critique, CloudCLI peut arrêter le plus gros processus de cette session avant que le système ne commence à tuer des processus lui-même. Ces réglages s'appliquent à tout le serveur.",
+      "loading": "Chargement...",
+      "waiting": "Vérification de la mémoire...",
+      "unsupported": "Indisponible sur ce serveur : la surveillance de la mémoire nécessite Linux.",
+      "available": "Mémoire disponible : {{percent}} % ({{available}} sur {{total}})",
+      "level": {
+        "warning": "Faible",
+        "critical": "Critique"
+      },
+      "lastWarned": "Dernière action : session avertie au sujet de {{command}} (PID {{pid}}, {{size}})",
+      "lastStopped": "Dernière action : {{command}} arrêté (PID {{pid}}, {{size}})",
+      "enabled": "Surveiller la mémoire",
+      "warningPercent": "Avertir en dessous de (% de mémoire libre)",
+      "warningHint": "La session qui utilise le plus de mémoire reçoit un message, au plus toutes les 10 minutes.",
+      "criticalPercent": "Critique en dessous de (% de mémoire libre)",
+      "criticalHint": "Doit être inférieur au seuil d'avertissement.",
+      "stopOnCritical": "Arrêter le processus quand la mémoire est critique",
+      "stopOnCriticalHint": "Arrête le plus gros processus de la session qui utilise le plus de mémoire (un outil qu'elle a lancé plutôt que l'agent lui-même), puis lui explique pourquoi. Les processus que CloudCLI n'a pas lancés sont seulement signalés.",
+      "overridden": "Défini par une variable d'environnement sur le serveur.",
+      "save": "Enregistrer",
+      "saving": "Enregistrement...",
+      "saved": "Enregistré",
+      "errors": {
+        "loadFailed": "Impossible de charger les réglages de la surveillance de la mémoire.",
+        "saveFailed": "Impossible d'enregistrer les réglages de la surveillance de la mémoire.",
+        "invalidThresholds": "Utilisez des nombres entiers : avertissement jusqu'à 50, critique au moins 1 et inférieur à l'avertissement."
+      }
     }
   },
   "appearanceSettings": {

@@ -382,6 +382,9 @@ export function buildNotificationPayload(event: NotificationEvent) {
     'run.background_completed': 'Background work finished',
     'run.failed': normalizedEvent.meta?.error ? `Run Failed: ${normalizedEvent.meta.error}` : 'Run Failed: The run encountered an error',
     'agent.notification': normalizedEvent.meta?.message ? String(normalizedEvent.meta.message) : 'You have a new notification',
+    'memory.warning': normalizedEvent.meta?.message ? String(normalizedEvent.meta.message) : 'Memory is running low',
+    'memory.critical': normalizedEvent.meta?.message ? String(normalizedEvent.meta.message) : 'Memory is critically low',
+    'memory.stopped': normalizedEvent.meta?.message ? String(normalizedEvent.meta.message) : 'A process was stopped to free memory',
     'push.enabled': 'Push notifications are now enabled!',
     'server.restarted': describeServerRestart(normalizedEvent.meta)
   };
@@ -665,3 +668,67 @@ export function notifyServerRestarted({ userId, resumedCount, notResumed }: {
   });
 }
 
+/**
+ * The memory watchdog's codes, per what it did: told a session that memory is
+ * low, told it memory is critically low (automatic stopping off, or nothing
+ * worth stopping), or stopped one of its processes.
+ */
+const MEMORY_WATCHDOG_CODES: Record<string, string> = {
+  warning: 'memory.warning',
+  critical: 'memory.critical',
+  // Critically low, and the largest process is not a session's: reported, never stopped.
+  untagged: 'memory.critical',
+  stopped: 'memory.stopped'
+};
+
+/**
+ * Reports what the memory watchdog did. Used by the memory-watchdog module.
+ *
+ * Uses the `error` kind, so it rides the existing "Errors" event preference
+ * (on by default) for Web Push and desktop, the way background work rides
+ * "stop", rather than needing a new opt-in. Discord follows its own "Memory
+ * running low" choice and posts fixed text with the figures only; the
+ * webhook channel sends run lifecycle events only and skips it.
+ *
+ * `message` is the line Web Push and desktop show (it may name the command,
+ * which stays on the user's own devices). `provider` is the session's agent,
+ * or 'system' when no session is involved. The watchdog debounces itself;
+ * the dedupe key carries the pid so two different stops are never collapsed.
+ */
+export function notifyMemoryWatchdogEvent({
+  userId,
+  kind,
+  provider = 'system',
+  sessionId = null,
+  message,
+  availablePercent,
+  processBytes = null,
+  pid = null
+}: {
+  userId: number;
+  kind: 'warning' | 'critical' | 'untagged' | 'stopped';
+  provider?: string;
+  sessionId?: string | null;
+  message: string;
+  availablePercent: number;
+  processBytes?: number | null;
+  pid?: number | null;
+}): void {
+  const code = MEMORY_WATCHDOG_CODES[kind] ?? 'memory.warning';
+  notifyUserIfEnabled({
+    userId,
+    event: createNotificationEvent({
+      provider,
+      sessionId,
+      kind: 'error',
+      code,
+      meta: {
+        message,
+        availablePercent: Number.isFinite(availablePercent) ? availablePercent : null,
+        processBytes: typeof processBytes === 'number' && Number.isFinite(processBytes) ? processBytes : null
+      },
+      severity: code === 'memory.warning' ? 'warning' : 'error',
+      dedupeKey: `memory:${code}:${sessionId || 'none'}:${pid ?? 'none'}`
+    })
+  });
+}

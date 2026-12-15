@@ -1183,6 +1183,10 @@ async function queryCodex(
       // API, and whether a turn needs it is known only once the thread is
       // resumed, after the handshake.
       experimentalApi: true,
+      // Tags the app-server and the commands it runs with this chat's app
+      // session, for the memory watchdog. Null only for a caller without an
+      // app session; the provider thread id is not known until after spawn.
+      appSessionId: sessionId || null,
     });
 
     // Send the terminal completion event — skipped for aborted runs, whose

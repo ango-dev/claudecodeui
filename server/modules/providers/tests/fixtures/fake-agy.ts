@@ -114,7 +114,14 @@ const ALL_MODES = [
 const MODES = scenario.autoMode === 'unlisted' ? ALL_MODES.filter((mode) => mode.id !== 'auto') : ALL_MODES;
 
 const args = process.argv.slice(2);
-log({ started: true, argv: args, cwd: process.cwd() });
+// The session tag CloudCLI puts on agent processes, so tests can check agy was spawned with it.
+log({
+  started: true,
+  argv: args,
+  cwd: process.cwd(),
+  sessionTag: process.env.CLOUDCLI_SESSION_ID ?? null,
+  providerTag: process.env.CLOUDCLI_PROVIDER ?? null,
+});
 
 if (args[0] === '--version') {
   process.stdout.write('1.5.19\n');

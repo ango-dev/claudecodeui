@@ -77,6 +77,7 @@ import type {
 } from '@/shared/types.js';
 import {
   applySkipPermissionsSetting,
+  buildAgentSessionEnv,
   createCompleteMessage,
   createNormalizedMessage,
   errorMessage,
@@ -769,6 +770,9 @@ async function runAntigravityTurn(
     connection = AntigravityAcpConnection.start({
       cwd: workingDir,
       extraArgs: skipPermissions ? ['--dangerously-skip-permissions'] : [],
+      // agy and every tool it starts carry this chat's app session, so the
+      // memory watchdog can attribute them (see buildAgentSessionEnv).
+      env: { ...process.env, ...buildAgentSessionEnv(appSessionId, PROVIDER) },
     });
     turn.connection = connection;
     connection.onNotification((method, params) => {

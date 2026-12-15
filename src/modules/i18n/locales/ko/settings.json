@@ -224,6 +224,36 @@
         "notConfigured": "먼저 웹훅 URL을 저장하세요.",
         "requestFailed": "요청에 실패했습니다. 다시 시도해 주세요."
       }
+    },
+    "memoryWatchdog": {
+      "title": "메모리 감시",
+      "description": "이 서버의 메모리를 감시합니다. 메모리가 부족해지면 메모리를 가장 많이 쓰는 세션에 메시지를 보내 해당 에이전트가 대응할 수 있게 합니다. 메모리가 심각하게 부족하면 시스템이 직접 프로세스를 종료하기 전에 CloudCLI가 그 세션의 가장 큰 프로세스를 중지할 수 있습니다. 이 설정은 서버 전체에 적용됩니다.",
+      "loading": "불러오는 중...",
+      "waiting": "메모리 확인 중...",
+      "unsupported": "이 서버에서는 사용할 수 없습니다: 메모리 감시에는 Linux가 필요합니다.",
+      "available": "사용 가능한 메모리: {{percent}}% ({{total}} 중 {{available}})",
+      "level": {
+        "warning": "부족",
+        "critical": "심각"
+      },
+      "lastWarned": "최근: {{command}}에 대해 세션에 알림 (PID {{pid}}, {{size}})",
+      "lastStopped": "최근: {{command}} 중지 (PID {{pid}}, {{size}})",
+      "enabled": "메모리 감시",
+      "warningPercent": "경고 기준 (남은 메모리 %)",
+      "warningHint": "메모리를 가장 많이 쓰는 세션은 최대 10분에 한 번 메시지를 받습니다.",
+      "criticalPercent": "심각 기준 (남은 메모리 %)",
+      "criticalHint": "경고 기준보다 낮아야 합니다.",
+      "stopOnCritical": "메모리가 심각할 때 프로세스 중지",
+      "stopOnCriticalHint": "메모리를 가장 많이 쓰는 세션의 가장 큰 프로세스(에이전트 자체가 아닌, 에이전트가 실행한 도구)를 중지한 뒤 세션에 이유를 알립니다. CloudCLI가 실행하지 않은 프로세스는 보고만 합니다.",
+      "overridden": "서버의 환경 변수로 설정되었습니다.",
+      "save": "저장",
+      "saving": "저장 중...",
+      "saved": "저장됨",
+      "errors": {
+        "loadFailed": "메모리 감시 설정을 불러오지 못했습니다.",
+        "saveFailed": "메모리 감시 설정을 저장하지 못했습니다.",
+        "invalidThresholds": "정수를 사용하세요: 경고는 50 이하, 심각은 1 이상이며 경고보다 낮아야 합니다."
+      }
     }
   },
   "appearanceSettings": {

@@ -14,6 +14,8 @@ export {
   // Used by the run-recovery module to tell each user, once after startup,
   // which of their sessions a restart interrupted and which were resumed.
   notifyServerRestarted,
+  // Used by the memory-watchdog module to tell the user it warned a session or stopped a process.
+  notifyMemoryWatchdogEvent,
   // Used by the server composition root to tell run lifecycle notifications
   // which chat run they belong to, so they dedupe per run, not per session.
   setNotificationRunResolver,

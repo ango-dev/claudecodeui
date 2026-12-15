@@ -447,3 +447,13 @@ test('a running turn lists its agy process under the chat\'s session id, and dro
   assert.ok(started, 'the fake agy logged its start');
   assert.deepEqual(antigravityRuntime.listProcesses(), []);
 });
+
+// The memory watchdog tells which session a process belongs to by this tag,
+// which every tool agy starts inherits.
+test('agy is started tagged with the turn\'s app session', async () => {
+  const turn = await runTurn({ scenario: { prompts: [[{ type: 'text', chunks: ['ok'] }]] }, appSessionId: 'app-env-session' });
+  assert.equal(turn.error, null);
+  const started = turn.log.find((entry) => entry.started);
+  assert.equal(started?.sessionTag, 'app-env-session');
+  assert.equal(started?.providerTag, 'antigravity');
+});

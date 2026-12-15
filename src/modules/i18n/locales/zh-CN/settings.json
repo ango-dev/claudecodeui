@@ -245,7 +245,8 @@
         "failed": "运行失败",
         "background": "后台任务完成",
         "cancelled": "运行已停止",
-        "restart": "CloudCLI 在会话运行期间重启"
+        "restart": "CloudCLI 在会话运行期间重启",
+        "memory": "内存不足（CloudCLI 提醒了会话或停止了进程）"
       },
       "includeNames": "包含项目和会话名称",
       "includeNamesNote": "项目名称以及你亲自输入的会话名称将发送到 Discord。自动生成的会话名称来自你的第一条消息，因此绝不会发送。绝不会发送提示词、工具输入输出或文件内容。",
@@ -278,7 +279,10 @@
         "plan": "待审阅的计划",
         "input": "需要输入",
         "restart": "CloudCLI 已重启",
-        "test": "测试消息"
+        "test": "测试消息",
+        "memoryWarning": "内存不足",
+        "memoryCritical": "内存严重不足",
+        "memoryStopped": "已停止进程以释放内存"
       },
       "status": {
         "never": "尚未发送任何消息。",
@@ -303,6 +307,36 @@
         "invalidMention": "Discord 用户 ID 是 17 到 20 位数字。",
         "notConfigured": "请先保存 Discord Webhook URL。",
         "requestFailed": "请求失败，请重试。"
+      }
+    },
+    "memoryWatchdog": {
+      "title": "内存看守",
+      "description": "监视此服务器的内存。内存不足时，会通知占用内存最多的会话，让它的代理进行处理。内存严重不足时，CloudCLI 可以在系统自行终止进程之前，停止该会话中最大的进程。这些设置适用于整个服务器。",
+      "loading": "加载中...",
+      "waiting": "正在检查内存...",
+      "unsupported": "此服务器不可用：内存看守需要 Linux。",
+      "available": "可用内存：{{percent}}%（{{total}} 中的 {{available}}）",
+      "level": {
+        "warning": "不足",
+        "critical": "严重"
+      },
+      "lastWarned": "最近：已就 {{command}} 通知会话（PID {{pid}}，{{size}}）",
+      "lastStopped": "最近：已停止 {{command}}（PID {{pid}}，{{size}}）",
+      "enabled": "监视内存",
+      "warningPercent": "低于此值时提醒（剩余内存 %）",
+      "warningHint": "占用内存最多的会话会收到消息，最多每 10 分钟一次。",
+      "criticalPercent": "低于此值时视为严重（剩余内存 %）",
+      "criticalHint": "必须低于提醒阈值。",
+      "stopOnCritical": "内存严重不足时停止进程",
+      "stopOnCriticalHint": "停止占用内存最多的会话中最大的进程（它启动的工具，而不是代理本身），然后告诉该会话原因。不是由 CloudCLI 启动的进程只会被报告。",
+      "overridden": "由服务器上的环境变量设置。",
+      "save": "保存",
+      "saving": "正在保存...",
+      "saved": "已保存",
+      "errors": {
+        "loadFailed": "无法加载内存看守设置。",
+        "saveFailed": "无法保存内存看守设置。",
+        "invalidThresholds": "请使用整数：提醒不超过 50，严重至少为 1 且低于提醒。"
       }
     }
   },

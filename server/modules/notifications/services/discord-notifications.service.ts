@@ -83,23 +83,26 @@ const EMBED_COLORS = {
   background: 0x3b82f6,
   decision: 0xf59e0b,
   restart: 0xf97316,
+  memory: 0xf97316,
   test: 0x5865f2,
 } as const;
 
-type DiscordEventKey = 'completed' | 'failed' | 'cancelled' | 'background' | 'decision' | 'restart';
+type DiscordEventKey = 'completed' | 'failed' | 'cancelled' | 'background' | 'decision' | 'restart' | 'memory';
 type DiscordMentionEventKey = 'decision' | 'failed';
 type DiscordDecisionKind = 'approval' | 'question' | 'plan' | 'input';
 
 type DiscordEventSelection = Record<DiscordEventKey, boolean>;
 type DiscordMentionSelection = Record<DiscordMentionEventKey, boolean>;
 
-const DISCORD_EVENT_KEYS: readonly DiscordEventKey[] = ['completed', 'failed', 'cancelled', 'background', 'decision', 'restart'];
+const DISCORD_EVENT_KEYS: readonly DiscordEventKey[] = ['completed', 'failed', 'cancelled', 'background', 'decision', 'restart', 'memory'];
 const DISCORD_MENTION_EVENT_KEYS: readonly DiscordMentionEventKey[] = ['decision', 'failed'];
 
 // A run the owner stopped is usually one they are looking at, so it is off
 // until chosen; every pending decision is on, since a waiting run makes no
 // progress until someone answers. A restart that cut sessions off is on: it
 // happens while the owner is away, which is when they need to hear of it.
+// The memory watchdog's reports are on: the server running out of memory
+// takes every session down with it.
 const DEFAULT_EVENTS: DiscordEventSelection = {
   completed: true,
   failed: true,
@@ -107,6 +110,7 @@ const DEFAULT_EVENTS: DiscordEventSelection = {
   background: true,
   decision: true,
   restart: true,
+  memory: true,
 };
 const DEFAULT_MENTION_ON: DiscordMentionSelection = { decision: true, failed: true };
 
@@ -124,6 +128,9 @@ type DiscordDeliveryType =
   | 'decision.plan'
   | 'decision.input'
   | 'server.restarted'
+  | 'memory.warning'
+  | 'memory.critical'
+  | 'memory.stopped'
   | 'discord.test';
 
 type DiscordDelivery = {
@@ -435,6 +442,11 @@ function requireStoredDiscord(userId: number): StoredDiscord {
   return discord;
 }
 
+function readMetaNumber(meta: OrchestratorEvent['meta'], key: string): number | null {
+  const value = meta?.[key];
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 function readMetaText(meta: OrchestratorEvent['meta'], key: string): string | null {
   const value = meta?.[key];
   return typeof value === 'string' && value.trim() ? value.trim() : null;
@@ -486,6 +498,10 @@ function describeEvent(event: OrchestratorEvent): DescribedEvent | null {
       return { key: 'failed', type: 'run.failed', decision: null, toolName: null };
     case 'server.restarted':
       return { key: 'restart', type: 'server.restarted', decision: null, toolName: null };
+    case 'memory.warning':
+    case 'memory.critical':
+    case 'memory.stopped':
+      return { key: 'memory', type: event.code, decision: null, toolName: null };
     default:
       break;
   }
@@ -787,6 +803,12 @@ function fitEmbedLimits(embed: DiscordMessage['embeds'][number]): DiscordMessage
 
 // ---------------------------
 
+/** A byte count for a memory field: `512 MB`, `11.2 GB`. */
+function formatMemorySize(bytes: number): string {
+  const gib = bytes / (1024 ** 3);
+  return gib >= 1 ? `${gib.toFixed(1)} GB` : `${Math.max(0, Math.round(bytes / (1024 ** 2)))} MB`;
+}
+
 function formatDuration(durationMs: number): string {
   const totalSeconds = Math.max(1, Math.round(durationMs / 1000));
   const hours = Math.floor(totalSeconds / 3600);
@@ -830,6 +852,21 @@ const EVENT_TEXT: Record<DiscordDeliveryType, { title: string; description: stri
     description: 'CloudCLI restarted while sessions were working.',
     color: EMBED_COLORS.restart,
   },
+  'memory.warning': {
+    title: 'Memory running low',
+    description: 'The server is running low on memory. CloudCLI told the session using the most.',
+    color: EMBED_COLORS.memory,
+  },
+  'memory.critical': {
+    title: 'Memory critically low',
+    description: 'The server is almost out of memory and nothing was stopped. Open CloudCLI for details.',
+    color: EMBED_COLORS.memory,
+  },
+  'memory.stopped': {
+    title: 'Process stopped to free memory',
+    description: 'The server was almost out of memory, so CloudCLI stopped the largest process of the session using the most and told the session.',
+    color: EMBED_COLORS.failed,
+  },
   'discord.test': {
     title: 'CloudCLI test message',
     description: 'Discord notifications are set up. Run events will appear here.',
@@ -854,9 +891,17 @@ function buildDiscordMessage(input: {
   preview?: string | null;
   /** Fixed text with counts only (a restart's tally), shown in place of the event's description. */
   summary?: string | null;
+  memory?: { availablePercent: number | null; processBytes: number | null } | null;
 }): DiscordMessage {
   const text = EVENT_TEXT[input.described.type];
   const fields: DiscordEmbedField[] = [];
+  // Figures only: the command line is the agent's tool input, which never leaves CloudCLI.
+  if (input.memory?.availablePercent !== null && input.memory?.availablePercent !== undefined) {
+    fields.push({ name: 'Memory left', value: `${Math.max(0, Math.floor(input.memory.availablePercent))}%`, inline: true });
+  }
+  if (input.memory?.processBytes !== null && input.memory?.processBytes !== undefined) {
+    fields.push({ name: 'Process memory', value: formatMemorySize(input.memory.processBytes), inline: true });
+  }
   if (input.agentName) {
     fields.push({ name: 'Agent', value: escapeDiscordText(input.agentName), inline: true });
   }
@@ -1278,6 +1323,9 @@ export function createDiscordNotificationsService(overrides: Partial<DiscordNoti
             mentionUserId: mention,
             preview,
             summary,
+            memory: described.key === 'memory'
+              ? { availablePercent: readMetaNumber(event.meta, 'availablePercent'), processBytes: readMetaNumber(event.meta, 'processBytes') }
+              : null,
           }),
           { eventId: `evt_${randomUUID()}`, type: described.type },
           options.retryDelaysMs.length + 1,

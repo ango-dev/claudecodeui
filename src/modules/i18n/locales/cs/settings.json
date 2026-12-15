@@ -200,6 +200,36 @@
         "notConfigured": "Nejprve uložte URL webhooku.",
         "requestFailed": "Požadavek selhal. Zkuste to prosím znovu."
       }
+    },
+    "memoryWatchdog": {
+      "title": "Hlídání paměti",
+      "description": "Hlídá paměť tohoto serveru. Když dochází, relace, která používá nejvíce paměti, dostane zprávu, aby to její agent mohl vyřešit. Když je paměti kriticky málo, CloudCLI může zastavit největší proces této relace dřív, než systém začne procesy ukončovat sám. Tato nastavení platí pro celý server.",
+      "loading": "Načítání...",
+      "waiting": "Kontrola paměti...",
+      "unsupported": "Na tomto serveru není k dispozici: hlídání paměti vyžaduje Linux.",
+      "available": "Dostupná paměť: {{percent}} % ({{available}} z {{total}})",
+      "level": {
+        "warning": "Málo",
+        "critical": "Kritické"
+      },
+      "lastWarned": "Naposledy: relace upozorněna na {{command}} (PID {{pid}}, {{size}})",
+      "lastStopped": "Naposledy: zastaven {{command}} (PID {{pid}}, {{size}})",
+      "enabled": "Hlídat paměť",
+      "warningPercent": "Upozornit pod (% volné paměti)",
+      "warningHint": "Relace, která používá nejvíce paměti, dostane zprávu nejvýše jednou za 10 minut.",
+      "criticalPercent": "Kritické pod (% volné paměti)",
+      "criticalHint": "Musí být nižší než úroveň upozornění.",
+      "stopOnCritical": "Zastavit proces, když je paměti kriticky málo",
+      "stopOnCriticalHint": "Zastaví největší proces relace, která používá nejvíce paměti (spíše nástroj, který spustila, než samotného agenta), a pak relaci řekne proč. Procesy, které CloudCLI nespustilo, jsou jen nahlášeny.",
+      "overridden": "Nastaveno proměnnou prostředí na serveru.",
+      "save": "Uložit",
+      "saving": "Ukládání...",
+      "saved": "Uloženo",
+      "errors": {
+        "loadFailed": "Nastavení hlídání paměti se nepodařilo načíst.",
+        "saveFailed": "Nastavení hlídání paměti se nepodařilo uložit.",
+        "invalidThresholds": "Použijte celá čísla: upozornění nejvýše 50, kritická úroveň alespoň 1 a nižší než upozornění."
+      }
     }
   },
   "appearanceSettings": {

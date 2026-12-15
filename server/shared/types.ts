@@ -2364,3 +2364,108 @@ export type InterruptedRunSkipReason = 'disabled' | 'crash_loop' | 'unavailable'
 export type SessionRestartNotice =
   | { outcome: 'resumed' }
   | { outcome: 'not_resumed'; reason: InterruptedRunSkipReason };
+
+// ---------------------------
+//----------------- MEMORY WATCHDOG TYPES ------------
+/**
+ * The server's memory as `/proc/meminfo` reports it, in bytes: `MemTotal` and
+ * `MemAvailable` (the kernel's estimate of what can be handed out without
+ * swapping). Read by the memory-watchdog module every tick; the percentage it
+ * acts on is `availableBytes / totalBytes`.
+ */
+export type MemorySnapshot = {
+  totalBytes: number;
+  availableBytes: number;
+};
+
+/**
+ * `/proc/pressure/memory` (PSI): the share of the last 10 seconds, in
+ * percent, in which some (`someAvg10`) or all (`fullAvg10`) runnable tasks
+ * were stalled waiting for memory. Missing on kernels without PSI. The memory
+ * watchdog uses it only to scan early and to report; thresholds act on
+ * `MemorySnapshot` alone.
+ */
+export type MemoryPressure = {
+  someAvg10: number;
+  fullAvg10: number;
+};
+
+/**
+ * One process of the server's user, as the memory watchdog read it from
+ * `/proc/<pid>`:
+ * - `name`: the kernel's short name (`Name:` in `status`, at most 15 chars).
+ * - `command`: the whole command line, space-joined (`[name]` when it is empty).
+ * - `rssBytes`: resident memory (`VmRSS`).
+ * - `startTime`: field 22 of `stat`, the start time in clock ticks since
+ *   boot, kept as text. With the pid it identifies the process: a pid reused
+ *   by a new process gets a different start time, which is how the watchdog
+ *   makes sure it signals the process it measured.
+ * - `sessionTag`: the `CLOUDCLI_SESSION_ID` the process was started with, or
+ *   null when it has none (or its environment could not be read).
+ */
+export type WatchedProcess = {
+  pid: number;
+  ppid: number;
+  uid: number;
+  name: string;
+  command: string;
+  rssBytes: number;
+  startTime: string;
+  sessionTag: string | null;
+};
+
+/**
+ * How short of memory the server is, from `MemAvailable` against the memory
+ * watchdog's thresholds: `ok`, `warning` (sessions are told) or `critical`
+ * (the heaviest session's largest process is stopped when the setting allows).
+ */
+export type MemoryPressureLevel = 'ok' | 'warning' | 'critical';
+
+/**
+ * The memory watchdog's settings, server-wide (stored in `app_config`, with
+ * optional environment overrides):
+ * - `enabled`: run the watchdog at all (on by default; Linux only).
+ * - `warningPercent` / `criticalPercent`: `MemAvailable` as a percentage of
+ *   `MemTotal` below which the level is `warning` / `critical`. Always
+ *   `0 < criticalPercent < warningPercent <= 50`.
+ * - `stopOnCritical`: at `critical`, stop the heaviest session's largest
+ *   process (on by default); off, the session and the user are only told.
+ */
+export type MemoryWatchdogSettings = {
+  enabled: boolean;
+  warningPercent: number;
+  criticalPercent: number;
+  stopOnCritical: boolean;
+};
+
+/**
+ * A watched process with what the memory watchdog made of it:
+ * - `sessionId`: the app session it counts toward: its own tag when that
+ *   names a session of this server, else the nearest tagged ancestor's (for a
+ *   tool that cleared its environment), else null.
+ * - `role`: `agent` for the agent CLI itself (a process the server started,
+ *   or a known agent binary), `tool` for anything that CLI started, and
+ *   `untagged` for a process no session accounts for.
+ */
+export type AttributedProcess = WatchedProcess & {
+  sessionId: string | null;
+  role: 'agent' | 'tool' | 'untagged';
+};
+
+/** One session's memory: the total of its processes and the processes themselves, largest first. */
+export type SessionMemoryUsage = {
+  sessionId: string;
+  totalBytes: number;
+  processes: AttributedProcess[];
+};
+
+/**
+ * One scan's attribution: sessions by memory use (heaviest first), and the
+ * processes of the server's user that belong to no session (largest first).
+ * The CloudCLI server and its ancestors are in neither list: they are never
+ * reported as a hog and never stopped.
+ */
+export type MemoryAttribution = {
+  sessions: SessionMemoryUsage[];
+  untagged: AttributedProcess[];
+};

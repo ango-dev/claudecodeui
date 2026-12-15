@@ -255,7 +255,8 @@
         "failed": "Run failed",
         "background": "Background work finished",
         "cancelled": "Run stopped",
-        "restart": "CloudCLI restarted while sessions were working"
+        "restart": "CloudCLI restarted while sessions were working",
+        "memory": "Memory running low (CloudCLI warned a session or stopped a process)"
       },
       "includeNames": "Include project and session names",
       "includeNamesNote": "Project names, and session names you typed yourself, will be posted to Discord. Automatic session names come from your first message, so they are never sent. Prompts, tool input and output, and file contents are never sent.",
@@ -288,7 +289,10 @@
         "plan": "plan to review",
         "input": "input needed",
         "restart": "CloudCLI restarted",
-        "test": "test message"
+        "test": "test message",
+        "memoryWarning": "memory running low",
+        "memoryCritical": "memory critically low",
+        "memoryStopped": "process stopped to free memory"
       },
       "status": {
         "never": "Nothing posted yet.",
@@ -313,6 +317,36 @@
         "invalidMention": "A Discord user ID is a number of 17 to 20 digits.",
         "notConfigured": "Save a Discord webhook URL first.",
         "requestFailed": "The request failed. Please try again."
+      }
+    },
+    "memoryWatchdog": {
+      "title": "Memory watchdog",
+      "description": "Watches this server's memory. When it runs low, the session using the most memory is told, so its agent can deal with it. When it is critically low, CloudCLI can stop that session's largest process before the system starts killing processes itself. These settings apply to the whole server.",
+      "loading": "Loading...",
+      "waiting": "Checking memory...",
+      "unsupported": "Not available on this server: the memory watchdog needs Linux.",
+      "available": "Memory available: {{percent}}% ({{available}} of {{total}})",
+      "level": {
+        "warning": "Low",
+        "critical": "Critical"
+      },
+      "lastWarned": "Last: told a session about {{command}} (PID {{pid}}, {{size}})",
+      "lastStopped": "Last: stopped {{command}} (PID {{pid}}, {{size}})",
+      "enabled": "Watch memory",
+      "warningPercent": "Warn below (% memory left)",
+      "warningHint": "The session using the most memory gets a message, at most every 10 minutes.",
+      "criticalPercent": "Critical below (% memory left)",
+      "criticalHint": "Must be lower than the warning level.",
+      "stopOnCritical": "Stop the process when memory is critical",
+      "stopOnCriticalHint": "Stops the largest process of the session using the most memory (a tool it started rather than the agent itself), then tells the session why. Processes CloudCLI did not start are only reported.",
+      "overridden": "Set by an environment variable on the server.",
+      "save": "Save",
+      "saving": "Saving...",
+      "saved": "Saved",
+      "errors": {
+        "loadFailed": "Could not load the memory watchdog settings.",
+        "saveFailed": "Could not save the memory watchdog settings.",
+        "invalidThresholds": "Use whole numbers: warning up to 50, critical at least 1 and lower than warning."
       }
     }
   },

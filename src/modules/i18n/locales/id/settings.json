@@ -220,6 +220,36 @@
         "notConfigured": "Simpan URL webhook terlebih dahulu.",
         "requestFailed": "Permintaan gagal. Silakan coba lagi."
       }
+    },
+    "memoryWatchdog": {
+      "title": "Pengawas memori",
+      "description": "Mengawasi memori server ini. Saat memori menipis, sesi yang memakai memori paling banyak diberi tahu agar agennya bisa menanganinya. Saat memori sangat kritis, CloudCLI dapat menghentikan proses terbesar sesi itu sebelum sistem mulai mematikan proses sendiri. Pengaturan ini berlaku untuk seluruh server.",
+      "loading": "Memuat...",
+      "waiting": "Memeriksa memori...",
+      "unsupported": "Tidak tersedia di server ini: pengawas memori memerlukan Linux.",
+      "available": "Memori tersedia: {{percent}}% ({{available}} dari {{total}})",
+      "level": {
+        "warning": "Rendah",
+        "critical": "Kritis"
+      },
+      "lastWarned": "Terakhir: memberi tahu sesi tentang {{command}} (PID {{pid}}, {{size}})",
+      "lastStopped": "Terakhir: menghentikan {{command}} (PID {{pid}}, {{size}})",
+      "enabled": "Awasi memori",
+      "warningPercent": "Peringatkan di bawah (% memori tersisa)",
+      "warningHint": "Sesi yang memakai memori paling banyak menerima pesan, paling sering setiap 10 menit.",
+      "criticalPercent": "Kritis di bawah (% memori tersisa)",
+      "criticalHint": "Harus lebih rendah dari batas peringatan.",
+      "stopOnCritical": "Hentikan proses saat memori kritis",
+      "stopOnCriticalHint": "Menghentikan proses terbesar dari sesi yang memakai memori paling banyak (alat yang dijalankannya, bukan agennya sendiri), lalu memberi tahu sesi alasannya. Proses yang tidak dijalankan CloudCLI hanya dilaporkan.",
+      "overridden": "Ditetapkan oleh variabel lingkungan di server.",
+      "save": "Simpan",
+      "saving": "Menyimpan...",
+      "saved": "Tersimpan",
+      "errors": {
+        "loadFailed": "Tidak dapat memuat pengaturan pengawas memori.",
+        "saveFailed": "Tidak dapat menyimpan pengaturan pengawas memori.",
+        "invalidThresholds": "Gunakan bilangan bulat: peringatan paling tinggi 50, kritis paling sedikit 1 dan lebih rendah dari peringatan."
+      }
     }
   },
   "appearanceSettings": {

@@ -1880,6 +1880,8 @@ export type NotificationDiscordEvents = {
   background: boolean;
   decision: boolean;
   restart: boolean;
+  /** The memory watchdog warned a session or stopped a process (on by default). */
+  memory: boolean;
 };
 
 /** The events on which the optional Discord mention (`<@id>`) is added. */
@@ -2321,3 +2323,54 @@ type TaskStatus =
 
 /** A TaskMaster task's priority; high, medium and low are the known values and the string fallback tolerates anything else TaskMaster emits. */
 type TaskPriority = 'high' | 'medium' | 'low' | string;
+
+// ---------------------------
+//----------------- MEMORY WATCHDOG TYPES ------------
+/**
+ * The server's memory watchdog settings, as `GET /api/memory-watchdog`
+ * returns them and `PUT /api/memory-watchdog/settings` takes them (partially):
+ * whether it runs, the `MemAvailable` percentages below which a session is
+ * warned and below which it acts, and whether it stops the hog at the critical
+ * level. Server-wide, not per user. Used by the settings module's memory
+ * watchdog card and the shared API helper.
+ */
+export type MemoryWatchdogSettings = {
+  enabled: boolean;
+  warningPercent: number;
+  criticalPercent: number;
+  stopOnCritical: boolean;
+};
+
+/**
+ * What the memory watchdog last saw and did, for the settings card.
+ * `supported` is false where there is no Linux `/proc` (the watchdog is then
+ * off whatever the settings say); the figures stay null until its first check.
+ */
+export type MemoryWatchdogStatus = {
+  supported: boolean;
+  running: boolean;
+  level?: 'ok' | 'warning' | 'critical';
+  availablePercent?: number | null;
+  availableBytes?: number | null;
+  totalBytes?: number | null;
+  checkedAt?: string | null;
+  lastAction?: {
+    at: string;
+    kind: 'warned' | 'stopped';
+    sessionId: string;
+    pid: number;
+    command: string;
+    rssBytes: number;
+  } | null;
+};
+
+/**
+ * The memory watchdog card's view of the server: its settings, the settings
+ * an environment variable pins (shown read-only), and its status. Used by the
+ * settings module's memory watchdog hook and card.
+ */
+export type MemoryWatchdogState = {
+  settings: MemoryWatchdogSettings;
+  overridden: Array<keyof MemoryWatchdogSettings>;
+  status: MemoryWatchdogStatus;
+};
