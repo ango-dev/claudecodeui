@@ -222,7 +222,8 @@ async function readProcess(procRoot: string, pid: number, uid: number): Promise<
  * which is why the service scans only when memory is short and once a
  * minute otherwise.
  *
- * Used by the memory watchdog service.
+ * Used by the memory watchdog service, and by the run-recovery module to find
+ * the processes a previous server left running for interrupted sessions.
  */
 export async function scanProcesses(procRoot: string, uid: number): Promise<WatchedProcess[]> {
   let entries: string[];
@@ -251,7 +252,8 @@ export async function scanProcesses(procRoot: string, uid: number): Promise<Watc
  * service compares it with the scanned start time right before each signal,
  * so a pid reused by another process is never signalled.
  *
- * Used by the memory watchdog service.
+ * Used by the memory watchdog service, and by the run-recovery module for the
+ * same check before it stops a leftover process.
  */
 export async function readProcessStartTime(procRoot: string, pid: number): Promise<string | null> {
   const text = await readOptional(path.join(procRoot, String(pid), 'stat'));

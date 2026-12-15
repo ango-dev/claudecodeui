@@ -2,6 +2,7 @@ import { inFlightRunsDb, sessionNoticesDb, sessionsDb } from '@/modules/database
 import type { InFlightRunRow } from '@/modules/database/index.js';
 import { notifyServerRestarted } from '@/modules/notifications/index.js';
 import { isServerShuttingDown } from '@/modules/run-recovery/services/in-flight-run-tracker.service.js';
+import { stopLeftoverSessionProcesses } from '@/modules/run-recovery/services/leftover-session-process.service.js';
 import { isInterruptedSessionResumeEnabled } from '@/modules/settings/index.js';
 import { chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
@@ -51,6 +52,8 @@ type RecoveryOptions = {
   staggerMs?: number;
   wait?: (ms: number) => Promise<void>;
   now?: () => Date;
+  /** Stops what the previous process left running for these sessions; tests pass a recorder. */
+  stopLeftovers?: (sessionIds: string[]) => Promise<unknown>;
 };
 
 const defaultWait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
@@ -229,6 +232,11 @@ export function collectInterruptedRuns(): InFlightRunRow[] {
  * resume turn where the user's "Resume interrupted sessions after a restart"
  * allows it, and finally sends each user one notification.
  *
+ * First, the agent processes the previous server left running for these
+ * sessions are stopped (see stopLeftoverSessionProcesses): when only the
+ * server died, they are still working, and a resume would put a second agent
+ * on the same conversation.
+ *
  * Sessions that are not resumed — the setting is off, their agent is not
  * available, or they were resumed less than CRASH_LOOP_WINDOW_MS before this
  * restart — get their notice at once and lose their row. Resumes go one at a
@@ -239,10 +247,23 @@ export function collectInterruptedRuns(): InFlightRunRow[] {
  */
 export async function recoverInterruptedRuns(
   interruptedRuns: InFlightRunRow[],
-  { runtime, staggerMs = RESUME_STAGGER_MS, wait = defaultWait, now = () => new Date() }: RecoveryOptions,
+  {
+    runtime,
+    staggerMs = RESUME_STAGGER_MS,
+    wait = defaultWait,
+    now = () => new Date(),
+    stopLeftovers = stopLeftoverSessionProcesses,
+  }: RecoveryOptions,
 ): Promise<InterruptedRunOutcome[]> {
   if (interruptedRuns.length === 0) {
     return [];
+  }
+
+  try {
+    await stopLeftovers(interruptedRuns.map((row) => row.session_id));
+  } catch (error) {
+    // Recovery goes on: the notices and resumes matter more than the cleanup.
+    console.error('[RunRecovery] Could not stop the processes left by the previous server:', error);
   }
 
   const bootTime = now();

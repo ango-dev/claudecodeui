@@ -340,3 +340,40 @@ test('nothing interrupted means no notice and no notification', async () => {
     assert.deepEqual(noticesOf('idle'), []);
   });
 });
+
+test('what the previous server left running is stopped before any notice or resume, for every interrupted session', async () => {
+  await withRecovery(async (harness) => {
+    userPreferencesDb.savePreferences(harness.userId, { uiPreferences: { resumeInterruptedSessions: true } });
+    leaveInterrupted(harness, 'resumed', { startedAt: new Date(NOW.getTime() - 20_000) });
+    leaveInterrupted(harness, 'looping', { startedAt: new Date(NOW.getTime() - 10_000), lastResumedAt: new Date(NOW.getTime() - 60_000) });
+
+    const stops: Array<{ sessionIds: string[]; runsSoFar: number; notices: number }> = [];
+    await recoverInterruptedRuns(collectInterruptedRuns(), {
+      runtime: harness.runtime,
+      wait: noWait,
+      now: () => NOW,
+      stopLeftovers: async (sessionIds) => {
+        stops.push({ sessionIds, runsSoFar: harness.runs.length, notices: noticesOf('resumed').length + noticesOf('looping').length });
+      },
+    });
+
+    // The crash-looping session is left stopped, so its leftovers must go too.
+    assert.deepEqual(stops, [{ sessionIds: ['resumed', 'looping'], runsSoFar: 0, notices: 0 }]);
+    assert.equal(harness.runs.length, 1);
+  });
+});
+
+test('a failure to stop leftovers does not stop the recovery', async () => {
+  await withRecovery(async (harness) => {
+    leaveInterrupted(harness, 'alpha');
+
+    const outcomes = await recoverInterruptedRuns(collectInterruptedRuns(), {
+      runtime: harness.runtime,
+      wait: noWait,
+      now: () => NOW,
+      stopLeftovers: async () => { throw new Error('proc unreadable'); },
+    });
+
+    assert.deepEqual(outcomes.map((outcome) => outcome.notice), [{ outcome: 'resumed' }]);
+  });
+});
