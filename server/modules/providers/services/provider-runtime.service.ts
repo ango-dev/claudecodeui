@@ -1,5 +1,6 @@
 import { errorMessage } from '@/shared/utils.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
+import { postBackgroundWaitNotice } from '@/modules/providers/services/background-wait-notice.service.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import type { IProvider } from '@/shared/interfaces.js';
@@ -31,6 +32,8 @@ type ProviderRuntimeServiceDependencies = {
    * unset so the runtime uses the SDK's own; tests supply a scripted stream.
    */
   createQuery?: ProviderRuntimeContext['createQuery'];
+  /** Stores a background-wait notice in the session's history (see ProviderRuntimeContext). */
+  postBackgroundWaitNotice: NonNullable<ProviderRuntimeContext['postBackgroundWaitNotice']>;
 };
 
 const defaultDependencies: ProviderRuntimeServiceDependencies = {
@@ -40,6 +43,7 @@ const defaultDependencies: ProviderRuntimeServiceDependencies = {
   resolveResumeModel: (provider, sessionId, requestedModel) =>
     providerModelsService.resolveResumeModel(provider, sessionId, requestedModel),
   getProviderModels: (provider) => providerModelsService.getProviderModels(provider),
+  postBackgroundWaitNotice,
 };
 
 /**
@@ -62,6 +66,7 @@ export function createProviderRuntimeService(
       dependencies.resolveResumeModel(provider.id, sessionId, requestedModel),
     getProviderModels: async () => dependencies.getProviderModels(provider.id),
     normalizeMessage: (raw, sessionId) => provider.sessions.normalizeMessage(raw, sessionId),
+    postBackgroundWaitNotice: dependencies.postBackgroundWaitNotice,
     async isProviderInstalled() {
       try {
         return (await provider.auth.getStatus()).installed;

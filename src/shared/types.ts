@@ -378,6 +378,17 @@ export type SessionRestartNotice =
   | { outcome: 'resumed' }
   | { outcome: 'not_resumed'; reason: 'disabled' | 'crash_loop' | 'unavailable' | 'continued' | 'failed' };
 
+/**
+ * What a background-wait notice row says: CloudCLI stopped waiting for the
+ * session's background work (monitors, scheduled wake-ups) after
+ * `silentForMs` milliseconds with no activity, so that work will not report
+ * back. Set by the server on the row, live and in history under one id; the
+ * chat draws it as a notice.
+ */
+export type SessionBackgroundWaitNotice = {
+  silentForMs: number;
+};
+
 /** Where a background task — a spawned agent, a workflow run or a backgrounded command — stands: `stopped` is one whose session process ended before it reported, so no outcome exists and none is coming. */
 export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 
@@ -447,6 +458,8 @@ export type ChatMessage = {
   contextCleared?: boolean;
   /** Set on the row saying CloudCLI restarted while the session was working, so it is drawn as a notice. */
   restartNotice?: SessionRestartNotice;
+  /** Set on the row saying CloudCLI stopped waiting for the session's background work, so it is drawn as a notice. */
+  backgroundWaitNotice?: SessionBackgroundWaitNotice;
   isSubagentContainer?: boolean;
   /** The agent this row spawned, when it spawned one. Its presence is what makes a row a subagent container. */
   subagent?: SubagentInfo;
@@ -658,6 +671,8 @@ export type NormalizedMessage = {
   contextCleared?: boolean;
   /** Set by the server on the row saying CloudCLI restarted while the session was working. */
   restartNotice?: SessionRestartNotice;
+  /** Set by the server on the row saying CloudCLI stopped waiting for the session's background work. */
+  backgroundWaitNotice?: SessionBackgroundWaitNotice;
   images?: Array<{ path?: string; data?: string; name?: string }>;
   files?: Array<{ path?: string; name?: string; mimeType?: string; size?: number }>;
   /**

@@ -44,6 +44,10 @@ import {
 } from '@/modules/notifications/index.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
 import {
+  describeBackgroundWaitNotice,
+  describeWaitDuration,
+} from '@/modules/providers/services/background-wait-notice.service.js';
+import {
   getReportedClaudeContextWindow,
   rememberClaudeContextWindow,
   rememberClaudeContextWindows,
@@ -232,16 +236,6 @@ export function readBgWaitCeilingMs(raw: string | undefined): number {
     return fallback;
   }
   return Math.min(Math.floor(value), 2 ** 31 - 1);
-}
-
-// Plain-language length of the ceiling, for the log and the chat notice.
-function describeDuration(ms: number): string {
-  const minutes = Math.round(ms / 60000);
-  if (minutes < 60) {
-    return `${minutes} minute${minutes === 1 ? '' : 's'}`;
-  }
-  const hours = Math.round((minutes / 60) * 10) / 10;
-  return `${hours} hour${hours === 1 ? '' : 's'}`;
 }
 
 // How long a turn that ended with steered messages still unread waits for the
@@ -1616,6 +1610,29 @@ async function queryClaudeSDK(
     }
   };
 
+  // Tells the chat that the idle ceiling ended a hold for background work.
+  // The ceiling is hours long, so the user is rarely watching when it fires:
+  // the notice is stored in the session's history first, at the moment it
+  // happened, and the live row is that stored row (same id), so a client that
+  // has it live and later reads the history keeps one copy. Without an app
+  // session id or the store, it is sent live only, as an error row.
+  const announceBackgroundWaitEnded = () => {
+    const stored = typeof sessionId === 'string' && sessionId && context.postBackgroundWaitNotice
+      ? context.postBackgroundWaitNotice({
+        sessionId,
+        provider: 'claude',
+        silentForMs: BG_WAIT_CEILING_MS,
+        at: new Date(),
+      })
+      : null;
+    ws.send(stored ?? createNormalizedMessage({
+      kind: 'error',
+      content: describeBackgroundWaitNotice({ silentForMs: BG_WAIT_CEILING_MS }),
+      sessionId: capturedSessionId || sessionId || null,
+      provider: 'claude',
+    }));
+  };
+
   // Arms (or re-arms) the idle countdown that eventually closes stdin.
   const scheduleRelease = () => {
     if (idleReleaseTimer) {
@@ -1632,18 +1649,13 @@ async function queryClaudeSDK(
       const running = key ? backgroundWork.outstanding(key).length : 0;
       if (running > 0) {
         // Reported tasks are still running; silence is not abandonment.
-        console.log(`[Claude SDK] Session ${key} has been quiet for ${describeDuration(BG_WAIT_CEILING_MS)} with ${running} background task(s) still running; still holding it open.`);
+        console.log(`[Claude SDK] Session ${key} has been quiet for ${describeWaitDuration(BG_WAIT_CEILING_MS)} with ${running} background task(s) still running; still holding it open.`);
         scheduleRelease();
         return;
       }
-      console.warn(`[Claude SDK] Session ${key} sent nothing for ${describeDuration(BG_WAIT_CEILING_MS)} while held for background work; releasing it.`);
+      console.warn(`[Claude SDK] Session ${key} sent nothing for ${describeWaitDuration(BG_WAIT_CEILING_MS)} while held for background work; releasing it.`);
       if (heldForBackgroundWork) {
-        ws.send(createNormalizedMessage({
-          kind: 'error',
-          content: `Stopped waiting for this session's background work after ${describeDuration(BG_WAIT_CEILING_MS)} with no activity, so monitors or wake-ups it scheduled will not report back. To wait longer, set CLAUDE_BG_WAIT_CEILING_MS (in milliseconds, 0 for no limit) in CloudCLI's environment and restart it.`,
-          sessionId: capturedSessionId || sessionId || null,
-          provider: 'claude',
-        }));
+        announceBackgroundWaitEnded();
       }
       maybeReleasePromptStream(true);
     }, BG_WAIT_CEILING_MS);

@@ -490,6 +490,11 @@
         "failed": "このセッションの実行中に CloudCLI が再起動しました。再開に失敗しました。続けるにはメッセージを送信してください。"
       }
     },
+    "backgroundWaitNotice": {
+      "stoppedWaiting": "このセッションは {{duration}}のあいだ動きがなかったため、バックグラウンド作業の待機を終了しました。スケジュールしたモニターやウェイクアップの結果は届きません。さらに長く待つには、CloudCLI の環境で CLAUDE_BG_WAIT_CEILING_MS（ミリ秒単位、0 で無制限）を設定し、CloudCLI を再起動してください。",
+      "minutes_other": "{{count}} 分",
+      "hours_other": "{{count}} 時間"
+    },
     "clearContext": "コンテキストをクリア",
     "clearContextConfirm": "このセッションのコンテキストをクリアしますか？会話はここに残りますが、次のメッセージは最初からになります。",
     "clearContextEmpty": "コンテキストはすでにクリアされています。",

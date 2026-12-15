@@ -1,10 +1,10 @@
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Bot, GitBranchIcon, PencilIcon, RotateCcw, XIcon } from 'lucide-react';
+import { Bot, GitBranchIcon, Hourglass, PencilIcon, RotateCcw, XIcon } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
-import type { ChatMessage, ClaudePermissionSuggestion, PermissionGrantResult, LLMProvider,DiffLine,Project,QuoteReference,SessionRestartNotice } from '@/shared/types';
+import type { ChatMessage, ClaudePermissionSuggestion, PermissionGrantResult, LLMProvider,DiffLine,Project,QuoteReference,SessionBackgroundWaitNotice,SessionRestartNotice } from '@/shared/types';
 import { formatUsageLimitText, stripProposedPlanEnvelope } from '@/modules/chat/utils/chatFormatting';
 import { ToolRenderer, ToolErrorDisplay, SubagentPanel, WorkflowPanel, shouldHideToolResult } from '@/modules/chat/tools';
 import { ActionMenu, LLMProviderLogo, Shimmer } from '@/shared/ui';
@@ -36,6 +36,23 @@ function describeRestartNotice(t: TFunction, notice: SessionRestartNotice): stri
     failed: 'CloudCLI restarted while this session was working. Resuming it failed; send a message to continue.',
   };
   return t(`chat:misc.restartNotice.notResumed.${notice.reason}`, fallbacks[notice.reason] ?? fallbacks.failed);
+}
+
+/**
+ * The background-wait notice's sentence: how long the session sat with no
+ * activity before CloudCLI stopped waiting, what that means for its monitors
+ * and wake-ups, and how to change the limit. The length is in minutes under
+ * an hour, else in hours to one decimal, as the server logs it.
+ */
+function describeBackgroundWaitNotice(t: TFunction, notice: SessionBackgroundWaitNotice): string {
+  const minutes = Math.round(notice.silentForMs / 60000);
+  const duration = minutes < 60
+    ? t('chat:misc.backgroundWaitNotice.minutes', { count: minutes, defaultValue: '{{count}} minutes' })
+    : t('chat:misc.backgroundWaitNotice.hours', { count: Math.round((minutes / 60) * 10) / 10, defaultValue: '{{count}} hours' });
+  return t('chat:misc.backgroundWaitNotice.stoppedWaiting', {
+    duration,
+    defaultValue: 'This session stopped waiting for its background work after {{duration}} with no activity, so monitors or wake-ups it scheduled will not report back. To wait longer, set CLAUDE_BG_WAIT_CEILING_MS (in milliseconds, 0 for no limit) in CloudCLI\'s environment and restart CloudCLI.',
+  });
 }
 
 type MessageComponentProps = {
@@ -342,6 +359,15 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
         >
           <RotateCcw className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
           <span>{describeRestartNotice(t, message.restartNotice)}</span>
+        </div>
+      ) : message.backgroundWaitNotice ? (
+        /* Said by CloudCLI, not the agent: it stopped waiting for this session's background work */
+        <div
+          className="flex w-full items-start gap-2 rounded-md border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200"
+          role="note"
+        >
+          <Hourglass className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
+          <span>{describeBackgroundWaitNotice(t, message.backgroundWaitNotice)}</span>
         </div>
       ) : message.compact ? (
         /* A compaction: one row, its numbers, and its summary folded into it */

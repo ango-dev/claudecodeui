@@ -15,6 +15,8 @@ export { assertEnabledProvider, enabledProviderSqlCondition } from './utils.js';
 export type { BackgroundTaskSummary, ClearedContextSegment, FetchHistoryOptions, FetchHistoryResult, NormalizedMessage, WorkflowAgentActivity } from './types.js';
 // Providers reads the restart notices the run-recovery module posts into a session's history.
 export type { SessionRestartNotice } from './types.js';
+// Providers stores, sends and reads back the notice that a Claude session stopped waiting for its background work.
+export type { SessionBackgroundWaitNotice } from './types.js';
 // Providers turns the plugin API's session and task stops into responses.
 export type { SessionStopResult } from './types.js';
 export { sliceTailPage } from './utils.js';

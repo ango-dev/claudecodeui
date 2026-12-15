@@ -652,6 +652,12 @@ export type NormalizedMessage = {
    * from the session's stored notices, never read from a provider transcript.
    */
   restartNotice?: SessionRestartNotice;
+  /**
+   * Set on the row saying CloudCLI stopped waiting for the session's
+   * background work. Built by the providers module from the session's stored
+   * notice, both live and in history, under the same id so a client keeps one.
+   */
+  backgroundWaitNotice?: SessionBackgroundWaitNotice;
   images?: unknown;
   /** Non-image files attached to a user turn after provider history normalization. */
   files?: unknown;
@@ -1016,6 +1022,20 @@ export type ProviderRuntimeContext = {
     setModel?(model?: string): Promise<void>;
     setPermissionMode?(mode: string): Promise<void>;
   };
+  /**
+   * Stores the notice that a session stopped waiting for its background work
+   * in the session's history, and returns the row to send live (the same row
+   * the history reads back, so a client keeps one copy), or null when it could
+   * not be stored. Production wires it to the providers module's notice
+   * service; leaving it unset (tests without a database) keeps the notice
+   * live-only.
+   */
+  postBackgroundWaitNotice?: (input: {
+    sessionId: string;
+    provider: LLMProvider;
+    silentForMs: number;
+    at: Date;
+  }) => NormalizedMessage | null;
 };
 
 export type ProviderRunFunction = (
@@ -2364,6 +2384,20 @@ export type InterruptedRunSkipReason = 'disabled' | 'crash_loop' | 'unavailable'
 export type SessionRestartNotice =
   | { outcome: 'resumed' }
   | { outcome: 'not_resumed'; reason: InterruptedRunSkipReason };
+
+/**
+ * What a session's background-wait notice says: CloudCLI stopped holding the
+ * session's Claude process open for background work nothing reports on
+ * (Monitor, ScheduleWakeup, CronCreate) after `silentForMs` milliseconds with
+ * no activity (CLAUDE_BG_WAIT_CEILING_MS), so that work will not report back.
+ * Written by the providers module's Claude runtime as a stored session notice
+ * and sent live as the same row; read back by the sessions service into the
+ * session's history as a row flagged `backgroundWaitNotice`, which the chat
+ * draws as a notice instead of an agent reply.
+ */
+export type SessionBackgroundWaitNotice = {
+  silentForMs: number;
+};
 
 // ---------------------------
 //----------------- MEMORY WATCHDOG TYPES ------------

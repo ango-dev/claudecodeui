@@ -12,9 +12,10 @@ export type SessionNoticeRow = {
 };
 
 /**
- * Used by the run-recovery module to put a restart notice into a session, and
- * by the providers module's sessions service to read a session's notices back
- * into its history.
+ * Used by the run-recovery module to put a restart notice into a session, by
+ * the providers module to put in a background-wait notice (the Claude
+ * runtime's idle ceiling ended a hold), and by the providers module's sessions
+ * service to read a session's notices back into its history.
  */
 export const sessionNoticesDb = {
   add(input: { sessionId: string; kind: string; detail: unknown; createdAt: Date }): SessionNoticeRow {

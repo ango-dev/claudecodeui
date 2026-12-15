@@ -409,6 +409,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
       compact: msg.compact,
       contextCleared: msg.contextCleared,
       restartNotice: msg.restartNotice,
+      backgroundWaitNotice: msg.backgroundWaitNotice,
       // Set by the provider only on an assistant reply, and only when it knows
       // which model produced it, so every other row simply carries undefined.
       model: msg.model,

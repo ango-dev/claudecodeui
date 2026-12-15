@@ -560,6 +560,11 @@
         "failed": "CloudCLI 在此会话运行期间重启。恢复失败；请发送消息以继续。"
       }
     },
+    "backgroundWaitNotice": {
+      "stoppedWaiting": "此会话已有 {{duration}} 没有任何活动，因此不再等待其后台工作，它安排的监控或唤醒将不会再回报结果。如需等待更久，请在 CloudCLI 的环境中设置 CLAUDE_BG_WAIT_CEILING_MS（单位为毫秒，0 表示不限制）并重启 CloudCLI。",
+      "minutes_other": "{{count}} 分钟",
+      "hours_other": "{{count}} 小时"
+    },
     "clearContext": "清空上下文",
     "clearContextConfirm": "清空此会话的上下文？聊天记录会保留，但下一条消息将不再携带之前的上下文。",
     "clearContextEmpty": "上下文已经是空的。",

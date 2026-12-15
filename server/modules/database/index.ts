@@ -28,7 +28,7 @@ export type {
 // and by Providers to forget a session's row when the session is deleted or its context cleared.
 export { inFlightRunsDb } from '@/modules/database/repositories/in-flight-runs.db.js';
 export type { InFlightRunRow } from '@/modules/database/repositories/in-flight-runs.db.js';
-// sessionNoticesDb: used by Run Recovery to post restart notices and by Providers to read them into history.
+// sessionNoticesDb: used by Run Recovery to post restart notices, and by Providers to post background-wait notices and read every notice into history.
 export { sessionNoticesDb } from '@/modules/database/repositories/session-notices.db.js';
 export { sessionsDb } from '@/modules/database/repositories/sessions.db.js';
 export { sessionPinsDb } from '@/modules/database/repositories/session-pins.db.js';

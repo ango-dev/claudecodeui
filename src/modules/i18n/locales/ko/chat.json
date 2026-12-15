@@ -493,6 +493,11 @@
         "failed": "이 세션이 작업하는 동안 CloudCLI가 다시 시작되었습니다. 재개하지 못했습니다. 계속하려면 메시지를 보내세요."
       }
     },
+    "backgroundWaitNotice": {
+      "stoppedWaiting": "이 세션은 {{duration}} 동안 활동이 없어 백그라운드 작업을 더 이상 기다리지 않습니다. 예약한 모니터나 웨이크업은 결과를 보고하지 않습니다. 더 오래 기다리려면 CloudCLI 환경에서 CLAUDE_BG_WAIT_CEILING_MS(밀리초 단위, 0은 제한 없음)를 설정하고 CloudCLI를 다시 시작하세요.",
+      "minutes_other": "{{count}}분",
+      "hours_other": "{{count}}시간"
+    },
     "clearContext": "컨텍스트 초기화",
     "clearContextConfirm": "이 세션의 컨텍스트를 초기화할까요? 대화 기록은 유지되며 다음 메시지는 초기화된 컨텍스트에서 처리됩니다.",
     "clearContextEmpty": "컨텍스트가 이미 비어 있습니다.",

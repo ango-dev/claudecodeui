@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { closeConnection, initializeDatabase, sessionNoticesDb, sessionsDb } from '@/modules/database/index.js';
 import { ClaudeSessionsProvider } from '@/modules/providers/list/claude/claude-sessions.provider.js';
 import { CLAUDE_PREDEFINED_MODELS } from '@/modules/providers/list/claude/claude-models.provider.js';
 import {
@@ -17,6 +18,8 @@ import {
   stopClaudeSDKTask,
   wouldClaudeSDKSendStopBackgroundWork,
 } from '@/modules/providers/list/claude/claude-runtime.provider.js';
+import { postBackgroundWaitNotice } from '@/modules/providers/services/background-wait-notice.service.js';
+import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import type { NormalizedMessage, ProviderRuntimeContext } from '@/shared/types.js';
 
 /**
@@ -104,6 +107,7 @@ function createScriptedQuery(): { createQuery: NonNullable<ProviderRuntimeContex
 
 async function withRun(
   runTest: (context: { script: Scripted; sent: NormalizedMessage[]; done: Promise<unknown> }) => Promise<void>,
+  contextOverrides: Partial<ProviderRuntimeContext> = {},
 ): Promise<void> {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-hold-'));
   const { createQuery, script } = createScriptedQuery();
@@ -117,6 +121,7 @@ async function withRun(
     normalizeMessage: (raw, sessionId) => sessions.normalizeMessage(raw, sessionId),
     isProviderInstalled: async () => true,
     createQuery,
+    ...contextOverrides,
   };
 
   try {
@@ -900,5 +905,99 @@ test('a hold with nothing tracked ends at the idle ceiling and says so in the ch
     await waitForImmediate(() => script.released());
     const notice = sent.find((message) => message.kind === 'error');
     assert.match(String(notice?.content), /CLAUDE_BG_WAIT_CEILING_MS/);
+  });
+});
+
+// Like waitForImmediate, but bounded by real elapsed time rather than a round
+// count: these runs also read and write a database, which can take more
+// rounds than that on a loaded machine. `performance.now` is not mocked.
+async function waitForImmediateWithin(condition: () => boolean, budgetMs = 10_000): Promise<void> {
+  const deadline = performance.now() + budgetMs;
+  while (!condition() && performance.now() < deadline) {
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+  }
+  assert.ok(condition(), 'condition never became true');
+}
+
+// The ceiling usually fires hours after anyone last looked, so its notice is
+// stored in the session's history as well as sent live, and the live row is
+// the stored one: a client that has it live recognises the history's copy.
+test('the idle ceiling\'s notice is stored in the session\'s history at the time it fired, under its live row\'s id', { concurrency: false }, async (t) => {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const databaseDirectory = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-hold-db-'));
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(databaseDirectory, 'auth.db');
+  await initializeDatabase();
+  try {
+    sessionsDb.createAppSession(SESSION_ID, 'claude', databaseDirectory);
+    const heldAt = Date.UTC(2026, 11, 15, 3, 0);
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: heldAt });
+
+    await withRun(async ({ script, sent }) => {
+      script.emit(init());
+      script.emit(toolUse('toolu_wake', 'ScheduleWakeup', { delaySeconds: 600, prompt: 'check the build' }));
+      script.emit(ack('toolu_wake', 'Wake-up scheduled', {}));
+      script.emit(result());
+      await waitForImmediateWithin(() => sent.some((message) => message.kind === 'complete'));
+
+      t.mock.timers.tick(BG_WAIT_CEILING_MS);
+      await waitForImmediateWithin(() => script.released());
+
+      // Written on release, dated when the ceiling fired.
+      const stored = sessionNoticesDb.listForSession(SESSION_ID);
+      assert.equal(stored.length, 1);
+      assert.equal(stored[0].kind, 'background_wait_released');
+      assert.deepEqual(JSON.parse(stored[0].detail), { silentForMs: BG_WAIT_CEILING_MS });
+      assert.equal(stored[0].created_at, new Date(heldAt + BG_WAIT_CEILING_MS).toISOString());
+
+      // Sent live once, as the stored row, and not also as the old error row.
+      const live = sent.filter((message) => message.backgroundWaitNotice);
+      assert.equal(live.length, 1);
+      assert.equal(live[0].id, `session_notice_${stored[0].id}`);
+      assert.deepEqual(live[0].backgroundWaitNotice, { silentForMs: BG_WAIT_CEILING_MS });
+      assert.equal(sent.some((message) => message.kind === 'error'), false, 'no second, live-only copy');
+
+      // Served in history after a reload: one row, the live row's id and text.
+      const history = await sessionsService.fetchHistory(SESSION_ID);
+      const served = history.messages.filter((message) => message.backgroundWaitNotice);
+      assert.equal(served.length, 1);
+      assert.equal(served[0].id, live[0].id);
+      assert.equal(served[0].timestamp, stored[0].created_at);
+      assert.equal(served[0].content, live[0].content);
+      assert.match(served[0].content ?? '', /stopped waiting for its background work after 6 hours with no activity/);
+      assert.match(served[0].content ?? '', /CLAUDE_BG_WAIT_CEILING_MS/);
+    }, { postBackgroundWaitNotice });
+  } finally {
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    await rm(databaseDirectory, { recursive: true, force: true });
+  }
+});
+
+test('a ceiling notice that cannot be stored is still sent live', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const attempts: Array<{ sessionId: string; silentForMs: number }> = [];
+  await withRun(async ({ script, sent }) => {
+    script.emit(init());
+    script.emit(toolUse('toolu_wake', 'ScheduleWakeup', { delaySeconds: 600, prompt: 'check the build' }));
+    script.emit(ack('toolu_wake', 'Wake-up scheduled', {}));
+    script.emit(result());
+    await waitForImmediateWithin(() => sent.some((message) => message.kind === 'complete'));
+
+    t.mock.timers.tick(BG_WAIT_CEILING_MS);
+    await waitForImmediateWithin(() => script.released());
+    assert.deepEqual(attempts, [{ sessionId: SESSION_ID, silentForMs: BG_WAIT_CEILING_MS }]);
+    const notices = sent.filter((message) => message.kind === 'error');
+    assert.equal(notices.length, 1);
+    assert.match(String(notices[0].content), /after 6 hours with no activity/);
+  }, {
+    postBackgroundWaitNotice: ({ sessionId, silentForMs }) => {
+      attempts.push({ sessionId, silentForMs });
+      return null;
+    },
   });
 });

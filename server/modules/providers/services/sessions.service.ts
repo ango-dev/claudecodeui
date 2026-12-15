@@ -5,6 +5,7 @@ import path from 'node:path';
 import { inFlightRunsDb, projectsDb, sessionNoticesDb, sessionPinsDb, sessionsDb } from '@/modules/database/index.js';
 import { broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
+import { readBackgroundWaitNoticeRow } from '@/modules/providers/services/background-wait-notice.service.js';
 import { listBusyClaudeCliSessions } from '@/modules/providers/services/claude-cli-liveness.service.js';
 import { providerCapabilitiesService } from '@/modules/providers/services/provider-capabilities.service.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
@@ -232,11 +233,19 @@ function readRestartNotice(detail: string): SessionRestartNotice | null {
 }
 
 /**
- * The notices CloudCLI posted into a session (today: that a restart cut it
- * off, see the run-recovery module), as history rows flagged for the chat.
+ * The notices CloudCLI posted into a session (that a restart cut it off, see
+ * the run-recovery module, or that it stopped waiting for its background
+ * work, see the background-wait notice service), as history rows flagged for
+ * the chat.
  */
 function readSessionNoticeRows(sessionId: string, provider: LLMProvider): NormalizedMessage[] {
   return sessionNoticesDb.listForSession(sessionId).flatMap((row) => {
+    // That the session stopped waiting for its background work (the Claude
+    // runtime's idle ceiling), under the id its live copy carried.
+    const backgroundWaitRow = readBackgroundWaitNoticeRow(row, sessionId, provider);
+    if (backgroundWaitRow) {
+      return [backgroundWaitRow];
+    }
     const notice = row.kind === 'restart' ? readRestartNotice(row.detail) : null;
     if (!notice) {
       return [];
