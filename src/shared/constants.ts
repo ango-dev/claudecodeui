@@ -292,3 +292,17 @@ export const PLUGIN_TRANSLATION_KEYS = {
   'glm-usage': 'glmUsagePlugin',
   'agent-monitor': 'agentMonitorPlugin',
 } as const;
+
+// ---------------------------
+
+//----------------- TRANSIENT SURFACE MOTION ------------
+
+/**
+ * How long a menu or popover takes to grow in, in milliseconds: the
+ * `--motion-base` duration of `.motion-popover` in src/index.css, which must
+ * stay equal to it. Work that a surface's opening sets off but that can wait
+ * (a request, the parsing of its reply) is held until this has passed, so it
+ * does not land on the main thread while the entrance plays. Read by
+ * `deferPastSurfaceEntrance` in src/shared/utils.ts.
+ */
+export const SURFACE_ENTRANCE_MS = 240;

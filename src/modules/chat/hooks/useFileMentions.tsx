@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, KeyboardEvent, RefObject, SetStateAction } from 'react';
 
 import { api } from '@/shared/api';
+import { deferPastSurfaceEntrance } from '@/shared/utils';
 import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
 import type { Project } from '@/shared/types';
 
@@ -123,16 +124,18 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
   // the list is refetched each time the `@` dropdown opens. The dropdown stays
   // open while the query is typed, so this is one request per `@`, not one per
   // keystroke, and the previous list stays visible until the response lands.
+  // The request waits until the dropdown has grown in: its reply is the whole
+  // tree, parsed, flattened and compared on the main thread, which in a large
+  // project took frames from the dropdown's entrance. A dropdown closed
+  // before then sends none.
   useEffect(() => {
-    const refreshProjectFiles = async () => {
-      if (!showFileDropdown || !projectId) {
-        return;
-      }
+    if (!showFileDropdown || !projectId) {
+      return undefined;
+    }
 
-      await loadProjectFiles(projectId);
-    };
-
-    refreshProjectFiles();
+    return deferPastSurfaceEntrance(() => {
+      void loadProjectFiles(projectId);
+    });
   }, [showFileDropdown, projectId, loadProjectFiles]);
 
   useEffect(() => {

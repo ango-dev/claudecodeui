@@ -63,10 +63,17 @@ export default function GitPanelHeader({
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const branchSearchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Focus the search box on open; drop any stale query on close.
+  // Focus the search box on open; drop any stale query on close. Not on a
+  // touch screen: there the focus raises the keyboard, which resizes the page
+  // while the dropdown is still growing in, and the list is picked from by
+  // tapping anyway. `preventScroll`: the box is in view, and scrolling it there
+  // would measure the page in the dropdown's first frame.
   useEffect(() => {
     if (showBranchDropdown) {
-      branchSearchInputRef.current?.focus();
+      const isTouch = window.matchMedia?.('(hover: none)').matches ?? false;
+      if (!isTouch) {
+        branchSearchInputRef.current?.focus({ preventScroll: true });
+      }
     } else {
       setBranchSearchQuery('');
     }

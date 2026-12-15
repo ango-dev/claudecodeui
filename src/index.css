@@ -1322,7 +1322,17 @@
      They animate the standalone `scale` and `translate` properties, not
      `transform`, so they compose with whatever transform a surface is
      positioned with (a centred dialog's -translate-x-1/2, a tooltip's inline
-     translate) and one class fits every surface of its kind.
+     translate) and one class fits every surface of its kind. WebKit runs
+     these on the compositor as it does `transform`: each becomes a Core
+     Animation animation of its own (RenderLayerBacking::startAnimation), and
+     the spring's overshoot stays per keyframe, where Core Animation keeps it.
+
+     What WebKit cannot do is keep one of them accelerated beside another
+     effect on the same element that it cannot accelerate: then the whole
+     stack runs on the main thread (KeyframeEffectStack::allowsAcceleration).
+     So no transition or other animation goes on a surface itself, and work
+     an opening sets off is kept out of its first frames (see
+     `deferPastSurfaceEntrance` in src/shared/utils.ts).
 
      Leaving: `useExitMotion` leaves an inert copy marked `data-motion-exit`
      where a closed surface was; the rules under "Exits" below play it out. */
@@ -1421,6 +1431,22 @@
     }
   }
 
+  /* A frosted surface that also moves in (`motion-dialog` with a backdrop
+     blur): the blur waits until it has landed. A backdrop filter samples what
+     is behind it, so on a layer that scales and fades the whole surface is
+     re-sampled and re-blurred on every frame of the entrance, a full-size
+     offscreen pass per frame on an iPad's compositor. Until then the surface
+     shows its own translucent fill, which is nearly opaque wherever this is
+     used. `markMotionSettled` (src/shared/utils.ts) marks the landing. The
+     copy that plays a closed surface's exit (it keeps that mark) fades out
+     unblurred for the same reason. */
+  .motion-glass:not([data-motion-settled]),
+  [data-motion-exit] .motion-glass,
+  .motion-glass[data-motion-exit] {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
   /* Things that arrive in the flow: a new message, a notice, a queued card. */
   .motion-rise {
     animation: motion-rise var(--motion-base) var(--motion-ease) backwards;
@@ -1471,6 +1497,23 @@
      draw across the join. */
   [data-slot="prompt-input-box"] {
     transition: border-color var(--motion-base) var(--motion-ease), box-shadow var(--motion-base) var(--motion-ease);
+  }
+
+  /* On a touch screen a tap on a composer menu's button takes the focus off
+     the message box, so the halo would fade out in the same frames as the
+     menu grows in. A box-shadow cannot be animated on the compositor: WebKit
+     repaints the whole box on the main thread for each frame of it, beside
+     the menu's own first frames. There the focus change is immediate, as on
+     the platform's own text fields. The queue card above follows the box's
+     border colour (with the colour transition every div has), and the
+     textarea's outline changes with its focus (with the `transition: all`
+     every form control has), so both go at once too. */
+  @media (hover: none) {
+    [data-slot="prompt-input-box"],
+    [data-slot="prompt-input-box"] textarea,
+    [data-slot="queued-attached"] {
+      transition: none;
+    }
   }
 
   .chat-composer-shell:not(:has([data-slot="queued-attached"], .chat-activity-tab)) [data-slot="prompt-input-box"]:focus-within:not(.chat-input-expanded) {

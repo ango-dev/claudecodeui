@@ -154,13 +154,14 @@ export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps
 
       document.addEventListener('keydown', handleKeyDown, true);
 
-      // Prevent body scroll
-      const prev = document.body.style.overflow;
-      document.body.style.overflow = 'hidden';
+      // No scroll lock: html and body never scroll (src/index.css clips both),
+      // so there is nothing to lock. Writing `overflow` on <body> anyway
+      // restyled it and made the browser work out the viewport's overflow and
+      // scrollbars again (body's overflow is propagated to the viewport), in
+      // the very frame the dialog starts to animate in, and again on close.
 
       return () => {
         document.removeEventListener('keydown', handleKeyDown, true);
-        document.body.style.overflow = prev;
       };
     }, [open, onOpenChange, onEscapeKeyDown]);
 

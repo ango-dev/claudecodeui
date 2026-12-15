@@ -85,16 +85,32 @@ export function useComposerMenuAnchor(
       triggerRef.current?.focus();
     };
 
+    // Scrolling anywhere (a streaming transcript scrolls on every token) and
+    // resizing re-measure the trigger once per frame at most, in the frame's
+    // own animation callback: measured in each event, the page was laid out
+    // again for every one of them, the menu's opening frames included.
+    let anchorFrame = 0;
+    const scheduleAnchorUpdate = () => {
+      if (anchorFrame) {
+        return;
+      }
+      anchorFrame = window.requestAnimationFrame(() => {
+        anchorFrame = 0;
+        updateAnchor();
+      });
+    };
+
     document.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('resize', updateAnchor);
-    window.addEventListener('scroll', updateAnchor, true);
+    window.addEventListener('resize', scheduleAnchorUpdate);
+    window.addEventListener('scroll', scheduleAnchorUpdate, true);
     window.addEventListener('keydown', handleKeyDown, { capture: true });
     updateAnchor();
 
     return () => {
+      window.cancelAnimationFrame(anchorFrame);
       document.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('resize', updateAnchor);
-      window.removeEventListener('scroll', updateAnchor, true);
+      window.removeEventListener('resize', scheduleAnchorUpdate);
+      window.removeEventListener('scroll', scheduleAnchorUpdate, true);
       window.removeEventListener('keydown', handleKeyDown, { capture: true });
     };
   }, [isOpen, onClose, updateAnchor, flyoutRef]);

@@ -75,8 +75,12 @@ export const BashCommandDisplay: React.FC<BashCommandDisplayProps> = ({
 
   return (
     <div
+      // No backdrop blur: behind the card is the transcript's flat background,
+      // so a blur showed nothing, yet each card was a backdrop layer that WebKit
+      // re-sampled whenever a menu animated over the transcript. Only the
+      // colours and shadow that change are transitioned, not `all`.
       className={cn(
-        'group/cmd overflow-hidden rounded-lg border bg-muted/40 backdrop-blur-sm transition-all duration-200',
+        'group/cmd overflow-hidden rounded-lg border bg-muted/40 transition-[background-color,border-color,box-shadow] duration-200',
         isError ? 'border-red-500/30' : 'border-border/60',
         hasOutput && !open && 'hover:border-border hover:bg-muted/60',
         open && 'bg-muted/50 shadow-sm',

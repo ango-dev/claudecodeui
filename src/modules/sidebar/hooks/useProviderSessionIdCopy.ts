@@ -1,8 +1,8 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 
 import { api } from '@/shared/api';
-import { copyTextToClipboard } from '@/shared/utils';
+import { copyTextToClipboard, deferPastSurfaceEntrance } from '@/shared/utils';
 
 type CopyState = 'loading' | 'idle' | 'copying' | 'copied' | 'error';
 
@@ -14,6 +14,12 @@ type CopyState = 'loading' | 'idle' | 'copying' | 'copied' | 'error';
  * the menu closes so a stale id is never copied. Requests carry a sequence so a
  * reply that arrives after the menu moved on is discarded.
  *
+ * The request itself waits until the menu has grown in: its reply re-renders
+ * the menu's rows, and a reply from a nearby server lands well inside the
+ * entrance, repainting the menu in the frames that make it appear. The row
+ * reads "Loading…" from the first frame, so nothing in the menu changes until
+ * the entrance is over.
+ *
  * `setOptionsOpen` and `reset` are stable for a given session: ActionMenu takes
  * the former as `onOpenChange` and depends on it in two document-listener
  * effects, which would otherwise be torn down and rebuilt on every keystroke.
@@ -22,6 +28,8 @@ export function useProviderSessionIdCopy(sessionId: string, providerLabel: strin
   const [copyState, setCopyState] = useState<CopyState>('idle');
   const [providerSessionId, setProviderSessionId] = useState<string | null>(null);
   const requestRef = useRef(0);
+  // Cancels the request still waiting for the menu's entrance to end.
+  const cancelPendingLoadRef = useRef<(() => void) | null>(null);
 
   const load = useCallback(async () => {
     const requestId = ++requestRef.current;
@@ -51,13 +59,22 @@ export function useProviderSessionIdCopy(sessionId: string, providerLabel: strin
   }, []);
 
   const setOptionsOpen = useCallback((open: boolean) => {
+    cancelPendingLoadRef.current?.();
+    cancelPendingLoadRef.current = null;
     if (open) {
       setProviderSessionId(null);
-      void load();
+      setCopyState('loading');
+      cancelPendingLoadRef.current = deferPastSurfaceEntrance(() => {
+        cancelPendingLoadRef.current = null;
+        void load();
+      });
     } else {
       reset();
     }
   }, [load, reset]);
+
+  // A row removed while its menu was opening sends no request.
+  useEffect(() => () => cancelPendingLoadRef.current?.(), []);
 
   const copy = useCallback(async () => {
     if (!providerSessionId) {

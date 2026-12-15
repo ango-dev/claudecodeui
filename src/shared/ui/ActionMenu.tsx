@@ -149,7 +149,9 @@ export function ActionMenu({
       if (focusMenuOnOpenRef.current) {
         const menu = menuRef.current;
         const firstItem = menu?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])');
-        (firstItem ?? menu)?.focus();
+        // `preventScroll`: the menu is placed in view; scrolling it there
+        // would measure the page in the frame the menu first appears.
+        (firstItem ?? menu)?.focus({ preventScroll: true });
       }
       return;
     }

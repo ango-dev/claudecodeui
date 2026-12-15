@@ -335,7 +335,8 @@ test('title and message search results share one pin from their "⋯" menus with
 
   // Only pinning and the session id: the session's own row keeps every edit.
   await openOptions(result.sessionTitle, messageRegion);
-  assert.deepEqual(screen.getAllByRole('menuitem').map((item) => item.textContent), ['Pin', 'Copy Codex session ID']);
+  // The session id is fetched once the menu has grown in, so it reads as loading first.
+  await waitFor(() => assert.deepEqual(screen.getAllByRole('menuitem').map((item) => item.textContent), ['Pin', 'Copy Codex session ID']));
   await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }); });
   await choosePinItem(result.sessionTitle, 'Pin', messageRegion);
   await waitFor(() => assert.deepEqual(pinGlyphs(), [1, 1]));

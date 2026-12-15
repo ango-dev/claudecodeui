@@ -103,7 +103,8 @@ export default function PastedTextAttachment({
       <button
         type="button"
         onClick={onRemove}
-        className="absolute -right-1.5 -top-1.5 rounded-full border border-border/40 bg-background/90 p-1 text-foreground shadow-sm backdrop-blur transition-opacity hover:bg-background focus:opacity-100 touch:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+        // No backdrop blur, as on ComposerAttachment's remove button.
+        className="absolute -right-1.5 -top-1.5 rounded-full border border-border/40 bg-background/90 p-1 text-foreground shadow-sm transition-opacity hover:bg-background focus:opacity-100 touch:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
         aria-label={removeLabel}
         title={removeLabel}
       >

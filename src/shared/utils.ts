@@ -1,8 +1,9 @@
 import { clsx, type ClassValue } from 'clsx';
+import type { AnimationEvent } from 'react';
 import type { i18n as I18n } from 'i18next';
 import { twMerge } from 'tailwind-merge';
 
-import { PLUGIN_TRANSLATION_KEYS } from '@/shared/constants';
+import { PLUGIN_TRANSLATION_KEYS, SURFACE_ENTRANCE_MS } from '@/shared/constants';
 import type { PastedText, Plugin, Project, ProjectSession, QueuedDraft, SlashCommand } from '@/shared/types';
 
 //----------------- DEPLOYMENT MODE ------------
@@ -592,4 +593,52 @@ export function onConnectionResumeSignal(onResume: (reason: 'online' | 'visible'
     window.removeEventListener('pageshow', handlePageShow);
     window.removeEventListener('focus', handleFocus);
   };
+}
+
+// ---------------------------
+
+//----------------- TRANSIENT SURFACE MOTION ------------
+
+/**
+ * Runs `callback` once a menu or popover that has just opened has finished
+ * growing in (SURFACE_ENTRANCE_MS), or at once where motion is reduced and
+ * there is no entrance to wait for. Returns a function that cancels it.
+ *
+ * For work an opening sets off but that the surface can show a moment later:
+ * a request whose reply re-renders the menu, or a refetch whose reply has to
+ * be parsed. Done during the entrance, it competes on the main thread with
+ * the frames that create, paint and commit the surface's layer, and a reply
+ * that changes the menu repaints that layer while it animates.
+ *
+ * Used by the sidebar (a session's provider id) and chat (the `@` file list)
+ * modules.
+ */
+export function deferPastSurfaceEntrance(callback: () => void): () => void {
+  const reducedMotion = typeof window !== 'undefined'
+    && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+  if (reducedMotion) {
+    callback();
+    return () => {};
+  }
+  const timer = window.setTimeout(callback, SURFACE_ENTRANCE_MS);
+  return () => window.clearTimeout(timer);
+}
+
+/**
+ * `onAnimationEnd` handler for a surface marked `motion-glass` (see
+ * src/index.css): once the surface's own entrance has ended it is marked
+ * `data-motion-settled`, and only then does its backdrop blur apply. A blur
+ * on a surface that scales or fades has to be re-sampled from the page behind
+ * it and re-blurred on every frame of the movement; on a still surface it is
+ * redone only when what is behind it changes. The attribute is set on the element
+ * directly, so settling costs no React render. Animations of its children
+ * bubble here too and are ignored.
+ *
+ * Used by the auth and onboarding modules for their cards and by the chat
+ * module for the command-result dialog.
+ */
+export function markMotionSettled(event: AnimationEvent<HTMLElement>): void {
+  if (event.target === event.currentTarget) {
+    event.currentTarget.setAttribute('data-motion-settled', '');
+  }
 }

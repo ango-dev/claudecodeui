@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Copy, Download, FileText, FolderPlus, Pencil, RefreshCw, Trash2, Upload, type LucideIcon } from 'lucide-react';
 
@@ -277,7 +278,13 @@ export default function FileContextMenu({
         {children}
       </div>
 
-      {isMenuOpen && (
+      {/* In a portal, as ActionMenu's context menus are. Rendered in the row,
+          the fixed menu was a descendant of the tree's scroll container,
+          which WebKit composites as a scroller of its own on an iPad, so the
+          menu's animated layer had to be kept placed against that scroller
+          while it grew in, and anything that later contained it (a transform
+          on a panel) would have clipped and moved it. */}
+      {isMenuOpen && createPortal(
         <PopoverSurface
           ref={menuRef}
           // Opens at the pointer.
@@ -323,7 +330,8 @@ export default function FileContextMenu({
               </Fragment>
             ))
           )}
-        </PopoverSurface>
+        </PopoverSurface>,
+        document.body,
       )}
     </>
   );

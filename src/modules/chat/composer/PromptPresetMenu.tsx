@@ -100,7 +100,9 @@ function PromptPresetMenu({ projectId, hasMessage, readMessage, onInsert }: Prom
     if (!menu) return;
     const isTouch = window.matchMedia?.('(hover: none)').matches ?? false;
     const search = isTouch ? null : menu.querySelector<HTMLElement>('[data-preset-search]');
-    (search ?? menu.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])'))?.focus();
+    // `preventScroll`: the menu is fixed and in view; scrolling to the row
+    // would measure the page in the frame the menu first appears.
+    (search ?? menu.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])'))?.focus({ preventScroll: true });
   }, [isOpen, menuRef]);
 
   const pick = (preset: PromptPreset) => {

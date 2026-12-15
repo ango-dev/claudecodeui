@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import type { LLMProvider } from '@/shared/types';
 import { api, readApiErrorMessage } from '@/shared/api';
+import { markMotionSettled } from '@/shared/utils';
 import { ProviderLoginModal, useProviderAuthStatus } from '@/modules/provider-auth';
 import AgentConnectionsStep from '@/modules/onboarding/AgentConnectionsStep';
 import GitConfigurationStep from '@/modules/onboarding/GitConfigurationStep';
@@ -164,7 +165,10 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
           <div className="w-full py-6">
           <OnboardingStepProgress currentStep={currentStep} />
 
-          <div className="motion-dialog rounded-2xl border border-border/70 bg-card/90 p-6 shadow-[0_24px_60px_-20px_hsl(var(--foreground)/0.18)] ring-1 ring-foreground/5 backdrop-blur-xl">
+          {/* Frosted once it has landed (`motion-glass`, see src/index.css). */}
+          <div
+            onAnimationEnd={markMotionSettled}
+            className="motion-dialog motion-glass rounded-2xl border border-border/70 bg-card/90 p-6 shadow-[0_24px_60px_-20px_hsl(var(--foreground)/0.18)] ring-1 ring-foreground/5 backdrop-blur-xl">
             {currentStep === 0 ? (
               <GitConfigurationStep
                 gitName={gitName}
