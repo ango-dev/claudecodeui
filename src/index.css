@@ -1406,6 +1406,10 @@
   .motion-toast[data-motion-exit] {
     animation-name: motion-toast-out !important;
   }
+  /* Not a copy: the disclosure's own body, held in the flow for the exit. */
+  .motion-disclosure[data-motion-exit] {
+    animation-name: motion-disclosure-out !important;
+  }
   [data-motion-exit] .motion-dialog {
     animation: motion-dialog-out var(--motion-exit) var(--motion-ease-exit) forwards !important;
   }
@@ -1481,6 +1485,63 @@
   .motion-stagger > :nth-child(3) { animation-delay: 90ms; }
   .motion-stagger > :nth-child(4) { animation-delay: 135ms; }
   .motion-stagger > :nth-child(n + 5) { animation-delay: 180ms; }
+
+  /* ── Disclosures in the flow ──
+     A body opened under its header in the transcript (a group of commands, a
+     tool's output, a thinking block, an agent's timeline), shown by the shared
+     DisclosureBody primitive (src/shared/ui/DisclosureBody.tsx), which sets
+     the attributes below only for a change the user made with the toggle.
+
+     The body takes its full height in one step. Growing it instead (height,
+     max-height, grid-template-rows) would lay out the whole transcript on
+     every frame, on the main thread: a long chat on an iPad drops frames
+     doing that, and the scroll anchoring under the transcript has to chase
+     it. What moves is what was revealed: its rows fade in and slide down out
+     of the header, one after another, by transform and opacity only, so the
+     compositor plays them. The text below the disclosure moves at once; with
+     the rows unfolding into the space it left, that step reads as the body
+     opening rather than as a jump.
+
+     Opening: `data-motion-entering`, for the length of the entrance. Only the
+     first few rows are staggered; past eight rows the body moves as one
+     layer, so a long group does not put dozens of layers on the compositor.
+     Closing: the body stays where it was, marked `data-motion-exit` (so the
+     exit rules below apply to it as to a copy), fades and lifts, and only
+     then is hidden, so the height changes once, after the fade. */
+  .motion-disclosure[data-motion-entering] > * {
+    animation:
+      motion-disclosure-in var(--motion-base) var(--motion-spring) backwards,
+      motion-fade var(--motion-fast) ease-out backwards;
+  }
+  /* A later row starts later but lands with the first: a row's slide ends by
+     dropping its `translate`, which stops it being a containing block, and
+     that takes a layout of the transcript. One landing is one layout, not
+     one per row. */
+  .motion-disclosure[data-motion-entering] > :nth-child(2) {
+    animation-delay: 30ms;
+    animation-duration: calc(var(--motion-base) - 30ms), var(--motion-fast);
+  }
+  .motion-disclosure[data-motion-entering] > :nth-child(3) {
+    animation-delay: 60ms;
+    animation-duration: calc(var(--motion-base) - 60ms), var(--motion-fast);
+  }
+  .motion-disclosure[data-motion-entering] > :nth-child(n + 4) {
+    animation-delay: 90ms;
+    animation-duration: calc(var(--motion-base) - 90ms), var(--motion-fast);
+  }
+  .motion-disclosure[data-motion-entering]:has(> :nth-child(9)) {
+    animation:
+      motion-disclosure-in var(--motion-base) var(--motion-spring) backwards,
+      motion-fade var(--motion-fast) ease-out backwards;
+  }
+  .motion-disclosure[data-motion-entering]:has(> :nth-child(9)) > * {
+    animation: none;
+  }
+  /* A closed body that stays mounted is hidden; no display utility on it may
+     bring it back. */
+  .motion-disclosure[hidden] {
+    display: none !important;
+  }
 
   /* Press feedback: the control gives slightly under the pointer or finger.
      The standalone `scale` property composes with any transform utility the
@@ -1622,6 +1683,15 @@
 
   @keyframes motion-fade {
     from { opacity: 0; }
+  }
+
+  /* Out from under the header; `.motion-disclosure` fades with `motion-fade` beside it. */
+  @keyframes motion-disclosure-in {
+    from { translate: 0 -6px; }
+  }
+
+  @keyframes motion-disclosure-out {
+    to { opacity: 0; translate: 0 -4px; }
   }
 
   @keyframes motion-chip {

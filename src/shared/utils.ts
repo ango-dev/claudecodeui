@@ -642,3 +642,17 @@ export function markMotionSettled(event: AnimationEvent<HTMLElement>): void {
     event.currentTarget.setAttribute('data-motion-settled', '');
   }
 }
+
+/**
+ * Whether a motion that has to be waited out (an exit that keeps something on
+ * screen until its animation ends) can play here: not where the user asked
+ * for reduced motion, and not where no animations run at all (the test DOM),
+ * since nothing would ever report the end. Reads no layout.
+ *
+ * Used by the shared useExitMotion hook and DisclosureBody primitive.
+ */
+export function canPlayMotion(): boolean {
+  return typeof window !== 'undefined'
+    && typeof Element.prototype.getAnimations === 'function'
+    && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}

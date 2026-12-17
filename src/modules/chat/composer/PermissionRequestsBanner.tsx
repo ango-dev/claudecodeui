@@ -8,6 +8,7 @@ import { getClaudeSettings } from '@/modules/chat/utils/chatStorage';
 import { getPermissionPanel, registerPermissionPanel } from '@/modules/chat/tools/configs/permissionPanelRegistry';
 import { AskUserQuestionPanel } from '@/modules/chat/tools/InteractiveRenderers/AskUserQuestionPanel';
 import { McpElicitationPanel } from '@/modules/chat/tools/InteractiveRenderers/McpElicitationPanel';
+import { TranscriptDetails } from '@/modules/chat/transcript/TranscriptDetails';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
 import {
   Confirmation,
@@ -136,14 +137,15 @@ export default function PermissionRequestsBanner({
             </ConfirmationTitle>
 
             {rawInput && (
-              <details className="mt-2">
-                <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
-                  View tool input
-                </summary>
+              <TranscriptDetails
+                className="mt-2"
+                summaryClassName="text-xs text-muted-foreground hover:text-foreground"
+                summary="View tool input"
+              >
                 <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/50 p-2 text-xs text-muted-foreground">
                   {rawInput}
                 </pre>
-              </details>
+              </TranscriptDetails>
             )}
 
             <ConfirmationActions>

@@ -3,6 +3,7 @@ import { Bot, ChevronRight, CircleAlert, CircleCheck, CircleDashed } from 'lucid
 
 import type { DiffLine, LiveTaskStatus, Project, SubagentActivity, SubagentInfo, ToolResult } from '@/shared/types';
 import { cn } from '@/shared/utils';
+import { DisclosureBody } from '@/shared/ui';
 import { SubagentTimeline } from '@/modules/chat/tools/SubagentTimeline';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import { MarkdownContent } from '@/modules/chat/tools/ContentRenderers/MarkdownContent';
@@ -69,9 +70,10 @@ const STATUS_STYLES: Record<SubagentInfo['status'], string> = {
  * subagent — Claude's `Agent`/`Task` and Codex's `spawn_agent` both normalize
  * to the same shape, so both render through this one panel.
  *
- * The timeline is mounted only while the panel is open. The shared Collapsible
- * keeps its children mounted when closed, which for an agent that ran a
- * hundred tools would mean a hundred tool renderers on a collapsed row.
+ * The timeline is mounted only while the panel is open (and for the moment
+ * its close takes to fade out). The shared Collapsible keeps its children
+ * mounted when closed, which for an agent that ran a hundred tools would mean
+ * a hundred tool renderers on a collapsed row.
  */
 export const SubagentPanel = memo(({
   toolInput,
@@ -160,35 +162,33 @@ export const SubagentPanel = memo(({
         </span>
       </button>
 
-      {showTimeline && (
-        <div className="mt-1.5 space-y-2 pl-[18px]">
-          {subagent?.model && (
-            <div className="text-[10px] uppercase tracking-wide text-muted-foreground/50">{subagent.model}</div>
-          )}
+      <DisclosureBody open={showTimeline} className="mt-1.5 space-y-2 pl-[18px]">
+        {subagent?.model && (
+          <div className="text-[10px] uppercase tracking-wide text-muted-foreground/50">{subagent.model}</div>
+        )}
 
-          {prompt && (
-            <div className="rounded border border-border/40 bg-muted/40 p-2 text-xs text-muted-foreground">
-              <div className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground/60">Task</div>
-              <div className="line-clamp-6 whitespace-pre-wrap break-words">{prompt}</div>
-            </div>
-          )}
+        {prompt && (
+          <div className="rounded border border-border/40 bg-muted/40 p-2 text-xs text-muted-foreground">
+            <div className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground/60">Task</div>
+            <div className="line-clamp-6 whitespace-pre-wrap break-words">{prompt}</div>
+          </div>
+        )}
 
-          <SubagentTimeline
-            activity={entries}
-            activityCount={subagent?.activityCount}
-            onFileOpen={onFileOpen}
-            createDiff={createDiff}
-            selectedProject={selectedProject}
-          />
+        <SubagentTimeline
+          activity={entries}
+          activityCount={subagent?.activityCount}
+          onFileOpen={onFileOpen}
+          createDiff={createDiff}
+          selectedProject={selectedProject}
+        />
 
-          {resultText && (
-            <div className="rounded border border-border/40 bg-muted/30 p-2">
-              <div className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground/60">Result</div>
-              <MarkdownContent content={resultText} className="prose prose-sm max-w-none dark:prose-invert" />
-            </div>
-          )}
-        </div>
-      )}
+        {resultText && (
+          <div className="rounded border border-border/40 bg-muted/30 p-2">
+            <div className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground/60">Result</div>
+            <MarkdownContent content={resultText} className="prose prose-sm max-w-none dark:prose-invert" />
+          </div>
+        )}
+      </DisclosureBody>
     </div>
   );
 });

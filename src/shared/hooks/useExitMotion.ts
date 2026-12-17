@@ -1,6 +1,8 @@
 import { useCallback, useRef } from 'react';
 import type { MutableRefObject, Ref, RefCallback } from 'react';
 
+import { canPlayMotion } from '@/shared/utils';
+
 /** Marks the stand-in that plays a closed surface's exit; styled in src/index.css. */
 const EXIT_ATTRIBUTE = 'data-motion-exit';
 
@@ -35,13 +37,6 @@ function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
   } else if (ref) {
     (ref as MutableRefObject<T | null>).current = value;
   }
-}
-
-function exitMotionIsAvailable() {
-  return typeof window !== 'undefined'
-    // Where no animations run (the test DOM), there is no exit to play.
-    && typeof Element.prototype.getAnimations === 'function'
-    && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 }
 
 /** Where `element` sits under `surface`, as child indexes, so its copy can be found in a clone. */
@@ -156,7 +151,7 @@ export function useExitMotion<T extends HTMLElement>(forwardedRef?: Ref<T>): Ref
 
     stopScrollTrackingRef.current?.();
     stopScrollTrackingRef.current = null;
-    if (!surface || !exitMotionIsAvailable() || !surface.matches(EXIT_CLASS_SELECTOR)) {
+    if (!surface || !canPlayMotion() || !surface.matches(EXIT_CLASS_SELECTOR)) {
       return;
     }
     if (performance.now() - attachedAtRef.current < ARRIVAL_MS) {

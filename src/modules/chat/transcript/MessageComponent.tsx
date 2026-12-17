@@ -10,6 +10,7 @@ import { ToolRenderer, ToolErrorDisplay, SubagentPanel, WorkflowPanel, shouldHid
 import { ActionMenu, LLMProviderLogo, Shimmer } from '@/shared/ui';
 import { convertMarkdownToPlainText, copyTextToClipboard } from '@/shared/utils';
 import { Reasoning, ReasoningContent, ReasoningTrigger } from '@/modules/chat/transcript/Reasoning';
+import { TranscriptDetails } from '@/modules/chat/transcript/TranscriptDetails';
 import ChatMessageImages from '@/modules/chat/transcript/ChatMessageImages';
 import ChatMessageFiles from '@/modules/chat/transcript/ChatMessageFiles';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
@@ -387,16 +388,17 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             </span>
           </div>
           {message.compactSummary && (
-            <details className="ml-3.5 mt-0.5">
-              <summary className="cursor-pointer text-xs text-gray-500 hover:text-foreground dark:text-gray-400">
-                {t('chat:misc.compactionSummary', 'full summary')}
-              </summary>
+            <TranscriptDetails
+              className="ml-3.5 mt-0.5"
+              summaryClassName="text-xs text-gray-500 hover:text-foreground dark:text-gray-400"
+              summary={t('chat:misc.compactionSummary', 'full summary')}
+            >
               <div className="mt-1">
                 <Markdown className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert">
                   {message.compactSummary}
                 </Markdown>
               </div>
-            </details>
+            </TranscriptDetails>
           )}
         </div>
       ) : message.isTaskNotification ? (

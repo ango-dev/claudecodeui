@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 
 import { cn } from '@/shared/utils';
+import { DisclosureBody } from '@/shared/ui';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
 
 type ToolErrorDisplayProps = {
@@ -86,13 +87,14 @@ export const ToolErrorDisplay: React.FC<ToolErrorDisplayProps> = ({ content, lab
         )}
       </div>
 
-      {open && hasContent && (
-        <div className={cn('settings-content-enter border-t px-3 py-2 text-sm', stopped ? 'border-border/60 text-foreground' : 'border-red-500/20 text-red-900 dark:text-red-100')}>
-          <Markdown className={cn('prose prose-sm max-w-none font-serif dark:prose-invert', !stopped && 'prose-red')}>
-            {trimmedContent}
-          </Markdown>
-        </div>
-      )}
+      <DisclosureBody
+        open={open && hasContent}
+        className={cn('border-t px-3 py-2 text-sm', stopped ? 'border-border/60 text-foreground' : 'border-red-500/20 text-red-900 dark:text-red-100')}
+      >
+        <Markdown className={cn('prose prose-sm max-w-none font-serif dark:prose-invert', !stopped && 'prose-red')}>
+          {trimmedContent}
+        </Markdown>
+      </DisclosureBody>
     </div>
   );
 };

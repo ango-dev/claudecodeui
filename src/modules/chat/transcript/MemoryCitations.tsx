@@ -3,6 +3,7 @@ import { BookMarked, ChevronRight } from 'lucide-react';
 
 import type { MemoryCitation } from '@/shared/types';
 import { cn } from '@/shared/utils';
+import { DisclosureBody } from '@/shared/ui';
 
 /**
  * Footnote listing the stored memory an assistant reply drew on.
@@ -37,8 +38,8 @@ export const MemoryCitations = memo(({ citations }: { citations: MemoryCitation[
         <ChevronRight className={cn('h-3 w-3 flex-shrink-0 transition-transform duration-150', isOpen && 'rotate-90')} />
       </button>
 
-      {isOpen && (
-        <ul className="motion-collapse mt-1 space-y-1 border-l border-border/60 pl-2.5">
+      <DisclosureBody open={isOpen}>
+        <ul className="mt-1 space-y-1 border-l border-border/60 pl-2.5">
           {citations.map((citation) => (
             <li key={citation.source} className="text-[11px] leading-snug">
               <span className="font-mono text-muted-foreground">{citation.source}</span>
@@ -48,7 +49,7 @@ export const MemoryCitations = memo(({ citations }: { citations: MemoryCitation[
             </li>
           ))}
         </ul>
-      )}
+      </DisclosureBody>
     </div>
   );
 });

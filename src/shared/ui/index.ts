@@ -26,6 +26,7 @@ export { Card, CardHeader, CardTitle, CardContent, CardFooter } from '@/shared/u
 export { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/shared/ui/Collapsible';
 export { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from '@/shared/ui/Command';
 export { Dialog, DialogTrigger, DialogContent, DialogTitle } from '@/shared/ui/Dialog';
+export { DisclosureBody } from '@/shared/ui/DisclosureBody';
 export { Input } from '@/shared/ui/Input';
 export { LazyPanel } from '@/shared/ui/LazyPanel';
 export { LLMProviderLogo } from '@/shared/ui/LLMProviderLogo';

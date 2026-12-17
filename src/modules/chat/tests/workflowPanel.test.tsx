@@ -184,9 +184,13 @@ describe('a workflow card', () => {
     expect(code?.textContent).toContain('"area": "src/modules/chat"');
 
     // The script is there but folded away.
-    const scriptDetails = screen.getByText('Script').closest('details');
-    expect(scriptDetails?.open).toBe(false);
-    expect(scriptDetails?.textContent).toContain('export const meta');
+    // On screen it is the transcript's shared disclosure, not a native
+    // <details>: kept mounted while closed, but hidden.
+    const scriptToggle = screen.getByText('Script').closest('button');
+    expect(scriptToggle?.getAttribute('aria-expanded')).toBe('false');
+    const scriptBody = scriptToggle?.nextElementSibling as HTMLElement | null;
+    expect(scriptBody?.hidden).toBe(true);
+    expect(scriptBody?.textContent).toContain('export const meta');
   });
 
   it('shows a run whose process ended before it reported as having no result', () => {

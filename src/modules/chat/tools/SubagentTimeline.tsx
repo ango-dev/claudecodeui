@@ -3,6 +3,7 @@ import { Brain, MessageSquareText } from 'lucide-react';
 
 import type { DiffLine, Project, SubagentActivity } from '@/shared/types';
 import { cn } from '@/shared/utils';
+import { DisclosureBody } from '@/shared/ui';
 import { ToolRenderer } from '@/modules/chat/tools/ToolRenderer';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 
@@ -21,6 +22,9 @@ type SubagentTimelineProps = {
  * otherwise mount hundreds of tool renderers the moment it is opened.
  */
 const INITIALLY_RENDERED_ACTIVITIES = 25;
+
+/** How many more entries each "show more" step draws. */
+const SHOW_MORE_STEP = INITIALLY_RENDERED_ACTIVITIES * 4;
 
 /** One prose or reasoning entry from the agent's own narration. */
 const SubagentNote = memo(({ activity }: { activity: SubagentActivity }) => {
@@ -65,29 +69,47 @@ export const SubagentTimeline = memo(({ activity, activityCount, onFileOpen, cre
   const visibleEntries = activity.slice(0, effectiveRenderLimit);
   const hiddenCount = activity.length - visibleEntries.length;
 
+  const renderEntry = (entry: SubagentActivity, index: number) => (
+    entry.kind === 'tool' ? (
+      // Rendered through the same router the main thread uses, so a
+      // subagent's shell command or diff looks exactly like one the
+      // top-level agent ran.
+      <ToolRenderer
+        key={entry.toolId ?? `activity-${index}`}
+        toolName={entry.toolName || 'UnknownTool'}
+        toolInput={entry.toolInput}
+        toolResult={entry.toolResult}
+        toolId={entry.toolId}
+        mode="input"
+        onFileOpen={onFileOpen}
+        createDiff={createDiff}
+        selectedProject={selectedProject}
+      />
+    ) : (
+      <SubagentNote key={`activity-${index}`} activity={entry} />
+    )
+  );
+
+  // The entries each "show more" step revealed, batch by batch: a batch
+  // arrives with the transcript's disclosure motion when the step mounts it,
+  // as a group of commands does when it is opened. An export has no steps.
+  const revealedBatchStarts: number[] = [];
+  if (!isExporting) {
+    for (let start = INITIALLY_RENDERED_ACTIVITIES; start < visibleEntries.length; start += SHOW_MORE_STEP) {
+      revealedBatchStarts.push(start);
+    }
+  }
+  const firstBatchEnd = revealedBatchStarts[0] ?? visibleEntries.length;
+
   return (
     <>
       {visibleEntries.length > 0 && (
         <div className="border-l border-border/60 pl-2">
-          {visibleEntries.map((entry, index) => (
-            entry.kind === 'tool' ? (
-              // Rendered through the same router the main thread uses, so a
-              // subagent's shell command or diff looks exactly like one the
-              // top-level agent ran.
-              <ToolRenderer
-                key={entry.toolId ?? `activity-${index}`}
-                toolName={entry.toolName || 'UnknownTool'}
-                toolInput={entry.toolInput}
-                toolResult={entry.toolResult}
-                toolId={entry.toolId}
-                mode="input"
-                onFileOpen={onFileOpen}
-                createDiff={createDiff}
-                selectedProject={selectedProject}
-              />
-            ) : (
-              <SubagentNote key={`activity-${index}`} activity={entry} />
-            )
+          {visibleEntries.slice(0, firstBatchEnd).map(renderEntry)}
+          {revealedBatchStarts.map((start) => (
+            <DisclosureBody key={start} open appear>
+              {visibleEntries.slice(start, start + SHOW_MORE_STEP).map((entry, offset) => renderEntry(entry, start + offset))}
+            </DisclosureBody>
           ))}
         </div>
       )}
@@ -95,7 +117,7 @@ export const SubagentTimeline = memo(({ activity, activityCount, onFileOpen, cre
       {hiddenCount > 0 && (
         <button
           type="button"
-          onClick={() => setRenderLimit((previous) => previous + INITIALLY_RENDERED_ACTIVITIES * 4)}
+          onClick={() => setRenderLimit((previous) => previous + SHOW_MORE_STEP)}
           className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
         >
           Show {hiddenCount} more {hiddenCount === 1 ? 'step' : 'steps'}

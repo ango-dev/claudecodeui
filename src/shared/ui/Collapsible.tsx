@@ -1,10 +1,14 @@
 import * as React from 'react';
 
-import { cn } from '@/shared/utils';
+import { DisclosureBody } from '@/shared/ui/DisclosureBody';
 
 type CollapsibleContextValue = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The trigger's change: animated, unlike one the owner makes itself. */
+  onToggleByUser: (open: boolean) => void;
+  /** Whether `open` is what the user last asked for with the trigger. */
+  openedOrClosedByUser: boolean;
 };
 
 const CollapsibleContext = React.createContext<CollapsibleContextValue | null>(null);
@@ -35,7 +39,24 @@ export const Collapsible = React.forwardRef<HTMLDivElement, CollapsibleProps>(
       [isControlled, controlledOnOpenChange]
     );
 
-    const value = React.useMemo(() => ({ open, onOpenChange }), [open, onOpenChange]);
+    // The open state the user last asked for with the trigger. The body
+    // animates a change only when it lands on this, so a change its owner
+    // makes by itself (a thinking block that opens while it streams and
+    // closes when done) stays instant.
+    const [userRequestedOpen, setUserRequestedOpen] = React.useState<boolean | null>(null);
+    const onToggleByUser = React.useCallback(
+      (next: boolean) => {
+        setUserRequestedOpen(next);
+        onOpenChange(next);
+      },
+      [onOpenChange]
+    );
+    const openedOrClosedByUser = open === userRequestedOpen;
+
+    const value = React.useMemo(
+      () => ({ open, onOpenChange, onToggleByUser, openedOrClosedByUser }),
+      [open, onOpenChange, onToggleByUser, openedOrClosedByUser]
+    );
 
     return (
       <CollapsibleContext.Provider value={value}>
@@ -51,14 +72,14 @@ Collapsible.displayName = 'Collapsible';
 /** Toggle slot of Collapsible, used by the chat module and the shared Reasoning primitive. */
 export const CollapsibleTrigger = React.forwardRef<HTMLButtonElement, React.ButtonHTMLAttributes<HTMLButtonElement>>(
   ({ onClick, children, className, ...props }, ref) => {
-    const { open, onOpenChange } = useCollapsible();
+    const { open, onToggleByUser } = useCollapsible();
 
     const handleClick = React.useCallback(
       (e: React.MouseEvent<HTMLButtonElement>) => {
-        onOpenChange(!open);
+        onToggleByUser(!open);
         onClick?.(e);
       },
-      [open, onOpenChange, onClick]
+      [open, onToggleByUser, onClick]
     );
 
     return (
@@ -78,29 +99,28 @@ export const CollapsibleTrigger = React.forwardRef<HTMLButtonElement, React.Butt
 );
 CollapsibleTrigger.displayName = 'CollapsibleTrigger';
 
-/** Body slot of Collapsible, used by the chat module and the shared Reasoning primitive. */
+/**
+ * Body slot of Collapsible, used by the chat module and the shared Reasoning
+ * primitive. A DisclosureBody that stays mounted while closed, so what it
+ * holds keeps its state; it moves only when the trigger changed it.
+ */
 export const CollapsibleContent = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, children, ...props }, ref) => {
-    const { open } = useCollapsible();
+    const { open, openedOrClosedByUser } = useCollapsible();
 
     return (
-      <div
+      <DisclosureBody
         ref={ref}
+        open={open}
+        animate={openedOrClosedByUser}
+        keepMounted
         data-state={open ? 'open' : 'closed'}
-        className={cn(
-          'grid transition-[grid-template-rows] duration-[240ms] ease-[var(--motion-ease)]',
-          open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
-          className
-        )}
+        className={className}
         {...props}
       >
-        {/* The body fades as the row opens, so it is not just unclipped. */}
-        <div className={cn('overflow-hidden transition-opacity duration-[240ms] ease-out', open ? 'opacity-100' : 'opacity-0')}>
-          {children}
-        </div>
-      </div>
+        {children}
+      </DisclosureBody>
     );
   }
 );
 CollapsibleContent.displayName = 'CollapsibleContent';
-

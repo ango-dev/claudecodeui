@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 
 import type { ChatMessage, ClaudePermissionSuggestion, PermissionGrantResult, LLMProvider,DiffLine,DiffStats,Project,ToolGroupItem } from '@/shared/types';
+import { DisclosureBody } from '@/shared/ui';
 import { getToolConfig } from '@/modules/chat/tools';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
@@ -141,25 +142,28 @@ function ToolGroupContainer({
         {groupDiffStats && <DiffStatsBadge stats={groupDiffStats} className="ml-auto pl-2" />}
       </button>
 
-      {showChildren && (
-        <div className="mt-2 space-y-3 sm:space-y-4">
-          {group.messages.map((message, index) => (
-            <MessageComponent
-              key={messageKeys[index]}
-              message={message}
-              prevMessage={index > 0 ? group.messages[index - 1] : prevMessage}
-              createDiff={createDiff}
-              onFileOpen={onFileOpen}
-              onShowSettings={onShowSettings}
-              onGrantToolPermission={onGrantToolPermission}
-              showRawParameters={showRawParameters}
-              showThinking={showThinking}
-              selectedProject={selectedProject}
-              provider={provider}
-            />
-          ))}
-        </div>
-      )}
+      {/* Opens and closes with the transcript's shared disclosure motion
+          (see "Disclosures in the flow" in src/index.css): the rows fade and
+          slide in on a tap and fade out before the group closes, while the
+          height changes in one step. Never on the first render, so an export
+          (always open) and a re-render while streaming stay still. */}
+      <DisclosureBody open={showChildren} className="mt-2 space-y-3 sm:space-y-4">
+        {group.messages.map((message, index) => (
+          <MessageComponent
+            key={messageKeys[index]}
+            message={message}
+            prevMessage={index > 0 ? group.messages[index - 1] : prevMessage}
+            createDiff={createDiff}
+            onFileOpen={onFileOpen}
+            onShowSettings={onShowSettings}
+            onGrantToolPermission={onGrantToolPermission}
+            showRawParameters={showRawParameters}
+            showThinking={showThinking}
+            selectedProject={selectedProject}
+            provider={provider}
+          />
+        ))}
+      </DisclosureBody>
     </div>
   );
 }

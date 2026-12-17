@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ChevronRight, Copy, Check } from 'lucide-react';
 
 import { cn,copyTextToClipboard } from '@/shared/utils';
+import { DisclosureBody } from '@/shared/ui';
 import { ToolStatusBadge } from '@/modules/chat/tools/ToolStatusBadge';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import type { ToolStatus } from '@/shared/types';
@@ -42,8 +43,11 @@ export const BashCommandDisplay: React.FC<BashCommandDisplayProps> = ({
   // `open` is raised by an effect once output arrives (below). A document is
   // rendered without effects, so it would show every command and no output.
   const isExporting = useIsExportingTranscript();
-  const [openState, setOpen] = useState(false);
-  const open = openState || isExporting;
+  // Who opened the output, if anyone: the user's toggle, or the auto-open
+  // below once output arrives. Only the user's own changes animate; output
+  // opening by itself while a run streams stays still.
+  const [openedBy, setOpenedBy] = useState<'user' | 'output' | null>(null);
+  const open = openedBy !== null || isExporting;
   const [copied, setCopied] = useState(false);
 
   // Output often arrives after this component first mounts, so apply the
@@ -55,13 +59,13 @@ export const BashCommandDisplay: React.FC<BashCommandDisplayProps> = ({
   useEffect(() => {
     if (!autoAppliedRef.current && hasOutput && defaultOpen) {
       autoAppliedRef.current = true;
-      setOpen(true);
+      setOpenedBy('output');
     }
   }, [hasOutput, defaultOpen]);
 
   const toggle = () => {
     if (hasOutput) {
-      setOpen((prev) => !prev);
+      setOpenedBy((previous) => (previous ? null : 'user'));
     }
   };
 
@@ -153,21 +157,23 @@ export const BashCommandDisplay: React.FC<BashCommandDisplayProps> = ({
       )}
 
       {/* Expanded output */}
-      {open && hasOutput && (
-        <div className="settings-content-enter border-t border-border/50 bg-background/50">
-          {description && (
-            <div className="px-3 pt-2 text-[11px] italic text-muted-foreground/70">{description}</div>
+      <DisclosureBody
+        open={open && hasOutput}
+        animate={openedBy !== 'output'}
+        className="border-t border-border/50 bg-background/50"
+      >
+        {description && (
+          <div className="px-3 pt-2 text-[11px] italic text-muted-foreground/70">{description}</div>
+        )}
+        <pre
+          className={cn(
+            'max-h-80 overflow-auto whitespace-pre-wrap break-all px-3 py-2 font-mono text-xs leading-relaxed',
+            isError ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground',
           )}
-          <pre
-            className={cn(
-              'max-h-80 overflow-auto whitespace-pre-wrap break-all px-3 py-2 font-mono text-xs leading-relaxed',
-              isError ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground',
-            )}
-          >
-            {trimmedOutput}
-          </pre>
-        </div>
-      )}
+        >
+          {trimmedOutput}
+        </pre>
+      </DisclosureBody>
     </div>
   );
 };
