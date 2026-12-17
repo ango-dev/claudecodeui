@@ -32,6 +32,15 @@ const HISTORY_CACHE_TTL_MS = 60_000;
 /** How long `session/load` may take to replay a long conversation. */
 const HISTORY_LOAD_TIMEOUT_MS = 120_000;
 
+/**
+ * How long a history load keeps agy open, after `session/load` has answered,
+ * for the `usage_update` agy sends about the restored session. ACP has agents
+ * send it after the load "if current data is available", so it can come a
+ * moment later; closing agy at once lost it, and a session showed no context
+ * until a turn ran.
+ */
+const USAGE_AFTER_LOAD_WAIT_MS = 2_000;
+
 // ---------------------------------------------------------------------------
 // Tool calls
 // ---------------------------------------------------------------------------
@@ -578,6 +587,12 @@ const busySessions = new Set<string>();
  * another agy on the same conversation.
  */
 const historyLoadsInFlight = new Map<string, Promise<NormalizedMessage[]>>();
+/**
+ * Sessions whose history load got no `usage_update` even after waiting:
+ * their later loads do not wait again. Bounded like the other per-session
+ * maps here.
+ */
+const sessionsWithoutLoadUsage = new Set<string>();
 /** When each session's last history load ended, to recognise its echo in the watcher. */
 const historyLoadEndedAt = new Map<string, number>();
 /** How long after a load the store's file events are taken as that load's own. */
@@ -639,6 +654,13 @@ async function loadHistory(providerSessionId: string, cwd: string): Promise<Norm
     idPrefix: `agy_${providerSessionId}`,
   });
   const messages: NormalizedMessage[] = [];
+  // The context agy reports here is the conversation as of now; a turn that
+  // reports after this point is newer (see antigravityUsageStore.recordContext).
+  const readingStartedAt = Date.now();
+  let markUsageReported!: () => void;
+  const usageReported = new Promise<void>((resolve) => {
+    markUsageReported = resolve;
+  });
   await withAntigravityAcp({ cwd }, async (connection) => {
     connection.onNotification((method, params) => {
       const record = readObjectRecord(params);
@@ -646,16 +668,43 @@ async function loadHistory(providerSessionId: string, cwd: string): Promise<Norm
         return;
       }
       messages.push(...normalizer.push(record?.update));
+      if (normalizer.usage) {
+        markUsageReported();
+      }
     });
     await connection.request('session/load', { sessionId: providerSessionId, cwd, mcpServers: [] }, {
       timeoutMs: HISTORY_LOAD_TIMEOUT_MS,
     });
+    // Only worth the wait when nothing at all is known of the session's
+    // context: otherwise the ring already has a value to show.
+    if (
+      !normalizer.usage
+      && (antigravityUsageStore.read(providerSessionId)?.used ?? null) === null
+      && !sessionsWithoutLoadUsage.has(providerSessionId)
+    ) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        usageReported,
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, USAGE_AFTER_LOAD_WAIT_MS); }),
+      ]);
+      clearTimeout(timer);
+      if (!normalizer.usage) {
+        sessionsWithoutLoadUsage.add(providerSessionId);
+        while (sessionsWithoutLoadUsage.size > MAX_CACHED_HISTORIES * 4) {
+          const oldest = sessionsWithoutLoadUsage.values().next().value;
+          if (oldest === undefined) {
+            break;
+          }
+          sessionsWithoutLoadUsage.delete(oldest);
+        }
+      }
+    }
     // Closed so agy stops its backend for this session right away.
     await connection.request('session/close', { sessionId: providerSessionId }, { timeoutMs: 5_000 }).catch(() => undefined);
   });
   messages.push(...normalizer.flush());
   if (normalizer.usage) {
-    antigravityUsageStore.recordContext(providerSessionId, normalizer.usage.used, normalizer.usage.size);
+    antigravityUsageStore.recordContext(providerSessionId, normalizer.usage.used, normalizer.usage.size, { readingStartedAt });
   }
 
   stampAntigravityHistory(providerSessionId, messages, {
@@ -754,14 +803,16 @@ export class AntigravitySessionsProvider implements IProviderSessions {
 
     const all = (cached?.messages ?? []).map((message) => ({ ...message, sessionId }));
     const { page, hasMore } = sliceTailPage(all, limit, Math.max(0, offset));
-    const usage = antigravityUsageStore.read(providerSessionId);
+    // The same budget the runtime sends live and the token-usage endpoint
+    // answers, so opening a session and a running turn agree.
+    const tokenUsage = antigravityUsageStore.readBudget(providerSessionId);
     return {
       messages: page,
       total: all.length,
       hasMore,
       offset,
       limit,
-      ...(usage ? { tokenUsage: { used: usage.used, total: usage.size, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens } } : {}),
+      ...(tokenUsage ? { tokenUsage } : {}),
     };
   }
 }

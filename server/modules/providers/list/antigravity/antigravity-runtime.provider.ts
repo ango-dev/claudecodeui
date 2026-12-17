@@ -520,26 +520,30 @@ async function runAntigravityTurn(
   let lastUsage: AnyRecord | null = null;
   const turnPromptIds = new Set<string>();
 
+  // Sent once agy has reported the context, an empty one (0) included; a
+  // prompt result's token counts alone are no measure of it.
   const sendTokenBudget = () => {
     const providerSessionId = turn.providerSessionId;
-    const usage = providerSessionId ? antigravityUsageStore.read(providerSessionId) : null;
-    if (!usage || (usage.used <= 0 && usage.inputTokens <= 0)) {
+    const tokenBudget = providerSessionId ? antigravityUsageStore.readBudget(providerSessionId) : null;
+    if (!tokenBudget) {
       return;
     }
     send(createNormalizedMessage({
       kind: 'status',
       text: 'token_budget',
-      tokenBudget: {
-        used: usage.used,
-        ...(usage.size > 0 ? { total: usage.size } : {}),
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        breakdown: { input: usage.inputTokens, output: usage.outputTokens },
-      },
+      tokenBudget,
       sessionId: turn.sessionIdForChat(),
       provider: PROVIDER,
     }));
   };
+
+  /**
+   * The context agy reports right after answering `session/new` (empty, with
+   * the window size) can be read before that answer is, while the session's
+   * id is not known yet; it is kept until it is, so a new session's ring
+   * shows its window from the start.
+   */
+  const usageBeforeSessionKnown = new Map<string, AnyRecord>();
 
   const registerProviderSession = (providerSessionId: string) => {
     turn.providerSessionId = providerSessionId;
@@ -557,6 +561,11 @@ async function runAntigravityTurn(
       sessionId: providerSessionId,
       provider: PROVIDER,
     }));
+    const earlyUsage = usageBeforeSessionKnown.get(providerSessionId);
+    usageBeforeSessionKnown.clear();
+    if (earlyUsage) {
+      handleSessionUpdate({ sessionId: providerSessionId, update: earlyUsage });
+    }
   };
 
   // The agy mode this turn asked for and the one agy reports running, so a
@@ -580,12 +589,17 @@ async function runAntigravityTurn(
     }));
   };
 
-  const handleSessionUpdate = (params: unknown) => {
+  function handleSessionUpdate(params: unknown): void {
     const record = readObjectRecord(params);
-    if (!record || replaying || readOptionalString(record.sessionId) !== turn.providerSessionId) {
+    const update = readObjectRecord(record?.update);
+    const updateSessionId = readOptionalString(record?.sessionId);
+    if (!turn.providerSessionId && updateSessionId && update?.sessionUpdate === 'usage_update') {
+      usageBeforeSessionKnown.set(updateSessionId, update);
       return;
     }
-    const update = readObjectRecord(record.update);
+    if (!record || replaying || updateSessionId !== turn.providerSessionId) {
+      return;
+    }
     if (turn.providerSessionId) {
       // The turn's end so far: if a restart cuts the turn off, its history rows are dated up to here.
       recordAntigravityLiveActivity(turn.providerSessionId);
@@ -613,7 +627,7 @@ async function runAntigravityTurn(
       antigravityUsageStore.recordContext(turn.providerSessionId, normalizer.usage.used, normalizer.usage.size);
       sendTokenBudget();
     }
-  };
+  }
 
   /** Shows agy's permission request in the chat and resolves agy's answer. */
   const handlePermissionRequest = (params: unknown): Promise<AnyRecord> => {

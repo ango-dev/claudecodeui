@@ -4,6 +4,8 @@ export { closeConnection, getConnection, getDatabasePath } from '@/modules/datab
 export { antigravityHistoryTimesDb } from '@/modules/database/repositories/antigravity-history-times.db.js';
 // antigravityLiveTimesDb: used by the Antigravity history stamping to keep what a turn showed live across a restart.
 export { antigravityLiveTimesDb } from '@/modules/database/repositories/antigravity-live-times.db.js';
+// antigravityUsageDb: used by the Antigravity usage store to keep each session's last context usage across a restart.
+export { antigravityUsageDb } from '@/modules/database/repositories/antigravity-usage.db.js';
 export { apiKeysDb } from '@/modules/database/repositories/api-keys.js';
 export { appConfigDb } from '@/modules/database/repositories/app-config.js';
 export { credentialsDb } from '@/modules/database/repositories/credentials.js';

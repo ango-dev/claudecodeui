@@ -1066,7 +1066,10 @@ export function useChatSessionState({
         && activeSessionIdRef.current === selectedSessionId
       ),
     }).then(slot => {
-      if (slot) {
+      // A slow first page (an Antigravity history is a replay through agy,
+      // seconds long) can land after the user opened another session; its
+      // numbers and context usage are this session's, not that one's.
+      if (slot && activeSessionIdRef.current === selectedSessionId) {
         setHasMoreMessages(slot.hasMore);
         setTotalMessages(slot.total);
         messagesOffsetRef.current = slot.offset;
@@ -1295,21 +1298,25 @@ export function useChatSessionState({
       setTokenBudget(null);
       return;
     }
+    // Set when the user has moved on to another session: this answer is about
+    // the one they left and must not show under the one they opened.
+    let superseded = false;
     const fetchInitialTokenUsage = async () => {
       try {
         // The provider module resolves storage and provider details from the session id.
         const response = await api.providers.sessionTokenUsage(selectedSession.id);
-        if (response.ok) {
-          const payload = await response.json();
-          setTokenBudget(payload.data ?? null);
-        } else {
-          setTokenBudget(null);
+        const payload = response.ok ? await response.json() : null;
+        if (!superseded) {
+          setTokenBudget(payload?.data ?? null);
         }
       } catch (error) {
         console.error('Failed to fetch initial token usage:', error);
       }
     };
     fetchInitialTokenUsage();
+    return () => {
+      superseded = true;
+    };
   }, [selectedSession?.id]);
 
   const visibleMessages = useMemo(() => {

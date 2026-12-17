@@ -170,7 +170,7 @@ test('history is replayed through session/load and paginated from the tail', asy
   ]);
   assert.equal(full.messages.every((message) => message.sessionId === 'app-session'), true);
   assert.ok(full.messages[0].timestamp < full.messages[2].timestamp);
-  assert.deepEqual(full.tokenUsage, { used: 10267, total: 1048576, inputTokens: 0, outputTokens: 0 });
+  assert.deepEqual(full.tokenUsage, { used: 10267, total: 1048576, inputTokens: 0, outputTokens: 0, breakdown: { input: 0, output: 0 } });
 
   const page = await provider.fetchHistory('app-session', { providerSessionId: sessionId, projectPath: env.projectDir, limit: 1, offset: 0 });
   assert.equal(page.total, 3);

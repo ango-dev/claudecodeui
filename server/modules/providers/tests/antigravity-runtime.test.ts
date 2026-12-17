@@ -106,12 +106,14 @@ test('a new session streams thinking and text, reports usage and completes', asy
     effort: 'low',
   });
   assert.equal(turn.error, null);
-  // A usage report does not end the text stream; the turn's end does.
+  // A usage report does not end the text stream; the turn's end does. The
+  // first status is the new session's empty context with its window.
   assert.deepEqual(kinds(turn.frames), [
-    'session_created', 'thinking', 'stream_delta', 'stream_delta', 'status', 'stream_end', 'status', 'complete',
+    'session_created', 'status', 'thinking', 'stream_delta', 'stream_delta', 'status', 'stream_end', 'status', 'complete',
   ]);
-  assert.equal(turn.frames[1].content, 'Let me see');
-  assert.equal(turn.frames[1].sessionId, turn.appSessionId);
+  assert.deepEqual(turn.frames[1].tokenBudget, { used: 0, total: 1048576, inputTokens: 0, outputTokens: 0, breakdown: { input: 0, output: 0 } });
+  assert.equal(turn.frames[2].content, 'Let me see');
+  assert.equal(turn.frames[2].sessionId, turn.appSessionId);
   const budget = turn.frames.filter((frame) => frame.text === 'token_budget').at(-1);
   assert.deepEqual(budget?.tokenBudget, { used: 1234, total: 1048576, inputTokens: 9986, outputTokens: 1, breakdown: { input: 9986, output: 1 } });
   assert.equal(turn.frames.at(-1)?.exitCode, 0);

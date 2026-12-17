@@ -310,7 +310,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     supportsAbort: true,
     // agy's session/request_permission reaches the chat's permission banner.
     supportsPermissionRequests: true,
-    // From agy's usage_update stream, kept in memory per session.
+    // From agy's usage_update stream, kept per session across restarts.
     supportsTokenUsage: true,
     // agy's thought level (`low`..`xhigh` in 1.5.19, `max` reserved), passed
     // as its `thought_level` config option or the model id's suffix.

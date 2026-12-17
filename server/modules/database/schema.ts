@@ -226,6 +226,27 @@ CREATE INDEX IF NOT EXISTS idx_antigravity_live_times_at ON antigravity_live_tim
 `;
 
 /**
+ * The last context usage agy reported per Antigravity session, so the
+ * composer's context ring has it after a restart. agy reports usage only on
+ * the ACP stream of a running agy process (`usage_update`, and a `usage` on
+ * each prompt's result); nothing on disk that CloudCLI reads holds it.
+ *
+ * `used` is null until a `usage_update` has been seen (only prompt-result
+ * tokens are known). `recorded_at` is when `used` was last reported (epoch
+ * ms), which orders a history load's reading against a live turn's.
+ */
+export const ANTIGRAVITY_USAGE_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS antigravity_usage (
+    provider_session_id TEXT PRIMARY KEY NOT NULL,
+    used INTEGER,
+    size INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    recorded_at INTEGER NOT NULL DEFAULT 0
+);
+`;
+
+/**
  * Persistent custom-model library used by the Providers module.
  *
  * Only user-created models are stored here. Predefined models remain source-
@@ -483,4 +504,6 @@ ${SUPERSEDED_PROVIDER_SESSIONS_TABLE_SCHEMA_SQL}
 ${ANTIGRAVITY_HISTORY_TIMES_TABLE_SCHEMA_SQL}
 
 ${ANTIGRAVITY_LIVE_TIMES_TABLE_SCHEMA_SQL}
+
+${ANTIGRAVITY_USAGE_TABLE_SCHEMA_SQL}
 `;

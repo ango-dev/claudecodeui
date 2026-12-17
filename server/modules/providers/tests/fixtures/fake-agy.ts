@@ -14,7 +14,9 @@
  * during a turn steering it (the first answers `end_turn` at once), unprompted
  * sessions left out of `session/list`, `session/load` replaying history as
  * `session/update`s before answering, and `-32603` for an unknown session on
- * `session/resume`.
+ * `session/resume`. It also sends a `usage_update` after `session/new`,
+ * `session/load` and `session/resume`, as ACP asks agents to; when real agy
+ * sends it there is not recorded, so scenario options can delay or drop it.
  *
  * Driven by environment variables:
  * - FAKE_AGY_SCENARIO: JSON `Scenario` (below);
@@ -45,7 +47,8 @@ type Step =
     failed?: boolean;
   }
   | { type: 'plan'; entries: Array<{ content: string; status: string; priority: string }> }
-  | { type: 'usage'; used: number; size: number }
+  /** `used: 'prompt'` reports the prompt's text read as a number, to tell sessions apart. */
+  | { type: 'usage'; used: number | 'prompt'; size: number }
   | { type: 'title'; title: string }
   | { type: 'delay'; ms: number }
   /** Waits until the prompt is cancelled. */
@@ -69,6 +72,17 @@ type Scenario = {
    * set_mode, `reverts` accepts it then reports `default` as the mode.
    */
   autoMode?: 'ok' | 'unlisted' | 'refused' | 'reverts';
+  /**
+   * The `usage_update` agy sends after answering `session/load` or
+   * `session/resume`: at once (default), after `delayMs`, or never.
+   */
+  usageAfterRestore?: 'immediate' | 'none' | { delayMs: number };
+  /** How long `session/load` takes to answer, for a slow replay. */
+  loadDelayMs?: number;
+  /** The `usage` of a prompt's result (default a single request's tokens). */
+  promptResultUsage?: Record<string, number>;
+  /** A prompt that ran no `usage` step still sends no `usage_update` at its end. */
+  noTurnEndUsage?: boolean;
 };
 
 type StoredSession = { cwd: string; title: string | null; updatedAt: string; prompted: boolean; history: unknown[] };
@@ -169,7 +183,7 @@ type Live = {
   level: string;
   mode: string;
   /** Prompts waiting for their answer, oldest first. */
-  prompts: Array<{ id: unknown; cancelled: boolean; steps: Step[] }>;
+  prompts: Array<{ id: unknown; cancelled: boolean; steps: Step[]; text: string }>;
   running: boolean;
   promptCount: number;
 };
@@ -275,7 +289,8 @@ async function runPrompts(sessionId: string, session: Live) {
         update(sessionId, { sessionUpdate: 'plan', entries: step.entries });
       } else if (step.type === 'usage') {
         usageSent = true;
-        update(sessionId, { sessionUpdate: 'usage_update', used: step.used, size: step.size }, false);
+        const used = step.used === 'prompt' ? Number(prompt.text) || 0 : step.used;
+        update(sessionId, { sessionUpdate: 'usage_update', used, size: step.size }, false);
       } else if (step.type === 'title') {
         const state = readState();
         if (state.sessions[sessionId]) {
@@ -302,12 +317,13 @@ async function runPrompts(sessionId: string, session: Live) {
       respond(prompt.id, { stopReason: 'cancelled', usage: { inputTokens: 10, outputTokens: 1, totalTokens: 11 } });
       continue;
     }
-    if (!usageSent) {
+    if (!usageSent && !scenario.noTurnEndUsage) {
       update(sessionId, { sessionUpdate: 'usage_update', used: 9987, size: 1048576 }, false);
     }
     respond(prompt.id, {
       stopReason: scenario.stopReason ?? 'end_turn',
-      usage: { inputTokens: 9986, outputTokens: 1, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 9987 },
+      usage: scenario.promptResultUsage
+        ?? { inputTokens: 9986, outputTokens: 1, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: 9987 },
     });
   }
   session.running = false;
@@ -384,11 +400,20 @@ async function handle(message: any) {
         for (const entry of stored.history) {
           update(params.sessionId, entry as Record<string, unknown>, false);
         }
+        if (scenario.loadDelayMs) {
+          await sleep(scenario.loadDelayMs);
+        }
       }
       const session = newLive();
       live.set(params.sessionId, session);
       respond(id, sessionResult(params.sessionId, session));
-      update(params.sessionId, { sessionUpdate: 'usage_update', used: 10267, size: 1048576 }, false);
+      const restoredUsage = { sessionUpdate: 'usage_update', used: 10267, size: 1048576 };
+      const usageAfterRestore = scenario.usageAfterRestore ?? 'immediate';
+      if (usageAfterRestore === 'immediate') {
+        update(params.sessionId, restoredUsage, false);
+      } else if (usageAfterRestore !== 'none') {
+        setTimeout(() => update(params.sessionId, restoredUsage, false), usageAfterRestore.delayMs);
+      }
       return;
     }
     case 'session/list': {
@@ -461,7 +486,8 @@ async function handle(message: any) {
       const prompts = scenario.prompts ?? [[{ type: 'text', chunks: ['ok'] }]];
       const steps = prompts[Math.min(session.promptCount, prompts.length - 1)];
       session.promptCount += 1;
-      session.prompts.push({ id, cancelled: false, steps: [...steps] });
+      const text = (params.prompt ?? []).map((block: { type?: string; text?: string }) => (block.type === 'text' ? block.text ?? '' : '')).join('');
+      session.prompts.push({ id, cancelled: false, steps: [...steps], text });
       void runPrompts(params.sessionId, session);
       return;
     }

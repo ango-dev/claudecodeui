@@ -32,8 +32,8 @@ type ProviderTokenUsageServiceDependencies = {
   isProviderSessionSuperseded: (providerSessionId: string, provider: string) => boolean;
   /** Whether the session has earlier parts its context was cleared off. */
   hasClearedContext: (sessionId: string) => boolean;
-  /** Last usage agy streamed for an Antigravity session, kept in memory by its runtime and history reader. */
-  readAntigravityUsage: (providerSessionId: string) => ReturnType<typeof antigravityUsageStore.read>;
+  /** The last context agy reported for an Antigravity session, kept by its runtime and history reader across restarts. */
+  readAntigravityBudget: (providerSessionId: string) => ReturnType<typeof antigravityUsageStore.readBudget>;
 };
 
 type TokenUsageResult = {
@@ -72,7 +72,7 @@ const defaultDependencies: ProviderTokenUsageServiceDependencies = {
   getSessionById: (sessionId) => sessionsDb.getSessionById(sessionId),
   getHomeDirectory: () => os.homedir(),
   getOpenCodeDatabasePath,
-  readAntigravityUsage: (providerSessionId) => antigravityUsageStore.read(providerSessionId),
+  readAntigravityBudget: (providerSessionId) => antigravityUsageStore.readBudget(providerSessionId),
   fileExists: (filePath) => fsSync.existsSync(filePath),
   readDirectory: (directoryPath) => fsp.readdir(directoryPath, { withFileTypes: true }),
   readTextFile: (filePath) => fsp.readFile(filePath, 'utf8'),
@@ -563,17 +563,16 @@ export function createProviderTokenUsageService(
       }
 
       if (session.provider === 'antigravity') {
-        // agy reports usage on its ACP stream only; CloudCLI keeps the last
-        // report of each session in memory (empty after a restart until the
-        // session's history is opened or a turn runs).
-        const usage = dependencies.readAntigravityUsage(providerSessionId);
-        return {
-          used: usage?.used ?? 0,
-          ...(usage?.size ? { total: usage.size } : {}),
-          inputTokens: usage?.inputTokens ?? 0,
-          outputTokens: usage?.outputTokens ?? 0,
-          breakdown: { input: usage?.inputTokens ?? 0, output: usage?.outputTokens ?? 0 },
-          ...(usage ? {} : { message: 'Antigravity reports token usage while a session is open or running' }),
+        // agy reports usage on its ACP stream only; CloudCLI keeps each
+        // session's last report (see antigravity-usage.store), the same
+        // budget the runtime sends live and history loads return.
+        const budget = dependencies.readAntigravityBudget(providerSessionId);
+        return budget ?? {
+          used: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          breakdown: { input: 0, output: 0 },
+          message: 'Antigravity reports token usage while a session is open or running',
         };
       }
 
