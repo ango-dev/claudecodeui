@@ -140,7 +140,9 @@ test('turn running, composer empty, cannot be interrupted: the one-tap Stop butt
   render(<UiPreferencesProvider><ChatComposer {...props({ isLoading: true, onAbortSession, input: '', attachedFiles: [], canAbortSession: false })} /></UiPreferencesProvider>);
 
   assert.ok(!hasMenuTrigger(), 'an empty composer keeps the plain button, not the menu');
-  const stop = screen.getByRole('button', { name: 'Stop' });
+  // Not a silent greyed-out Stop: its name and tooltip say why it is off.
+  const stop = screen.getByRole('button', { name: 'This turn is running in a Claude CLI, not in this chat, so it cannot be stopped here' });
+  assert.equal(stop.getAttribute('title'), 'This turn is running in a Claude CLI, not in this chat, so it cannot be stopped here');
   assert.ok((stop as HTMLButtonElement).disabled, 'disabled like the menu row would be');
 
   fireEvent.click(stop);
@@ -212,6 +214,10 @@ test('turn running, cannot be interrupted: the menu Stop row is disabled', () =>
     .find((row) => (row.textContent ?? '').startsWith('Stop'));
   assert.ok(stop, 'the menu has a Stop row');
   assert.ok((stop as HTMLButtonElement).disabled || stop?.getAttribute('aria-disabled') === 'true', 'Stop is disabled');
+  assert.ok(
+    (stop?.textContent ?? '').includes('This turn is running in a Claude CLI, not in this chat, so it cannot be stopped here'),
+    'the row says why instead of what Stop would do',
+  );
 
   fireEvent.click(stop as HTMLElement);
   assert.equal(onAbortSession.mock.calls.length, 0, 'a disabled Stop row does nothing');

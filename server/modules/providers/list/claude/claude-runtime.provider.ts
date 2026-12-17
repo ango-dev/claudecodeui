@@ -181,6 +181,13 @@ const pendingToolApprovals = new Map<string, ToolApprovalResolver>();
 // terminal `complete` (aborted: true) to the client, so the run loop must not
 // emit a second one when its generator winds down.
 const abortedSessionIds = new Set<string>();
+// Runs that have started but have no query yet, by session key: they are
+// resolving the model, reading the MCP config and building the prompt, and
+// nothing in activeSessions can be interrupted for them. A Stop pressed then
+// (a brand-new chat's first turn, a queued turn the dispatcher just started)
+// flags the run here, and it gives up before it spawns the CLI. Without this
+// the stop was reported while the turn went on starting and then ran in full.
+const startingRuns = new Map<string, { aborted: boolean }>();
 // Query instances interrupted because a newer run took over their session id
 // (see addSession). Their run loops must stay silent on wind-down: the map
 // entry, the abort flag, and all client-facing events belong to the new run.
@@ -1547,6 +1554,31 @@ async function queryClaudeSDK(
     }
   };
 
+  // Registered before the first await, so a Stop at any point before this
+  // run's query exists reaches it (see startingRuns). Removed once the query
+  // is registered in activeSessions, where a Stop finds it from then on.
+  const startup = { aborted: false };
+  const startupKey = sessionKey();
+  if (startupKey) {
+    startingRuns.set(startupKey, startup);
+  }
+  const endStartup = () => {
+    if (startupKey && startingRuns.get(startupKey) === startup) {
+      startingRuns.delete(startupKey);
+    }
+  };
+  // The chat gateway has already sent the aborted `complete` for this run.
+  const reportStoppedWhileStarting = () => {
+    endStartup();
+    notifyRunStopped({
+      userId: ws?.userId || null,
+      provider: 'claude',
+      sessionId: sessionId || capturedSessionId || null,
+      sessionName: sessionSummary,
+      stopReason: 'aborted'
+    });
+  };
+
   // A process held open for background work takes the session's next turn
   // itself when it can, so that work carries on and can still report back
   // (see continueTurn). Otherwise the new turn supersedes it, so held runs
@@ -1557,10 +1589,16 @@ async function queryClaudeSDK(
       ? await held.continueTurn({ command, options, ws })
       : null;
     if (continued) {
+      // The held process has the turn; a Stop interrupts that process.
+      endStartup();
       await continued.done;
       return;
     }
     releaseHeldSession(sessionKey()!);
+  }
+  if (startup.aborted) {
+    reportStoppedWhileStarting();
+    return;
   }
 
   // Closes the held stdin, going through the activeSessions entry so
@@ -1925,6 +1963,16 @@ async function queryClaudeSDK(
 
       return { behavior: 'deny', message: decision.message ?? 'User denied tool use' };
     };
+
+    // Stopped while the model, MCP config and prompt were being read: no CLI
+    // is started for a turn the user has already ended.
+    if (startup.aborted) {
+      reportStoppedWhileStarting();
+      return;
+    }
+    // From here to addSession below nothing awaits, so a Stop finds the run
+    // in activeSessions as soon as it can no longer find it here.
+    endStartup();
 
     // The SDK's own `query`, unless the caller supplies one (tests script the
     // stream to drive the hold logic below without a CLI process).
@@ -2541,6 +2589,8 @@ async function queryClaudeSDK(
       error
     });
   } finally {
+    // A setup step that threw ends the run before its query exists.
+    endStartup();
     // Always close stdin — otherwise an aborted or failed run leaves the CLI
     // process (and its MCP servers) alive until the server exits.
     if (idleReleaseTimer) {
@@ -2565,12 +2615,23 @@ async function queryClaudeSDK(
 /**
  * Aborts an active SDK session
  * @param {string} sessionId - Session identifier
- * @returns {boolean} True if session was aborted, false if not found
+ * @returns {boolean} True if the session was aborted, or its run was still
+ *   starting and will not start the CLI; false if nothing was found
  */
 async function abortClaudeSDKSession(sessionId: string) {
   const session = getSession(sessionId);
+  // A run still starting has no query to interrupt: flagged, it stops before
+  // it spawns the CLI. A process an earlier run left held for background work
+  // can be under the same key meanwhile; it is stopped below as before.
+  const starting = startingRuns.get(sessionId);
+  if (starting) {
+    starting.aborted = true;
+  }
 
   if (!session) {
+    if (starting) {
+      return true;
+    }
     console.log(`Session ${sessionId} not found`);
     return false;
   }

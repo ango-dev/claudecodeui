@@ -385,6 +385,12 @@ export default function ChatComposer({
     : sendByCtrlEnter
       ? t('input.hintText.ctrlEnter', { send: formatShortcut('Mod', 'Enter'), newLine: formatShortcut('Shift', 'Enter') })
       : t('input.hintText.enter', { newLine: formatShortcut('Shift', 'Enter') });
+  // The one turn Stop cannot end is one the server lists as running in a
+  // Claude CLI CloudCLI does not own: there is no run here to stop. Its Stop
+  // says so rather than being a silent greyed-out button.
+  const stopUnavailableLabel = isLoading && !canAbortSession
+    ? t('input.stopUnavailable', { defaultValue: 'This turn is running in a Claude CLI, not in this chat, so it cannot be stopped here' })
+    : null;
   // Transcribing shows a disabled spinner, which neither queues nor stops.
   const submitAriaLabel = canQueueDraft && !isTranscribing
     ? enterQueuesSeparately
@@ -394,7 +400,7 @@ export default function ChatComposer({
         : t('input.queue.sendNext', { defaultValue: 'Queue next message' })
     // With an empty composer during a turn the button is the one-tap Stop.
     : isLoading && !isRecording && !isTranscribing
-      ? t('input.stop')
+      ? stopUnavailableLabel ?? t('input.stop')
       : t('input.send');
 
   // With nothing typed yet, the placeholder is where Enter's queueing shows.
@@ -682,6 +688,7 @@ export default function ChatComposer({
                 hasInput={hasAnyInput}
                 hasText={Boolean(input.trim())}
                 canAbortSession={canAbortSession}
+                stopUnavailableLabel={stopUnavailableLabel}
                 supportsSideQuestions={supportsSideQuestions}
                 supportsSteering={supportsSteering}
                 // With combining off, Queue already sends each message as its own turn.

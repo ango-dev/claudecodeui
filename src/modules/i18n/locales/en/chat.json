@@ -185,6 +185,7 @@
     "attachImages": "Attach images",
     "send": "Send",
     "stop": "Stop",
+    "stopUnavailable": "This turn is running in a Claude CLI, not in this chat, so it cannot be stopped here",
     "hintText": {
       "ctrlEnter": "{{send}} to send • {{newLine}} for new line • Tab to change modes • / for slash commands",
       "enter": "Enter to send • {{newLine}} for new line • Tab to change modes • / for slash commands",

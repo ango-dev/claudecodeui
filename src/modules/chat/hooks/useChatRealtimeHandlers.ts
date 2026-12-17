@@ -176,8 +176,8 @@ export function useChatRealtimeHandlers({
     // launched that are still running, or nothing, which marks it idle. The
     // store's records are what the transcript's cards fold their live status
     // from, so this reads the same answer they draw.
-    const reportRemainingBackgroundWork = (sid: string) => {
-      onSessionBackground?.(sid, collectRunningBackgroundTasks(normalizedToChatMessages(sessionStore.getMessages(sid))));
+    const reportRemainingBackgroundWork = (sid: string, opts?: { ifBackground?: boolean }) => {
+      onSessionBackground?.(sid, collectRunningBackgroundTasks(normalizedToChatMessages(sessionStore.getMessages(sid))), opts);
     };
 
     // Ends a session's stream, whichever session is open: its whole text is
@@ -677,12 +677,16 @@ export function useChatRealtimeHandlers({
           // A task's notification, or the patch that killed it, can leave a
           // session that was only doing background work with nothing left
           // to do. A turn in flight is left alone: its `complete` reports.
+          // The read below can predate a turn whose prompt was handled a
+          // moment ago, before React re-rendered (a queued turn starting as
+          // the held process relays its task), so the update itself checks
+          // again on the latest map.
           if (
             sid
             && (msg.event === 'notification' || msg.event === 'updated')
             && getSessionActivity?.(sid)?.background
           ) {
-            reportRemainingBackgroundWork(sid);
+            reportRemainingBackgroundWork(sid, { ifBackground: true });
           }
           // The notification carries only a summary; the task's actual result
           // is folded onto its card by the history reader, so a card that

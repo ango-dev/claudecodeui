@@ -249,10 +249,16 @@ export type MarkSessionIdle = (
   opts?: { ifStartedBefore?: number },
 ) => void;
 
-/** Records the background tasks a session still has once its turn ended; an empty list marks it idle. */
+/**
+ * Records the background tasks a session still has once its turn ended; an
+ * empty list marks it idle. `ifBackground` limits it to a session that is
+ * background work only, as of the latest map: a task event uses it, so a
+ * turn that started just before it (a queued turn) keeps its entry.
+ */
 export type MarkSessionBackground = (
   sessionId: string,
   tasks: BackgroundTaskSummary[],
+  opts?: { ifBackground?: boolean },
 ) => void;
 
 /** Reads one session's current activity without subscribing to the map, for logic that runs on a websocket frame. */

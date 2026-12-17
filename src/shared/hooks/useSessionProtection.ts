@@ -70,14 +70,20 @@ export function useSessionProtection() {
 
     setProcessingSessions((prev) => {
       const existing = prev.get(sessionId);
-      // A new turn on a session that was only doing background work starts
-      // its own clock: the stale idle-ack guard compares against it, and the
-      // tasks' start is not when this response began.
-      const continuing = existing && !existing.background ? existing : undefined;
+      // Every caller reports a run CloudCLI drives — a send, a turn's prompt
+      // or status frame, a subscribe ack, a permission request — and Stop can
+      // end those. An entry that could not be interrupted (background work,
+      // a turn in a CLI CloudCLI does not own) says nothing about this run,
+      // so it is replaced rather than continued: continuing it kept its "no
+      // Stop" for the whole of the turn that followed, typically a queued one.
+      // A new turn on a session that was only doing background work also
+      // starts its own clock: the stale idle-ack guard compares against it,
+      // and the tasks' start is not when this response began.
+      const continuing = existing && !existing.background && existing.canInterrupt ? existing : undefined;
       const next: SessionActivity = {
         statusText:
           activity?.statusText !== undefined ? activity.statusText : continuing?.statusText ?? null,
-        canInterrupt: activity?.canInterrupt ?? continuing?.canInterrupt ?? true,
+        canInterrupt: activity?.canInterrupt ?? true,
         startedAt: continuing?.startedAt ?? Date.now(),
         // The tasks keep running under the new turn; they are reported again
         // when it ends.
@@ -125,9 +131,15 @@ export function useSessionProtection() {
     });
   }, []);
 
-  const markSessionBackground = useCallback<MarkSessionBackground>((sessionId, tasks) => {
+  const markSessionBackground = useCallback<MarkSessionBackground>((sessionId, tasks, opts) => {
     setProcessingSessions((prev) => {
       const existing = prev.get(sessionId);
+      // Decided here, on the latest map, not by the caller: a frame handled
+      // before React re-renders reads a map that may not show the turn that
+      // has just started yet, and must not end that turn's entry.
+      if (opts?.ifBackground && !existing?.background) {
+        return prev;
+      }
       if (tasks.length === 0) {
         if (!existing) {
           return prev;
@@ -188,10 +200,23 @@ export function useSessionProtection() {
           continue;
         }
 
+        // The server says `canInterrupt: false` whenever there is nothing
+        // here to stop (background work, a turn in a CLI CloudCLI does not
+        // own); a run it lists without it is one CloudCLI drives, which Stop
+        // can end. Filling the gap from the entry being replaced carried a
+        // background entry's "no Stop" onto the queued turn the poll found
+        // running before that turn's own frames arrived.
+        const canInterrupt = snapshot.canInterrupt ?? !snapshot.background;
+        // Polls carry no status text, so the text the run's frames set is
+        // kept; an entry of another kind (a CLI turn's "Running in the Claude
+        // CLI") has none to give this one.
+        const sameKind = existing !== undefined
+          && Boolean(existing.background) === Boolean(snapshot.background)
+          && existing.canInterrupt === canInterrupt;
         updated.set(sessionId, {
           statusText:
-            snapshot.statusText !== undefined ? snapshot.statusText : existing?.statusText ?? null,
-          canInterrupt: snapshot.canInterrupt ?? existing?.canInterrupt ?? true,
+            snapshot.statusText !== undefined ? snapshot.statusText : sameKind ? existing.statusText : null,
+          canInterrupt,
           startedAt: snapshotStartedAt ?? existing?.startedAt ?? now,
           ...(snapshot.background ? { background: true } : {}),
           ...(snapshot.tasks ? { tasks: snapshot.tasks } : {}),

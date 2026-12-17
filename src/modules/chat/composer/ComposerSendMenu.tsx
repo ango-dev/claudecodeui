@@ -30,6 +30,8 @@ type ComposerSendMenuProps = {
   hasText?: boolean;
   /** Whether the viewed session can currently be interrupted. Only gates the Stop row (`state === 'responding'`); "Send anyway" interrupts no turn (it stops background work, which needs no interruptible turn), so it keeps the background-state rule regardless. Defaults to true so existing callers and tests, which never had a non-interruptible turn, keep working. */
   canAbortSession?: boolean;
+  /** Why Stop is unavailable while `canAbortSession` is false, shown as the Stop row's description in place of what Stop does. */
+  stopUnavailableLabel?: string | null;
   /** False until the capability matrix has loaded, or for a provider it does not list; the side-question row is left out rather than offered and then refused. */
   supportsSideQuestions?: boolean;
   /** Same gate for the Steer row: whether the provider can take a message into the turn being written. Only `responding` has a turn to steer, so the row never shows for background work. */
@@ -68,7 +70,7 @@ function ShortcutHint({ children }: { children: string }) {
  * sends now and stops the background work) is last and red, so a tap on the
  * first row can never stop or override anything.
  */
-export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, supportsSideQuestions = false, supportsSteering = false, offersQueueSeparately = false, enterQueuesSeparately = false, canAbortSession = true, sendByCtrlEnter = false, className, onSelect }: ComposerSendMenuProps) {
+export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, supportsSideQuestions = false, supportsSteering = false, offersQueueSeparately = false, enterQueuesSeparately = false, canAbortSession = true, stopUnavailableLabel = null, sendByCtrlEnter = false, className, onSelect }: ComposerSendMenuProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
   const close = useCallback(() => setIsOpen(false), []);
@@ -84,7 +86,7 @@ export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, 
     ? t('sendMenu.stop.label', { defaultValue: 'Stop' })
     : t('sendMenu.sendAnyway.label', { defaultValue: 'Send anyway' });
   const lastDescription = state === 'responding'
-    ? t('sendMenu.stop.description', { defaultValue: 'End the response being written' })
+    ? (!canAbortSession && stopUnavailableLabel) || t('sendMenu.stop.description', { defaultValue: 'End the response being written' })
     : t('sendMenu.sendAnyway.description', { defaultValue: 'Send now; this stops the background work' });
   const lastChoice: ComposerSendMenuChoice = state === 'responding' ? 'stop' : 'send';
   const queueDescription = state === 'responding'
