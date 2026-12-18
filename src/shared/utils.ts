@@ -656,3 +656,32 @@ export function canPlayMotion(): boolean {
     && typeof Element.prototype.getAnimations === 'function'
     && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 }
+
+/**
+ * What would make a copy count as a live element: the Escape-layer markers
+ * (see ESCAPE_LAYER_SELECTOR), roles and ids that scripts, labels and tests
+ * look up, and anything a screen reader would announce. makeLifelessCopy
+ * strips these.
+ */
+const LIVE_ATTRIBUTES = ['id', 'role', 'aria-modal', 'aria-label', 'aria-labelledby', 'data-escape-layer', 'data-testid', 'tabindex'];
+const LIVE_SELECTOR = LIVE_ATTRIBUTES.map((name) => `[${name}]`).join(',');
+
+/**
+ * A deep copy of `element` that nothing can take for the live one: inert,
+ * hidden from screen readers, and without the ids, roles, test ids and tab
+ * stops of the original (LIVE_ATTRIBUTES). Not inserted anywhere yet.
+ *
+ * Used by the shared useExitMotion hook and DisclosureBody primitive, which
+ * play an exit on a copy of something React has already removed or hidden.
+ */
+export function makeLifelessCopy<T extends HTMLElement>(element: T): T {
+  const copy = element.cloneNode(true) as T;
+  copy.setAttribute('aria-hidden', 'true');
+  copy.setAttribute('inert', '');
+  for (const node of [copy, ...copy.querySelectorAll(LIVE_SELECTOR)]) {
+    for (const name of LIVE_ATTRIBUTES) {
+      node.removeAttribute(name);
+    }
+  }
+  return copy;
+}

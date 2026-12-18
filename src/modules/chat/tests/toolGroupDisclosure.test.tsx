@@ -58,6 +58,8 @@ function preferReducedMotion(reduce: boolean) {
 /** The group's own row; the tool rows inside it come later in the document. */
 const header = () => document.querySelector<HTMLElement>('.chat-message > button')!;
 const groupBody = (container: HTMLElement) => container.querySelector<HTMLElement>('.motion-disclosure');
+/** A closed group keeps only an empty, hidden placeholder for its body: no rows. */
+const isClosed = (body: HTMLElement | null) => Boolean(body?.hidden && body.childElementCount === 0);
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -74,7 +76,7 @@ describe('a group of tool calls in the transcript', () => {
     pretendAnimationsRun();
     preferReducedMotion(false);
     const { container } = render(<Group group={groupOf(3)} />);
-    expect(groupBody(container)).toBeNull();
+    expect(isClosed(groupBody(container))).toBe(true);
 
     fireEvent.click(header());
     const opened = groupBody(container);
@@ -89,7 +91,7 @@ describe('a group of tool calls in the transcript', () => {
     expect(leaving?.hasAttribute('inert')).toBe(true);
 
     fireEvent.animationEnd(leaving!);
-    expect(groupBody(container)).toBeNull();
+    expect(isClosed(groupBody(container))).toBe(true);
   });
 
   it('snaps open and shut under reduced motion', () => {
@@ -102,7 +104,7 @@ describe('a group of tool calls in the transcript', () => {
     expect(groupBody(container)?.textContent).toContain('file-0.ts');
 
     fireEvent.click(header());
-    expect(groupBody(container)).toBeNull();
+    expect(isClosed(groupBody(container))).toBe(true);
   });
 
   it('ends open or closed with the last of several quick taps', () => {
@@ -124,7 +126,7 @@ describe('a group of tool calls in the transcript', () => {
     fireEvent.click(header());
     expect(header().getAttribute('aria-expanded')).toBe('false');
     act(() => { vi.advanceTimersByTime(1000); });
-    expect(groupBody(container)).toBeNull();
+    expect(isClosed(groupBody(container))).toBe(true);
   });
 
   it('does not replay the entrance when an open group re-renders while streaming', () => {

@@ -1489,26 +1489,37 @@
   /* ── Disclosures in the flow ──
      A body opened under its header in the transcript (a group of commands, a
      tool's output, a thinking block, an agent's timeline), shown by the shared
-     DisclosureBody primitive (src/shared/ui/DisclosureBody.tsx), which sets
-     the attributes below only for a change the user made with the toggle.
+     DisclosureBody primitive (src/shared/ui/DisclosureBody.tsx), which moves
+     only for a change the user made with the toggle.
 
-     The body takes its full height in one step. Growing it instead (height,
-     max-height, grid-template-rows) would lay out the whole transcript on
-     every frame, on the main thread: a long chat on an iPad drops frames
-     doing that, and the scroll anchoring under the transcript has to chase
-     it. What moves is what was revealed: its rows fade in and slide down out
-     of the header, one after another, by transform and opacity only, so the
-     compositor plays them. The text below the disclosure moves at once; with
-     the rows unfolding into the space it left, that step reads as the body
-     opening rather than as a jump.
+     The body takes or gives up its full height in one step. Growing it
+     instead (height, max-height, grid-template-rows) would lay out the whole
+     transcript on every frame, on the main thread: a long chat on an iPad
+     drops frames doing that, and the scroll anchoring under the transcript
+     has to chase it.
 
+     What moves is what the height moved: the rows after the body that are on
+     screen start where they were and glide to where they now are (FLIP), by
+     `translate` alone, as Web Animations with the shared tokens, so the
+     compositor plays them. The rows before it move too when the scroll had to
+     change (clamped at the end of a shorter transcript, or following live
+     output), so nothing on screen ever jumps. Opening, the body is a window
+     (`overflow: clip`) whose bottom edge rides down with the rows below it,
+     so they never cover what it reveals, and its content fades in under the
+     header. Closing, the body is hidden at once and a lifeless copy of it
+     (`data-disclosure-copy`) stays where it was, its bottom edge rising with
+     the rows below it as it fades, so they slide up over it. Scroll anchoring
+     is off for the length of a glide; the glide keeps the reader's place.
+
+     Where Web Animations are missing, the attributes below play instead:
      Opening: `data-motion-entering`, for the length of the entrance. Only the
      first few rows are staggered; past eight rows the body moves as one
      layer, so a long group does not put dozens of layers on the compositor.
      Closing: the body stays where it was, marked `data-motion-exit` (so the
      exit rules below apply to it as to a copy), fades and lifts, and only
-     then is hidden, so the height changes once, after the fade. */
-  .motion-disclosure[data-motion-entering] > * {
+     then is hidden, so the height changes once, after the fade. The rows are
+     the children of the body's inner element, which carries its classes. */
+  .motion-disclosure[data-motion-entering] > * > * {
     animation:
       motion-disclosure-in var(--motion-base) var(--motion-spring) backwards,
       motion-fade var(--motion-fast) ease-out backwards;
@@ -1517,25 +1528,33 @@
      dropping its `translate`, which stops it being a containing block, and
      that takes a layout of the transcript. One landing is one layout, not
      one per row. */
-  .motion-disclosure[data-motion-entering] > :nth-child(2) {
+  .motion-disclosure[data-motion-entering] > * > :nth-child(2) {
     animation-delay: 30ms;
     animation-duration: calc(var(--motion-base) - 30ms), var(--motion-fast);
   }
-  .motion-disclosure[data-motion-entering] > :nth-child(3) {
+  .motion-disclosure[data-motion-entering] > * > :nth-child(3) {
     animation-delay: 60ms;
     animation-duration: calc(var(--motion-base) - 60ms), var(--motion-fast);
   }
-  .motion-disclosure[data-motion-entering] > :nth-child(n + 4) {
+  .motion-disclosure[data-motion-entering] > * > :nth-child(n + 4) {
     animation-delay: 90ms;
     animation-duration: calc(var(--motion-base) - 90ms), var(--motion-fast);
   }
-  .motion-disclosure[data-motion-entering]:has(> :nth-child(9)) {
+  .motion-disclosure[data-motion-entering]:has(> * > :nth-child(9)) {
     animation:
       motion-disclosure-in var(--motion-base) var(--motion-spring) backwards,
       motion-fade var(--motion-fast) ease-out backwards;
   }
-  .motion-disclosure[data-motion-entering]:has(> :nth-child(9)) > * {
+  .motion-disclosure[data-motion-entering]:has(> * > :nth-child(9)) > * > * {
     animation: none;
+  }
+  /* The copy a closing body leaves behind only fades and slides as a whole:
+     nothing in it spins, shimmers or answers a pointer. */
+  [data-disclosure-copy],
+  [data-disclosure-copy] * {
+    animation: none !important;
+    transition: none !important;
+    pointer-events: none !important;
   }
   /* A closed body that stays mounted is hidden; no display utility on it may
      bring it back. */

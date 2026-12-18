@@ -1,7 +1,7 @@
 import { useCallback, useRef } from 'react';
 import type { MutableRefObject, Ref, RefCallback } from 'react';
 
-import { canPlayMotion } from '@/shared/utils';
+import { canPlayMotion, makeLifelessCopy } from '@/shared/utils';
 
 /** Marks the stand-in that plays a closed surface's exit; styled in src/index.css. */
 const EXIT_ATTRIBUTE = 'data-motion-exit';
@@ -22,14 +22,6 @@ const EXIT_TIMEOUT_MS = 400;
  * just goes, instead of flashing to full opacity for the start of an exit.
  */
 const ARRIVAL_MS = 160;
-
-/**
- * What would make a stand-in count as a live surface: the Escape-layer markers
- * (see ESCAPE_LAYER_SELECTOR), roles and ids that scripts, labels and tests
- * look up, and anything a screen reader would announce.
- */
-const LIVE_ATTRIBUTES = ['id', 'role', 'aria-modal', 'aria-label', 'aria-labelledby', 'data-escape-layer', 'data-testid', 'tabindex'];
-const LIVE_SELECTOR = LIVE_ATTRIBUTES.map((name) => `[${name}]`).join(',');
 
 function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
   if (typeof ref === 'function') {
@@ -59,15 +51,8 @@ function pathWithin(surface: Element, element: Element) {
  * place, for as long as its CSS exit animation takes.
  */
 function playExit(surface: HTMLElement, parent: Node, nextSibling: Node | null, scrolled: Map<Element, [number, number]>) {
-  const ghost = surface.cloneNode(true) as HTMLElement;
+  const ghost = makeLifelessCopy(surface);
   ghost.setAttribute(EXIT_ATTRIBUTE, '');
-  ghost.setAttribute('aria-hidden', 'true');
-  ghost.setAttribute('inert', '');
-  for (const element of [ghost, ...ghost.querySelectorAll(LIVE_SELECTOR)]) {
-    for (const name of LIVE_ATTRIBUTES) {
-      element.removeAttribute(name);
-    }
-  }
 
   parent.insertBefore(ghost, nextSibling && nextSibling.parentNode === parent ? nextSibling : null);
 

@@ -43,6 +43,8 @@ function Body({ open, animate, keepMounted }: { open: boolean; animate?: boolean
 
 const body = () => screen.queryByTestId('body');
 const host = () => screen.getByTestId('host');
+/** Closed and not kept mounted: an empty, hidden placeholder that a glide can measure from. */
+const isClosedPlaceholder = (element: HTMLElement | null) => Boolean(element?.hidden && element.childElementCount === 0);
 
 beforeEach(() => {
   rowRendered.mockClear();
@@ -70,7 +72,7 @@ describe('DisclosureBody', () => {
     pretendAnimationsRun();
     preferReducedMotion(false);
     const view = render(<Body open={false} />);
-    expect(body()).toBeNull();
+    expect(isClosedPlaceholder(body())).toBe(true);
 
     view.rerender(<Body open />);
     expect(body()?.classList.contains('motion-disclosure')).toBe(true);
@@ -91,7 +93,7 @@ describe('DisclosureBody', () => {
 
     view.rerender(<Body open={false} />);
     const leaving = body();
-    expect(leaving).not.toBeNull();
+    expect(leaving?.hidden).toBe(false);
     expect(leaving?.classList.contains('motion-disclosure')).toBe(true);
     expect(leaving?.hasAttribute('data-motion-exit')).toBe(true);
     expect(leaving?.getAttribute('aria-hidden')).toBe('true');
@@ -99,11 +101,11 @@ describe('DisclosureBody', () => {
 
     // A row's animation ending is not the body's.
     fireEvent.animationEnd(leaving!.querySelector('p')!);
-    expect(body()).not.toBeNull();
+    expect(body()?.hidden).toBe(false);
 
     fireEvent.animationEnd(leaving!);
-    expect(body()).toBeNull();
-    expect(host().children).toHaveLength(0);
+    expect(isClosedPlaceholder(body())).toBe(true);
+    expect(host().children).toHaveLength(1);
   });
 
   it('lets a body whose exit never reports its end go after a timeout', () => {
@@ -112,9 +114,9 @@ describe('DisclosureBody', () => {
     const view = render(<Body open />);
 
     view.rerender(<Body open={false} />);
-    expect(body()).not.toBeNull();
+    expect(body()?.hidden).toBe(false);
     act(() => { vi.advanceTimersByTime(400); });
-    expect(body()).toBeNull();
+    expect(isClosedPlaceholder(body())).toBe(true);
   });
 
   it('ends in the state of the last toggle when toggled again mid-animation', () => {
@@ -144,7 +146,7 @@ describe('DisclosureBody', () => {
     view.rerender(<Body open />);
     view.rerender(<Body open={false} />);
     act(() => { vi.advanceTimersByTime(1000); });
-    expect(body()).toBeNull();
+    expect(isClosedPlaceholder(body())).toBe(true);
   });
 
   it('plays nothing under reduced motion', () => {
@@ -156,7 +158,7 @@ describe('DisclosureBody', () => {
     expect(body()?.hasAttribute('data-motion-entering')).toBe(false);
 
     view.rerender(<Body open={false} />);
-    expect(body()).toBeNull();
+    expect(isClosedPlaceholder(body())).toBe(true);
   });
 
   it('plays nothing where no animations run', () => {
@@ -166,7 +168,7 @@ describe('DisclosureBody', () => {
     view.rerender(<Body open />);
     expect(body()?.hasAttribute('data-motion-entering')).toBe(false);
     view.rerender(<Body open={false} />);
-    expect(body()).toBeNull();
+    expect(isClosedPlaceholder(body())).toBe(true);
   });
 
   it('keeps a change the app makes by itself still', () => {
@@ -177,7 +179,7 @@ describe('DisclosureBody', () => {
     view.rerender(<Body open animate={false} />);
     expect(body()?.hasAttribute('data-motion-entering')).toBe(false);
     view.rerender(<Body open={false} animate={false} />);
-    expect(body()).toBeNull();
+    expect(isClosedPlaceholder(body())).toBe(true);
   });
 
   it('hides a kept-mounted body only once its exit has played', () => {
