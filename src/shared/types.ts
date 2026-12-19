@@ -408,6 +408,8 @@ export type SubagentInfo = {
   model?: string;
   /** Total entries the agent recorded, which exceeds the received timeline when a long run was truncated for transport. */
   activityCount?: number;
+  /** The provider reported only the agent's task and result, not its steps, so the card says that rather than showing an empty timeline. */
+  activityUnavailable?: boolean;
 };
 
 /** One rendered entry in a chat transcript — user turn, assistant turn, tool call and result, local command output, or subagent container — and the shape the chat message list and message components consume. */

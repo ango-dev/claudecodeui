@@ -15,6 +15,8 @@ import type {
   FetchHistoryOptions,
   FetchHistoryResult,
   NormalizedMessage,
+  SubagentActivity,
+  SubagentInfo,
 } from '@/shared/types.js';
 import {
   createNormalizedMessage,
@@ -22,6 +24,7 @@ import {
   readObjectRecord,
   readOptionalString,
   sliceTailPage,
+  truncateSubagentActivity,
 } from '@/shared/utils.js';
 
 const PROVIDER = 'antigravity';
@@ -318,6 +321,70 @@ function isToolFailure(state: ToolCallState): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Subagents
+// ---------------------------------------------------------------------------
+
+/** Upper bound on how much of a subagent's timeline a history load sends, as for the other providers. */
+const MAX_TRANSMITTED_SUBAGENT_ACTIVITIES = 200;
+
+/**
+ * A subagent's foreground state as ACP reports it: a child session's own
+ * `state_update`, or the `state` its parent mirrors on `subagent_update`
+ * (`running`, `requires_action`, `idle` with a `stopReason`, `unknown`).
+ */
+type ChildSessionState = { state: string; stopReason?: string };
+
+function readChildSessionState(value: unknown): ChildSessionState | null {
+  if (typeof value === 'string' && value) {
+    return { state: value };
+  }
+  const record = readObjectRecord(value);
+  const state = readOptionalString(record?.state);
+  return state ? { state, stopReason: readOptionalString(record?.stopReason) } : null;
+}
+
+/** One session a subagent call spawned, and the normalizer its updates go through. */
+type ChildSession = {
+  sessionId: string;
+  /** The subagent call it belongs to, once known. */
+  callId?: string;
+  state?: ChildSessionState;
+  normalizer?: AntigravityUpdateNormalizer;
+  /** Whether anything of the agent's own work has arrived. */
+  reported: boolean;
+};
+
+/** A subagent call (`invoke_subagent`, `browser_subagent`) and what is known of its agents. */
+type SubagentCall = {
+  toolCallId: string;
+  childSessionIds: string[];
+  /** History: the agent's rows, turned into its timeline when the card is written. */
+  historyRows: NormalizedMessage[];
+  /** Live: the card last sent, so a re-send happens only when it changed. */
+  lastSentCard?: string;
+};
+
+/** The timeline entry for one row of a subagent's own session, or null for a row the timeline skips. */
+function toSubagentActivity(message: NormalizedMessage): SubagentActivity | null {
+  if (message.kind === 'tool_use') {
+    return {
+      kind: 'tool',
+      toolId: message.toolId,
+      toolName: message.toolName,
+      toolInput: message.toolInput,
+      toolResult: message.toolResult ?? null,
+      timestamp: message.timestamp,
+    };
+  }
+  if ((message.kind === 'text' && message.role === 'assistant') || message.kind === 'thinking') {
+    return message.content?.trim()
+      ? { kind: message.kind === 'thinking' ? 'thinking' : 'text', content: message.content, timestamp: message.timestamp }
+      : null;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // Session updates
 // ---------------------------------------------------------------------------
 
@@ -355,6 +422,19 @@ function readUriPath(uri: string | undefined): string | undefined {
  * `usage_update` / `session_info_update` are kept on the normalizer
  * (`usage`, `title`) rather than turned into rows.
  *
+ * A subagent call (`invoke_subagent`, `browser_subagent`) is a `Task` card
+ * carrying `subagent`. What the agent itself does reaches it in the shapes
+ * ACP defines for subagents: the parent announces the child session with a
+ * `subagent_update` (`update.sessionId`, `state`), a tool call names the
+ * session it spawned in a `{ type: "session", sessionId }` content item, and
+ * the child's own `session/update`s carry its session id, which the caller
+ * hands to `pushSubagentUpdate`. Live, the child's rows are sent stamped with
+ * `parentToolUseId` (the chat folds them into the card); in history they
+ * become the card's `subagentTools`. Never a row of the chat's own. An agent
+ * of which agy reported nothing but its call is shown with its task and
+ * result and `activityUnavailable`. Whether agy 1.5.19 sends any of the
+ * subagent shapes is not recorded; they are read when present.
+ *
  * Used by the Antigravity runtime (live) and this provider's history reader.
  */
 export class AntigravityUpdateNormalizer {
@@ -373,11 +453,224 @@ export class AntigravityUpdateNormalizer {
   private readonly emittedToolUse = new Set<string>();
   private readonly emittedToolResult = new Set<string>();
   private readonly historyToolMessages = new Map<string, NormalizedMessage>();
+  /** Set on the normalizer of a subagent's own session: the card its rows belong on. */
+  private readonly nested: { parentToolUseId: string; childSessionId: string } | null;
+  private readonly subagentCalls = new Map<string, SubagentCall>();
+  private readonly childSessions = new Map<string, ChildSession>();
 
-  constructor(options: { mode: 'live' | 'history'; sessionId: string; idPrefix: string }) {
+  constructor(options: {
+    mode: 'live' | 'history';
+    sessionId: string;
+    idPrefix: string;
+    nested?: { parentToolUseId: string; childSessionId: string };
+  }) {
     this.mode = options.mode;
     this.sessionId = options.sessionId;
     this.idPrefix = options.idPrefix;
+    this.nested = options.nested ?? null;
+  }
+
+  /**
+   * Normalizes one `session/update` of another session than this one's: a
+   * subagent's own session (or one of its agents'). Returns the rows to send
+   * (none in history mode, where they go onto the card), or null when the
+   * session is not one of this conversation's agents, whose updates the
+   * caller then drops.
+   *
+   * A session announced by `subagent_update` or named by a call's `session`
+   * content belongs to that call. One that arrives unannounced is taken as
+   * the agent of the newest subagent call still running without one; with no
+   * such call it is not this conversation's.
+   *
+   * Used by the Antigravity runtime (live turns) and this provider's history
+   * reader (`session/load` replays), for every update whose session is not
+   * the conversation's own.
+   */
+  pushSubagentUpdate(childSessionId: string, update: unknown): NormalizedMessage[] | null {
+    const record = readObjectRecord(update);
+    let child = this.childSessions.get(childSessionId);
+    if (!child) {
+      for (const owner of this.childSessions.values()) {
+        const rows = owner.normalizer?.pushSubagentUpdate(childSessionId, update);
+        if (rows) {
+          return rows;
+        }
+      }
+      const call = this.findCallAwaitingAgent();
+      if (!call || !record) {
+        return null;
+      }
+      child = this.trackChildSession(childSessionId);
+      this.linkChildSession(child, call.toolCallId);
+    }
+    if (!record || !child.callId) {
+      return [];
+    }
+
+    const kind = readOptionalString(record.sessionUpdate);
+    if (kind === 'state_update') {
+      child.state = readChildSessionState(record) ?? child.state;
+      return this.writeSubagentCard(child.callId);
+    }
+    if (kind === 'tool_call' || kind === 'tool_call_update' || kind === 'agent_message_chunk' || kind === 'agent_thought_chunk' || kind === 'plan') {
+      child.reported = true;
+    }
+    const rows = child.normalizer?.push(update) ?? [];
+    if (this.mode === 'history') {
+      this.subagentCalls.get(child.callId)?.historyRows.push(...rows);
+      return [];
+    }
+    return rows;
+  }
+
+  private trackChildSession(childSessionId: string): ChildSession {
+    let child = this.childSessions.get(childSessionId);
+    if (!child) {
+      child = { sessionId: childSessionId, reported: false };
+      this.childSessions.set(childSessionId, child);
+    }
+    return child;
+  }
+
+  /** The newest subagent call that has no agent session yet and has not settled. */
+  private findCallAwaitingAgent(): SubagentCall | undefined {
+    return [...this.subagentCalls.values()].reverse().find((call) => (
+      call.childSessionIds.length === 0 && !isFinishedStatus(this.tools.get(call.toolCallId)?.status)
+    ));
+  }
+
+  private linkChildSession(child: ChildSession, callId: string): void {
+    if (child.callId) {
+      return;
+    }
+    const call = this.subagentCalls.get(callId);
+    if (!call) {
+      return;
+    }
+    child.callId = callId;
+    call.childSessionIds.push(child.sessionId);
+    // A grandchild's rows go onto the same card as its parent agent's.
+    const parentToolUseId = this.nested?.parentToolUseId ?? this.toolRowId(callId);
+    child.normalizer = new AntigravityUpdateNormalizer({
+      mode: this.mode,
+      sessionId: this.sessionId,
+      idPrefix: `${this.idPrefix}_agent${this.childSessions.size}`,
+      nested: { parentToolUseId, childSessionId: child.sessionId },
+    });
+  }
+
+  /** The `toolId` a call's row is sent under: a subagent's own calls are prefixed with its session. */
+  private toolRowId(toolCallId: string): string {
+    return this.nested ? `${this.nested.childSessionId}:${toolCallId}` : toolCallId;
+  }
+
+  /** Where a subagent call's agent stands, from the call and from what its sessions reported. */
+  private readSubagentInfo(callId: string): SubagentInfo {
+    const call = this.subagentCalls.get(callId);
+    const state = this.tools.get(callId);
+    const children = (call?.childSessionIds ?? []).map((id) => this.childSessions.get(id)).filter(Boolean) as ChildSession[];
+    const childStates = children.map((child) => child.state).filter(Boolean) as ChildSessionState[];
+
+    let status: SubagentInfo['status'];
+    if (state?.status === 'failed') {
+      status = 'failed';
+    } else if (this.mode === 'live' && childStates.some((child) => child.state === 'running' || child.state === 'requires_action')) {
+      // A call can return as soon as it has launched its agent. Only live: a
+      // replay never repeats a child's state, so a mirrored `running` in it
+      // is stale.
+      status = 'running';
+    } else if (childStates.some((child) => child.state === 'idle' && child.stopReason === 'error')) {
+      status = 'failed';
+    } else if (childStates.some((child) => child.state === 'idle' && child.stopReason === 'cancelled')) {
+      status = 'stopped';
+    } else if (isFinishedStatus(state?.status) || (childStates.length > 0 && childStates.every((child) => child.state === 'idle'))) {
+      status = 'completed';
+    } else {
+      // A replay that ends with the call still open: its run was cut off.
+      status = this.mode === 'live' ? 'running' : 'stopped';
+    }
+
+    const { toolInput } = state ? mapAntigravityToolCall(state) : { toolInput: {} as AnyRecord };
+    const reported = children.some((child) => child.reported);
+    return {
+      id: children[0]?.sessionId ?? callId,
+      ...(state?.name ? { type: state.name } : {}),
+      ...(readOptionalString(toolInput.description) ? { description: readOptionalString(toolInput.description) } : {}),
+      status,
+      ...(status !== 'running' && !reported ? { activityUnavailable: true } : {}),
+    };
+  }
+
+  /**
+   * Brings a subagent call's card up to date: in history, its row's
+   * `subagent` and timeline; live, a re-send of its row when what it says
+   * changed (the chat updates the row in place).
+   */
+  private writeSubagentCard(callId: string): NormalizedMessage[] {
+    const call = this.subagentCalls.get(callId);
+    const state = this.tools.get(callId);
+    if (!call || !state) {
+      return [];
+    }
+    const subagent = this.readSubagentInfo(callId);
+    if (this.mode === 'history') {
+      const row = this.historyToolMessages.get(this.toolRowId(callId));
+      if (row) {
+        const activity = call.historyRows.map(toSubagentActivity).filter(Boolean) as SubagentActivity[];
+        row.subagent = { ...subagent, ...(activity.length > 0 ? { activityCount: activity.length } : {}) };
+        row.subagentTools = activity.length > 0
+          ? activity.slice(-MAX_TRANSMITTED_SUBAGENT_ACTIVITIES).map(truncateSubagentActivity)
+          : undefined;
+      }
+      return [];
+    }
+    const card = JSON.stringify(subagent);
+    if (call.lastSentCard === card || !this.emittedToolUse.has(this.toolRowId(callId))) {
+      return [];
+    }
+    call.lastSentCard = card;
+    const { toolName, toolInput } = mapAntigravityToolCall(state);
+    const toolId = this.toolRowId(callId);
+    return [this.message({ id: `agy_tool_${toolId}`, kind: 'tool_use', toolName, toolInput, toolId, subagent })];
+  }
+
+  /** Records a subagent call and links the sessions its content names. */
+  private observeSubagentCall(state: ToolCallState): void {
+    let call = this.subagentCalls.get(state.toolCallId);
+    if (!call) {
+      call = { toolCallId: state.toolCallId, childSessionIds: [], historyRows: [] };
+      this.subagentCalls.set(state.toolCallId, call);
+      // A session announced before its call appeared waits for the call.
+      const waiting = [...this.childSessions.values()].find((child) => !child.callId);
+      if (waiting) {
+        this.linkChildSession(waiting, state.toolCallId);
+      }
+    }
+    for (const entry of state.content) {
+      const sessionId = entry.type === 'session' ? readOptionalString(entry.sessionId) : undefined;
+      if (sessionId) {
+        this.linkChildSession(this.trackChildSession(sessionId), state.toolCallId);
+      }
+    }
+  }
+
+  /** A parent's `subagent_update`: a child session announced, or its state mirrored. */
+  private pushSubagentAnnouncement(update: AnyRecord): NormalizedMessage[] {
+    const childSessionId = readOptionalString(update.sessionId);
+    if (!childSessionId) {
+      return [];
+    }
+    const child = this.trackChildSession(childSessionId);
+    if ('state' in update) {
+      child.state = readChildSessionState(update.state) ?? undefined;
+    }
+    if (!child.callId) {
+      const call = this.findCallAwaitingAgent();
+      if (call) {
+        this.linkChildSession(child, call.toolCallId);
+      }
+    }
+    return child.callId ? this.writeSubagentCard(child.callId) : [];
   }
 
   /** Normalizes one `session/update` notification's `update` object. */
@@ -398,6 +691,8 @@ export class AntigravityUpdateNormalizer {
       case 'tool_call':
       case 'tool_call_update':
         return this.pushToolCall(record);
+      case 'subagent_update':
+        return [...this.closeSegment(), ...this.pushSubagentAnnouncement(record)];
       case 'plan':
         return [...this.closeSegment(), ...this.pushPlan(record)];
       case 'usage_update': {
@@ -422,9 +717,21 @@ export class AntigravityUpdateNormalizer {
     }
   }
 
-  /** Ends whatever text or thought is still open (turn end, replay end). */
+  /** Ends whatever text or thought is still open (turn end, replay end), and brings the agents' cards up to date. */
   flush(): NormalizedMessage[] {
-    return this.closeSegment();
+    const messages = this.closeSegment();
+    for (const child of this.childSessions.values()) {
+      const rows = child.normalizer?.flush() ?? [];
+      if (this.mode === 'history' && child.callId) {
+        this.subagentCalls.get(child.callId)?.historyRows.push(...rows);
+      } else {
+        messages.push(...rows);
+      }
+    }
+    for (const callId of this.subagentCalls.keys()) {
+      messages.push(...this.writeSubagentCard(callId));
+    }
+    return messages;
   }
 
   private nextId(label: string): string {
@@ -433,7 +740,12 @@ export class AntigravityUpdateNormalizer {
   }
 
   private message(fields: { kind: NormalizedMessage['kind'] } & Record<string, unknown>): NormalizedMessage {
-    return createNormalizedMessage({ ...fields, sessionId: this.sessionId, provider: PROVIDER });
+    return createNormalizedMessage({
+      ...fields,
+      sessionId: this.sessionId,
+      provider: PROVIDER,
+      ...(this.nested ? { parentToolUseId: this.nested.parentToolUseId } : {}),
+    });
   }
 
   private pushChunk(kind: 'assistant' | 'thought' | 'user', contentValue: unknown): NormalizedMessage[] {
@@ -448,7 +760,9 @@ export class AntigravityUpdateNormalizer {
     if (type === 'text') {
       const text = typeof content?.text === 'string' ? content.text : '';
       this.segment.text += text;
-      if (kind === 'assistant' && this.mode === 'live' && text) {
+      // A subagent's text is not the chat's reply: it is sent whole, as a row
+      // its card can hold, when it ends.
+      if (kind === 'assistant' && this.mode === 'live' && text && !this.nested) {
         this.liveTextOpen = true;
         messages.push(this.message({ kind: 'stream_delta', content: text }));
       }
@@ -487,7 +801,7 @@ export class AntigravityUpdateNormalizer {
 
     if (segment.kind === 'thought' && segment.text.trim()) {
       messages.push(this.message({ id: this.nextId('thinking'), kind: 'thinking', content: segment.text }));
-    } else if (segment.kind === 'assistant' && this.mode === 'history' && segment.text.trim()) {
+    } else if (segment.kind === 'assistant' && (this.mode === 'history' || this.nested) && segment.text.trim()) {
       messages.push(this.message({ id: this.nextId('text'), kind: 'text', role: 'assistant', content: segment.text }));
     } else if (segment.kind === 'user' && (segment.text.trim() || segment.images.length || segment.files.length)) {
       messages.push(this.message({
@@ -511,7 +825,11 @@ export class AntigravityUpdateNormalizer {
     this.tools.set(state.toolCallId, state);
     const messages = this.closeSegment();
     const { toolName, toolInput } = mapAntigravityToolCall(state);
-    const toolId = state.toolCallId;
+    const toolId = this.toolRowId(state.toolCallId);
+    const isSubagentCall = toolName === 'Task';
+    if (isSubagentCall) {
+      this.observeSubagentCall(state);
+    }
 
     if (this.mode === 'history') {
       let toolMessage = this.historyToolMessages.get(toolId);
@@ -526,12 +844,22 @@ export class AntigravityUpdateNormalizer {
       if (isFinishedStatus(state.status)) {
         toolMessage.toolResult = { content: readToolResultText(state, toolName), isError: isToolFailure(state) };
       }
+      if (isSubagentCall) {
+        this.writeSubagentCard(state.toolCallId);
+      }
       return messages;
     }
 
     if (!this.emittedToolUse.has(toolId)) {
       this.emittedToolUse.add(toolId);
-      messages.push(this.message({ id: `agy_tool_${toolId}`, kind: 'tool_use', toolName, toolInput, toolId }));
+      const subagent = isSubagentCall ? this.readSubagentInfo(state.toolCallId) : undefined;
+      const call = this.subagentCalls.get(state.toolCallId);
+      if (call && subagent) {
+        call.lastSentCard = JSON.stringify(subagent);
+      }
+      messages.push(this.message({ id: `agy_tool_${toolId}`, kind: 'tool_use', toolName, toolInput, toolId, ...(subagent ? { subagent } : {}) }));
+    } else if (isSubagentCall) {
+      messages.push(...this.writeSubagentCard(state.toolCallId));
     }
     if (isFinishedStatus(state.status) && !this.emittedToolResult.has(toolId)) {
       this.emittedToolResult.add(toolId);
@@ -664,7 +992,16 @@ async function loadHistory(providerSessionId: string, cwd: string): Promise<Norm
   await withAntigravityAcp({ cwd }, async (connection) => {
     connection.onNotification((method, params) => {
       const record = readObjectRecord(params);
-      if (method !== 'session/update' || readOptionalString(record?.sessionId) !== providerSessionId) {
+      if (method !== 'session/update') {
+        return;
+      }
+      const updateSessionId = readOptionalString(record?.sessionId);
+      if (updateSessionId !== providerSessionId) {
+        // A subagent's own session goes onto its card, which is a row of
+        // this history already; anything else is not this conversation's.
+        if (updateSessionId) {
+          normalizer.pushSubagentUpdate(updateSessionId, record?.update);
+        }
         return;
       }
       messages.push(...normalizer.push(record?.update));

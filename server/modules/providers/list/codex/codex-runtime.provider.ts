@@ -59,6 +59,7 @@ import type {
 } from '@/shared/types.js';
 import { normalizeAttachmentDescriptors } from '@/shared/image-attachments.js';
 import { applySkipPermissionsSetting, readObjectRecord, readOptionalString, readQuestionAnswers } from '@/shared/utils.js';
+import { CodexLiveSubagents } from '@/modules/providers/list/codex/codex-live-subagents.js';
 
 import { codexAppServer } from './codex-app-server.client.js';
 
@@ -919,6 +920,16 @@ async function queryCodex(
         }
       };
 
+      // The agents this turn spawns: their cards and what they do.
+      const subagents = new CodexLiveSubagents({
+        sessionId: chatSessionId,
+        itemRows: (item) => {
+          const transformed = transformCodexThreadItem(item);
+          return transformed ? context.normalizeMessage(transformed, chatSessionId()) : [];
+        },
+        send,
+      });
+
       const removeExitListener = onExit((reason) => {
         streamingReply = null;
         replyStream.finish();
@@ -930,8 +941,13 @@ async function queryCodex(
       const removeNotificationListener = onNotification((method, rawParams) => {
         const params = readObjectRecord(rawParams);
         // Sub-agents run on threads of their own over the same connection;
-        // only this thread's events belong to this chat.
-        if (!params || !session.threadId || params.threadId !== session.threadId) {
+        // only this thread's events are the chat's own rows, and a spawned
+        // agent's go onto its card (anything else is dropped there).
+        if (params && session.threadId && params.threadId !== session.threadId) {
+          subagents.observeOtherThread(method, params);
+          return;
+        }
+        if (!params || !session.threadId) {
           return;
         }
 
@@ -948,6 +964,9 @@ async function queryCodex(
               return;
             }
             itemsById.set(itemId, item);
+            if (subagents.observeParentItem(method, item)) {
+              return;
+            }
             // In-flight rows are worth showing only for what a user waits on —
             // a shell command and an MCP call. Everything else arrives whole.
             if (method === 'item/started' && item.type !== 'commandExecution' && item.type !== 'mcpToolCall') {
@@ -1092,6 +1111,7 @@ async function queryCodex(
           throw new Error('Codex started a thread without an id.');
         }
         session.threadId = threadId;
+        subagents.start(threadId);
 
         if (!capturedSessionId) {
           capturedSessionId = threadId;
@@ -1139,6 +1159,7 @@ async function queryCodex(
 
         await turnFinished;
       } finally {
+        subagents.dispose();
         removeNotificationListener();
         removeExitListener();
         session.turnEnded = true;

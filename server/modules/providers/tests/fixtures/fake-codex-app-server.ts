@@ -34,7 +34,21 @@ type Step =
   | { type: 'complete'; status?: 'completed' | 'failed'; error?: string }
   /** Never ends the turn; only `turn/interrupt` (or a kill) does. */
   | { type: 'pause'; ms?: number }
-  | { type: 'hang' };
+  | { type: 'hang' }
+  /**
+   * A multi-agent v2 `spawn_agent` call, as 0.177.4 reports it: the parent's
+   * `subAgentActivity` item (`kind: "started"`, `id` = the call id) started
+   * and completed, then the agent's own `turn/started` on its thread.
+   */
+  | { type: 'spawnSubagent'; callId: string; childThreadId: string; agentPath: string; model?: string }
+  /** One item of a spawned agent's thread: `item/started` (unless `completedOnly`) and `item/completed`. */
+  | { type: 'subagentItem'; childThreadId: string; item: JsonObject; completedOnly?: boolean }
+  /**
+   * The end of a spawned agent's run: its `turn/completed` (a failure carries
+   * `turn.error.message`) and, for a run that succeeded, the parent's
+   * `subAgentActivity` `kind: "completed"`, as 0.177.4 sends them.
+   */
+  | { type: 'finishSubagent'; childThreadId: string; agentPath: string; status?: 'completed' | 'failed'; error?: string; finalMessage?: string };
 
 type Scenario = {
   /** Id `thread/start` answers with; `thread/resume` echoes the id it is given. */
@@ -126,6 +140,40 @@ async function runSteps() {
         : null);
     } else if (step.type === 'hang') {
       return;
+    } else if (step.type === 'spawnSubagent') {
+      const item = {
+        type: 'subAgentActivity', model: step.model ?? 'fake-agent-model', reasoningEffort: null, id: step.callId,
+        kind: 'started', agentThreadId: step.childThreadId, agentPath: step.agentPath, startedAtMs: Date.now(), completedAtMs: null,
+      };
+      notify('item/started', { threadId, turnId: TURN_ID, item });
+      notify('item/completed', { threadId, turnId: TURN_ID, item: { ...item, completedAtMs: Date.now() } });
+      notify('turn/started', { threadId: step.childThreadId, turn: { ...turn('inProgress'), id: `${step.childThreadId}-turn` } });
+    } else if (step.type === 'subagentItem') {
+      const params = { threadId: step.childThreadId, turnId: `${step.childThreadId}-turn` };
+      if (!step.completedOnly) {
+        notify('item/started', { ...params, item: { ...step.item, status: 'inProgress', aggregatedOutput: null, exitCode: null } });
+      }
+      notify('item/completed', { ...params, item: step.item });
+    } else if (step.type === 'finishSubagent') {
+      const childTurnId = `${step.childThreadId}-turn`;
+      const status = step.status ?? 'completed';
+      notify('turn/completed', {
+        threadId: step.childThreadId,
+        turn: {
+          ...turn(status, step.error ? { message: step.error, codexErrorInfo: 'internalServerError', additionalDetails: null, misalignment: null } : null),
+          id: childTurnId,
+          itemsView: 'summary',
+          items: step.finalMessage ? [{ type: 'agentMessage', id: `${childTurnId}-final`, text: step.finalMessage, phase: null, memoryCitation: null, delivery: null, questions: null, moderation: null }] : [],
+        },
+      });
+      if (status === 'completed') {
+        const item = {
+          type: 'subAgentActivity', model: null, reasoningEffort: null, id: `subagent-completed-${childTurnId}`,
+          kind: 'completed', agentThreadId: step.childThreadId, agentPath: step.agentPath,
+        };
+        notify('item/started', { threadId, turnId: TURN_ID, item });
+        notify('item/completed', { threadId, turnId: TURN_ID, item });
+      }
     }
   }
 }

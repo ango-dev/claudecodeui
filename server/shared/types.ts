@@ -963,6 +963,14 @@ export type SubagentInfo = {
    * lets the UI say so instead of silently showing a partial timeline.
    */
   activityCount?: number;
+  /**
+   * The provider gave no account of the agent's own steps — only its task and
+   * its result — so the card says so instead of opening onto an empty
+   * timeline. Set by Antigravity when agy reported nothing from the agent's
+   * own session, and by Codex when the agent's rollout could not be found.
+   * Never set while the steps may still arrive.
+   */
+  activityUnavailable?: boolean;
 };
 
 /**

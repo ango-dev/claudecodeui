@@ -30,6 +30,36 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 
+/** One step of a subagent's own session: what it says, thinks and runs. */
+type SubagentStep =
+  | { type: 'text'; chunks: string[] }
+  | { type: 'thought'; chunks: string[] }
+  | { type: 'tool'; id: string; name: string; kind: string; title: string; rawInput: Record<string, unknown>; output: string; failed?: boolean };
+
+/**
+ * One agent a subagent call (`invoke_subagent`) launches.
+ *
+ * What real agy 1.5.19 reports about a subagent beyond the call itself is not
+ * recorded. With `childSessionId` the agent is reported in the shapes ACP
+ * defines for subagents: a `subagent_update` on the parent session naming the
+ * child session (unless `announce: 'content'`, where only the call's
+ * `{ type: "session" }` content names it), the child's own `session/update`s
+ * under its session id, its `state_update` (`idle` with `end_turn` or
+ * `error`), and the call's completion carrying the `session` content item.
+ * Without it, only the call and its result are reported.
+ */
+type SubagentSpec = {
+  id: string;
+  name?: 'invoke_subagent' | 'browser_subagent';
+  title: string;
+  prompt: string;
+  childSessionId?: string;
+  announce?: 'subagent_update' | 'content';
+  steps?: SubagentStep[];
+  result: string;
+  failed?: boolean;
+};
+
 type Step =
   | { type: 'text'; chunks: string[] }
   | { type: 'thought'; chunks: string[] }
@@ -53,7 +83,9 @@ type Step =
   | { type: 'delay'; ms: number }
   /** Waits until the prompt is cancelled. */
   | { type: 'hang' }
-  | { type: 'crash' };
+  | { type: 'crash' }
+  /** Subagent calls run together: launched in order, their agents' steps interleaved, then settled. */
+  | { type: 'subagents'; agents: SubagentSpec[] };
 
 type Scenario = {
   /** `required`: every session method answers -32000, like a signed-out agy. */
@@ -226,6 +258,88 @@ const update = (sessionId: string, payload: Record<string, unknown>, record = tr
   }
 };
 
+/**
+ * A subagent's own update: sent under its session id and kept in the parent
+ * session's history (marked with the session it came from) so `session/load`
+ * replays it there, as ACP has an agent replay its children's history.
+ */
+const childUpdate = (parentSessionId: string, childSessionId: string, payload: Record<string, unknown>, record = true) => {
+  write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: childSessionId, update: payload } });
+  if (record) {
+    const state = readState();
+    const stored = state.sessions[parentSessionId];
+    if (stored) {
+      stored.history.push({ ...payload, __sessionId: childSessionId });
+      writeState(state);
+    }
+  }
+};
+
+async function runSubagents(sessionId: string, agents: SubagentSpec[]) {
+  const callOf = (agent: SubagentSpec) => ({
+    toolCallId: agent.id,
+    name: agent.name ?? 'invoke_subagent',
+    args: { Prompt: agent.prompt },
+    rawInput: { Prompt: agent.prompt },
+    kind: 'other',
+    title: agent.title,
+  });
+  for (const agent of agents) {
+    update(sessionId, { sessionUpdate: 'tool_call', ...callOf(agent), status: 'in_progress' });
+    if (agent.childSessionId && agent.announce !== 'content') {
+      update(sessionId, {
+        sessionUpdate: 'subagent_update',
+        sessionId: agent.childSessionId,
+        title: agent.title,
+        description: agent.prompt,
+        state: { state: 'running' },
+      });
+    }
+  }
+  const queues = agents.map((agent) => [...(agent.childSessionId ? agent.steps ?? [] : [])]);
+  while (queues.some((queue) => queue.length > 0)) {
+    for (const [index, agent] of agents.entries()) {
+      const step = queues[index].shift();
+      if (!step || !agent.childSessionId) {
+        continue;
+      }
+      const child = agent.childSessionId;
+      if (step.type === 'tool') {
+        const base = { toolCallId: step.id, name: step.name, args: step.rawInput, kind: step.kind, title: step.title, rawInput: step.rawInput };
+        childUpdate(sessionId, child, { sessionUpdate: 'tool_call', ...base, status: 'in_progress' }, false);
+        childUpdate(sessionId, child, {
+          sessionUpdate: 'tool_call',
+          ...base,
+          status: step.failed ? 'failed' : 'completed',
+          rawOutput: { output: step.output, exit_code: step.failed ? 1 : 0 },
+          content: [{ type: 'content', content: { type: 'text', text: step.output } }],
+        });
+      } else {
+        for (const chunk of step.chunks) {
+          childUpdate(sessionId, child, { sessionUpdate: step.type === 'text' ? 'agent_message_chunk' : 'agent_thought_chunk', content: { type: 'text', text: chunk } });
+        }
+      }
+      await sleep(5);
+    }
+  }
+  for (const agent of agents) {
+    if (agent.childSessionId) {
+      // Never replayed: a child's state is reported afresh, not from history.
+      childUpdate(sessionId, agent.childSessionId, { sessionUpdate: 'state_update', state: 'idle', stopReason: agent.failed ? 'error' : 'end_turn' }, false);
+    }
+    update(sessionId, {
+      sessionUpdate: 'tool_call_update',
+      ...callOf(agent),
+      status: agent.failed ? 'failed' : 'completed',
+      rawOutput: { output: agent.result },
+      content: [
+        ...(agent.childSessionId ? [{ type: 'session', sessionId: agent.childSessionId }] : []),
+        { type: 'content', content: { type: 'text', text: agent.result } },
+      ],
+    });
+  }
+}
+
 const askClient = (method: string, params: unknown): Promise<any> => new Promise((resolve) => {
   // Real agy uses string ids for its own requests.
   const id = String(nextClientRequestId++);
@@ -307,6 +421,8 @@ async function runPrompts(sessionId: string, session: Live) {
       } else if (step.type === 'crash') {
         await writeChain;
         process.exit(3);
+      } else if (step.type === 'subagents') {
+        await runSubagents(sessionId, step.agents);
       }
     }
     if (session.prompts[0] !== prompt) {
@@ -398,7 +514,12 @@ async function handle(message: any) {
       }
       if (method === 'session/load') {
         for (const entry of stored.history) {
-          update(params.sessionId, entry as Record<string, unknown>, false);
+          const { __sessionId, ...payload } = entry as Record<string, unknown>;
+          if (typeof __sessionId === 'string') {
+            childUpdate(params.sessionId, __sessionId, payload, false);
+          } else {
+            update(params.sessionId, payload, false);
+          }
         }
         if (scenario.loadDelayMs) {
           await sleep(scenario.loadDelayMs);

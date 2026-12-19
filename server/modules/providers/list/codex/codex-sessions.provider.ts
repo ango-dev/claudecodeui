@@ -5,6 +5,7 @@ import readline from 'node:readline';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
+import { isCodexThreadTurnLive } from '@/modules/providers/list/codex/codex-live-subagents.js';
 import { buildCodexContextUsage } from '@/shared/index.js';
 import { parseFilesInputTag, toImageAttachments } from '@/shared/image-attachments.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
@@ -969,8 +970,121 @@ type CodexSubagentRecord = {
   message: AnyRecord;
   agentPath?: string;
   agentThreadId?: string;
+  nickname?: string;
+  model?: string;
+  /** Whether the Task row already has its result row. */
   isComplete: boolean;
+  /**
+   * What the parent's rollout says about how the agent's run ended, short of
+   * an answer delivered to it: a v2 `SubAgentActivity` `completed` /
+   * `interrupted`, or a v1 `wait` call's per-agent state.
+   */
+  reported?: { status: SubagentInfo['status']; result?: string };
 };
+
+/** A v1 agent state as the rollout spells it: `"running"`, `{"completed": "…"}`, `{"errored": "…"}`. */
+function readCodexCollabAgentState(state: unknown): { status: SubagentInfo['status']; message?: string } | null {
+  const word = typeof state === 'string' ? state : Object.keys(readObjectRecord(state) ?? {})[0];
+  const message = typeof state === 'string' ? undefined : readNonEmptyString(readObjectRecord(state)?.[word ?? '']);
+  switch (word) {
+    case 'completed':
+      return { status: 'completed', message };
+    case 'errored':
+    case 'not_found':
+      return { status: 'failed', message };
+    case 'interrupted':
+    case 'shutdown':
+      return { status: 'stopped', message };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Takes one paginated-rollout `item_completed` about spawned agents
+ * (recorded from Codex 0.177.4):
+ *
+ * - v2 `SubAgentActivity`: `kind: "started"` names the spawn call (`id`), the
+ *   agent's thread (`agent_thread_id`) and path; `kind: "completed"` (only
+ *   for a run that succeeded) and `"interrupted"` report how it ended. A
+ *   `started` whose call is not in the file (a spawn made from inside an
+ *   `exec` script, or a resumed thread) gets a Task row of its own.
+ * - v1 `CollabAgentToolCall`: a `spawn_agent` names the thread in
+ *   `receiver_thread_ids`, its nickname in `receiver_agents`; a `wait`
+ *   carries each agent's state and final message in `agents_states`.
+ */
+function observeCodexSubagentItem(
+  item: AnyRecord,
+  timestamp: string,
+  messages: AnyRecord[],
+  subagentsByCallId: Map<string, CodexSubagentRecord>,
+  subagentsByPath: Map<string, CodexSubagentRecord>,
+): void {
+  const findByThread = (threadId: string | undefined) => (threadId
+    ? [...subagentsByCallId.values()].find((record) => record.agentThreadId === threadId)
+    : undefined);
+
+  if (item.type === 'SubAgentActivity') {
+    const kind = readNonEmptyString(item.kind);
+    const agentThreadId = readNonEmptyString(item.agent_thread_id);
+    const agentPath = readNonEmptyString(item.agent_path);
+    if (kind === 'started') {
+      const callId = readNonEmptyString(item.id);
+      if (!callId) {
+        return;
+      }
+      let record = subagentsByCallId.get(callId);
+      if (!record) {
+        const taskMessage: AnyRecord = {
+          uuid: callId,
+          type: 'tool_use',
+          timestamp,
+          toolName: 'Task',
+          toolInput: JSON.stringify({ description: humanizeCodexToolName(agentPath?.split('/').filter(Boolean).pop() || 'agent') }),
+          toolCallId: callId,
+        };
+        messages.push(taskMessage);
+        record = { toolCallId: callId, message: taskMessage, isComplete: false };
+        subagentsByCallId.set(callId, record);
+      }
+      record.agentThreadId = agentThreadId ?? record.agentThreadId;
+      record.model = readNonEmptyString(item.model) ?? record.model;
+      if (agentPath) {
+        record.agentPath = agentPath;
+        subagentsByPath.set(agentPath, record);
+      }
+      return;
+    }
+    const record = findByThread(agentThreadId);
+    if (record && (kind === 'completed' || kind === 'interrupted')) {
+      record.reported = { status: kind === 'completed' ? 'completed' : 'stopped', result: record.reported?.result };
+    }
+    return;
+  }
+
+  const tool = readNonEmptyString(item.tool);
+  const receivers = Array.isArray(item.receiver_thread_ids)
+    ? item.receiver_thread_ids.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+    : [];
+  if (tool === 'spawn_agent' || tool === 'spawnAgent') {
+    const record = subagentsByCallId.get(readNonEmptyString(item.id) ?? '');
+    if (record) {
+      record.agentThreadId ??= receivers[0];
+      record.model ??= readNonEmptyString(item.model);
+      const receiver = Array.isArray(item.receiver_agents) ? readObjectRecord(item.receiver_agents[0]) : null;
+      record.nickname ??= readNonEmptyString(receiver?.agent_nickname);
+    }
+    return;
+  }
+
+  for (const [threadId, rawState] of Object.entries(readObjectRecord(item.agents_states) ?? {})) {
+    const record = findByThread(threadId);
+    const state = readCodexCollabAgentState(rawState);
+    if (record && state) {
+      record.reported = { status: state.status, result: state.message ?? record.reported?.result };
+    }
+  }
+}
 
 function parseCodexSubagentMessage(payload: AnyRecord): {
   author: string;
@@ -1058,6 +1172,14 @@ type CodexSubagentTranscript = {
   nickname?: string;
   agentPath?: string;
   model?: string;
+  /**
+   * How the agent's last own turn ended: `task_complete` (its
+   * `last_agent_message`, or `error` for a failed run) or `turn_aborted`.
+   * Absent while it runs, or when its run was cut off without a record.
+   */
+  outcome?: { status: 'completed' | 'failed' | 'stopped'; result?: string };
+  /** When that outcome was recorded, for the result row's place in the transcript. */
+  outcomeTimestamp?: string;
 };
 
 /**
@@ -1080,6 +1202,14 @@ async function readCodexSubagentTranscript(filePath: string): Promise<CodexSubag
   }
 
   const rl = readline.createInterface({ input: fileStream, crlfDelay: Infinity });
+  /**
+   * A forked agent's rollout opens with a copy of its parent's conversation
+   * (the parent's prompt and its own `spawn_agent` call among it); its own
+   * work starts at the row `subagent_history_start_ordinal` names. Older
+   * rollouts carry no ordinals and no copy.
+   */
+  let ownHistoryStart = 0;
+  let sawOwnMeta = false;
 
   for await (const line of rl) {
     if (!line.trim()) {
@@ -1099,10 +1229,39 @@ async function readCodexSubagentTranscript(filePath: string): Promise<CodexSubag
     }
 
     if (entry.type === 'session_meta') {
+      // The agent's own meta comes first; a copy of its parent's follows it
+      // inside the inherited part, and is not the agent's identity.
+      if (sawOwnMeta && typeof entry.ordinal === 'number' && entry.ordinal < ownHistoryStart) {
+        continue;
+      }
+      sawOwnMeta = true;
       // A resumed rollout writes a second, sparser session_meta; assigning
       // unconditionally would erase the identity the first one carried.
       transcript.nickname = readNonEmptyString(payload.agent_nickname) ?? transcript.nickname;
       transcript.agentPath = readNonEmptyString(payload.agent_path) ?? transcript.agentPath;
+      if (typeof payload.subagent_history_start_ordinal === 'number') {
+        ownHistoryStart = payload.subagent_history_start_ordinal;
+      }
+      continue;
+    }
+
+    if (typeof entry.ordinal === 'number' && entry.ordinal < ownHistoryStart) {
+      continue;
+    }
+
+    if (entry.type === 'event_msg') {
+      if (payload.type === 'task_started') {
+        delete transcript.outcome;
+      } else if (payload.type === 'task_complete') {
+        const error = readNonEmptyString(readObjectRecord(payload.error)?.message);
+        transcript.outcome = error
+          ? { status: 'failed', result: error }
+          : { status: 'completed', result: readNonEmptyString(payload.last_agent_message) };
+        transcript.outcomeTimestamp = typeof entry.timestamp === 'string' ? entry.timestamp : undefined;
+      } else if (payload.type === 'turn_aborted') {
+        transcript.outcome = { status: 'stopped' };
+        transcript.outcomeTimestamp = typeof entry.timestamp === 'string' ? entry.timestamp : undefined;
+      }
       continue;
     }
 
@@ -1323,6 +1482,8 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
 
   const subagentsByCallId = new Map<string, CodexSubagentRecord>();
   const subagentsByPath = new Map<string, CodexSubagentRecord>();
+  /** This rollout's own thread, from its first session_meta, to ask whether its turn is live. */
+  let parentThreadId: string | undefined;
   const turns = createCodexTurnTracker();
   /** Each turn's plan card (`<turnId>-plan`), which every `update_plan` of the turn updates. */
   const turnPlanRows = new Map<string, AnyRecord>();
@@ -1361,6 +1522,9 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
     // that produce no transcript entry of their own, and each of those
     // branches ends in a `continue`.
     turns.observe(entry.type, payload);
+    if (entry.type === 'session_meta') {
+      parentThreadId ??= readNonEmptyString(payload.id);
+    }
 
     // ── event_msg ──────────────────────────────────────────────────────────
     if (entry.type === 'event_msg') {
@@ -1443,6 +1607,10 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
       // `UserMessage`; wire `response_item` user rows are internal, not prompts.
       if (payload.type === 'item_completed') {
         const item = readObjectRecord(payload.item);
+        if (item?.type === 'SubAgentActivity' || item?.type === 'CollabAgentToolCall') {
+          observeCodexSubagentItem(item, timestamp, messages, subagentsByCallId, subagentsByPath);
+          continue;
+        }
         if (item?.type === 'UserMessage') {
           const content = extractCodexTextContent(item.content);
           const images = extractCodexTypedUserImages(item.content);
@@ -1868,13 +2036,22 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
       const subagent = subagentsByCallId.get(callId);
       if (subagent) {
         try {
-          const taskPath = readNonEmptyString((JSON.parse(rawOutput) as AnyRecord).task_name);
+          const spawnOutput = JSON.parse(rawOutput) as AnyRecord;
+          const taskPath = readNonEmptyString(spawnOutput.task_name);
           if (taskPath) {
             subagent.agentPath = taskPath;
             subagentsByPath.set(taskPath, subagent);
           }
+          // Multi-agent v1 answers with the new thread and its nickname
+          // (`{"agent_id": …, "nickname": …}`, recorded from Codex 0.177.4).
+          subagent.agentThreadId ??= readNonEmptyString(spawnOutput.agent_id);
+          subagent.nickname ??= readNonEmptyString(spawnOutput.nickname);
         } catch {
-          // The sub_agent_activity event normally supplies the path.
+          // The sub_agent_activity event normally supplies the path. A spawn
+          // that never started an agent answers with its error as plain text.
+          if (!subagent.agentThreadId && rawOutput.trim()) {
+            subagent.reported = { status: 'failed', result: rawOutput.trim() };
+          }
         }
         continue;
       }
@@ -1928,7 +2105,12 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
     }
   }
 
-  await attachCodexSubagentTranscripts(sessionFilePath, subagentsByCallId);
+  await attachCodexSubagentTranscripts(
+    sessionFilePath,
+    subagentsByCallId,
+    messages,
+    Boolean(parentThreadId && isCodexThreadTurnLive(parentThreadId)),
+  );
 
   // A rollback is recorded after the turns it retires, so a prompt can be
   // anchored and then retired later in the same file. Its rows still render —
@@ -1946,11 +2128,23 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
 
 /**
  * Loads each spawned agent's own rollout and hangs its timeline off the
- * `Task` row that started it.
+ * `Task` row that started it, with how the agent's run ended.
+ *
+ * The outcome comes from, in order: an answer the parent was handed (already
+ * the row's result), the agent's own last `task_complete` / `turn_aborted`,
+ * then what the parent's rollout reported (`SubAgentActivity` `completed`, a
+ * v1 `wait` state). Short of all of them the agent is `running` while its
+ * parent's turn is (`parentTurnLive`) and `stopped` otherwise: its app-server
+ * ended with that turn, so no outcome is coming.
+ *
+ * A result the parent was not handed is added as the row's result, so the
+ * card shows the agent's answer (or its error) either way.
  */
 async function attachCodexSubagentTranscripts(
   parentFilePath: string,
   subagentsByCallId: Map<string, CodexSubagentRecord>,
+  messages: AnyRecord[],
+  parentTurnLive: boolean,
 ): Promise<void> {
   for (const record of subagentsByCallId.values()) {
     let parsedInput: AnyRecord = {};
@@ -1967,25 +2161,47 @@ async function attachCodexSubagentTranscripts(
     const subagent: SubagentInfo = {
       id: record.agentThreadId ?? record.toolCallId,
       description: readNonEmptyString(parsedInput.description as string | undefined) ?? agentName,
-      status: record.isComplete ? 'completed' : 'running',
+      status: 'running',
+      ...(record.model ? { model: record.model } : {}),
     };
 
+    let transcript: CodexSubagentTranscript | null = null;
     if (record.agentThreadId) {
       const rolloutPath = await findCodexSubagentRollout(parentFilePath, record.agentThreadId);
       if (rolloutPath) {
-        const transcript = await readCodexSubagentTranscript(rolloutPath);
+        transcript = await readCodexSubagentTranscript(rolloutPath);
         if (transcript.activity.length > 0) {
           record.message.subagentTools = transcript.activity
             .slice(0, MAX_TRANSMITTED_SUBAGENT_ACTIVITIES)
             .map(truncateSubagentActivity);
           subagent.activityCount = transcript.activity.length;
         }
-        subagent.name = transcript.nickname ?? agentName;
-        subagent.model = transcript.model;
+        subagent.name = transcript.nickname ?? record.nickname ?? agentName;
+        subagent.model = transcript.model ?? subagent.model;
       }
     }
 
-    subagent.name = subagent.name ?? agentName;
+    const outcome = transcript?.outcome ?? record.reported;
+    subagent.status = outcome?.status
+      ?? (record.isComplete ? 'completed' : parentTurnLive ? 'running' : 'stopped');
+    const outcomeResult = outcome?.result ?? record.reported?.result;
+    if (!record.isComplete && subagent.status !== 'running' && outcomeResult) {
+      messages.push({
+        type: 'tool_result',
+        timestamp: transcript?.outcomeTimestamp ?? record.message.timestamp,
+        toolCallId: record.toolCallId,
+        output: outcomeResult,
+        isError: subagent.status === 'failed',
+      });
+      record.isComplete = true;
+    }
+    if (!transcript && record.agentThreadId && subagent.status !== 'running') {
+      // The agent ran, but its rollout could not be found, so the card
+      // shows the task and result and says that is all there is.
+      subagent.activityUnavailable = true;
+    }
+
+    subagent.name = subagent.name ?? record.nickname ?? agentName;
     record.message.subagent = subagent;
   }
 }

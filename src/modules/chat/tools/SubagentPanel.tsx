@@ -67,8 +67,9 @@ const STATUS_STYLES: Record<SubagentInfo['status'], string> = {
 
 /**
  * Rendered by chat's MessageComponent for any tool call that spawned a
- * subagent — Claude's `Agent`/`Task` and Codex's `spawn_agent` both normalize
- * to the same shape, so both render through this one panel.
+ * subagent — Claude's `Agent`/`Task`, Codex's `spawn_agent`, OpenCode's `task`
+ * and Antigravity's `invoke_subagent` all normalize to the same shape, so all
+ * render through this one panel.
  *
  * The timeline is mounted only while the panel is open (and for the moment
  * its close takes to fade out). The shared Collapsible keeps its children
@@ -114,6 +115,17 @@ export const SubagentPanel = memo(({
   const nickname = subagent?.name && subagent.name !== subagent.type ? subagent.name : '';
   const description = subagent?.description ?? String(parsedInput.description ?? '');
   const prompt = String(parsedInput.prompt ?? '');
+  // An open card never shows an empty box: with no steps to draw it says why.
+  let emptyTimelineNote: string | null = null;
+  if (entries.length === 0) {
+    if (subagent?.activityUnavailable) {
+      emptyTimelineNote = 'The provider did not report this agent\u2019s individual steps \u2014 only its task and result.';
+    } else if (status === 'running') {
+      emptyTimelineNote = 'Waiting for the agent\u2019s first step\u2026';
+    } else if (!prompt && !resultText) {
+      emptyTimelineNote = 'Nothing was recorded for this agent.';
+    }
+  }
 
   return (
     <div className="my-1 border-l-2 border-l-purple-500 py-0.5 pl-3 dark:border-l-purple-400">
@@ -181,6 +193,10 @@ export const SubagentPanel = memo(({
           createDiff={createDiff}
           selectedProject={selectedProject}
         />
+
+        {emptyTimelineNote && (
+          <div className="text-[11px] italic text-muted-foreground/70">{emptyTimelineNote}</div>
+        )}
 
         {resultText && (
           <div className="rounded border border-border/40 bg-muted/30 p-2">

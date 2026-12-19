@@ -361,8 +361,16 @@ Mappings:
   `create_file` / a diff without old text → Write, `replace_file_content` /
   `edit_file` → Edit, `grep_search` → Grep, `find_by_name` / `list_dir` →
   Glob, `read_url_content` → WebFetch, `search_web` → WebSearch,
-  `invoke_subagent` → Task, ACP `plan` → TodoWrite; anything else keeps agy's
-  name.
+  `invoke_subagent` / `browser_subagent` → Task, ACP `plan` → TodoWrite;
+  anything else keeps agy's name.
+- Subagents: a Task card carries `subagent`. Its steps come in ACP's subagent
+  shapes when agy sends them (not recorded from agy 1.5.19): a
+  `subagent_update` naming the child session, a `{ type: "session" }` content
+  item on the call, the child's `session/update`s under its own session id
+  (live: sent with `parentToolUseId`; history: the card's `subagentTools`)
+  and its `state_update`. Child sessions never become rows of the chat or
+  sessions of the sidebar. An agent agy reported nothing of beyond its call
+  shows its task and result with `activityUnavailable`.
 - Permission requests reach the chat banner with OpenCode's
   `context: { patterns, always }` shape, so the banner offers "Always allow";
   that answer picks agy's `allow_always` option when offered, else
@@ -423,8 +431,22 @@ Mappings:
   `mcpToolCall` → `mcp__server__tool`, `webSearch` → WebSearch,
   `turn/plan/updated` → TodoWrite, `plan` → ExitPlanMode,
   `contextCompaction` → a "Context compacted" note,
-  `thread/tokenUsage/updated` → the token budget. Sub-agent threads on the
-  same connection are ignored.
+  `thread/tokenUsage/updated` → the token budget.
+- Spawned agents (`codex-live-subagents.ts`): each spawn is a `Task` card
+  keyed by its `spawn_agent` call id — from the parent's `subAgentActivity`
+  item (multi-agent v2: `kind: started` names the agent's thread,
+  `kind: completed` reports a run that succeeded) or `collabAgentToolCall`
+  `spawnAgent` (v1, with the prompt; `wait`'s `agentsStates` carries the
+  answer). The agent's own thread notifications (same connection, its own
+  `threadId`) become the card's steps, sent with `parentToolUseId` and ids
+  prefixed with the thread id; its `turn/completed` settles the card
+  (`failed` with `turn.error.message`). Any other thread is ignored. History
+  reads the parent's `item_completed` `SubAgentActivity` /
+  `CollabAgentToolCall` records and the agent's own rollout from its
+  `subagent_history_start_ordinal` (before it is a copy of the parent's
+  conversation), whose `task_complete` gives the answer or error. An agent
+  with no outcome is `running` while its parent's turn is, else `stopped`:
+  the app-server, and the agent, end with the turn.
 - Effort: the model's `supportedReasoningEfforts` (`low` … `ultra`, and
   `persistent` on GPT-6.3 Astra), passed as `turn/start.effort`.
 - Context clearing: the next turn starts a new thread; earlier threads are

@@ -597,7 +597,15 @@ async function runAntigravityTurn(
       usageBeforeSessionKnown.set(updateSessionId, update);
       return;
     }
-    if (!record || replaying || updateSessionId !== turn.providerSessionId) {
+    if (!record || replaying) {
+      return;
+    }
+    if (updateSessionId !== turn.providerSessionId) {
+      // A subagent's own session: its rows go onto its card (stamped with
+      // `parentToolUseId`), never into the chat's own; any other session's
+      // updates are dropped.
+      const subagentRows = updateSessionId && normalizer ? normalizer.pushSubagentUpdate(updateSessionId, update) : null;
+      subagentRows?.forEach((message) => send(message));
       return;
     }
     if (turn.providerSessionId) {
