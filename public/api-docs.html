@@ -550,7 +550,7 @@
                                         <td><code>unattended</code></td>
                                         <td>boolean</td>
                                         <td><span class="badge badge-optional">Optional</span></td>
-                                        <td>Claude only (default: <code>true</code>). While <code>true</code>, a form an MCP server sends mid-call is declined at once. Pass <code>false</code> when a person will watch the run in the UI: the form then appears in any tab that opens the session and waits for an answer there.</td>
+                                        <td>Claude, Codex and Antigravity (default: <code>true</code>). While <code>true</code>, nobody is asked anything: a form an MCP server sends Claude mid-call is declined at once, and a question Codex or Antigravity asks is answered at once as having no answer, so the model carries on with its own judgment. Pass <code>false</code> when a person will watch the run in the UI: the form or question then appears in any tab that opens the session and waits for an answer there.</td>
                                     </tr>
                                     <tr>
                                         <td><code>permissionMode</code></td>

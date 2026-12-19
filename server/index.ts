@@ -36,6 +36,7 @@ import {
     validateApiKey,
 } from './modules/auth/index.js';
 import { taskmasterRoutes } from './modules/taskmaster/index.js';
+import { agentQuestionsMcpRoutes } from './modules/agent-questions/index.js';
 import { commandsRoutes } from './modules/commands/index.js';
 import { settingsRoutes } from './modules/settings/index.js';
 import { createSystemModule } from './modules/system/index.js';
@@ -200,6 +201,12 @@ app.get('/health', (req, res) => {
         version: RUNNING_VERSION
     });
 });
+
+// The MCP endpoint of CloudCLI's question tool, called by agents CloudCLI
+// started (Antigravity). Mounted ahead of the optional API key: an agent has
+// no API key, and every request must carry its own run's random bearer token,
+// which reaches only that run's question card (see the agent-questions module).
+app.use('/api/agent-questions-mcp', parsePublicBody, agentQuestionsMcpRoutes);
 
 // Optional API key validation (if configured)
 app.use('/api', validateApiKey);

@@ -361,8 +361,9 @@ Mappings:
   `create_file` / a diff without old text → Write, `replace_file_content` /
   `edit_file` → Edit, `grep_search` → Grep, `find_by_name` / `list_dir` →
   Glob, `read_url_content` → WebFetch, `search_web` → WebSearch,
-  `invoke_subagent` / `browser_subagent` → Task, ACP `plan` → TodoWrite;
-  anything else keeps agy's name.
+  `invoke_subagent` / `browser_subagent` → Task, ACP `plan` → TodoWrite,
+  CloudCLI's `AskUserQuestion` MCP tool → AskUserQuestion; anything else
+  keeps agy's name.
 - Subagents: a Task card carries `subagent`. Its steps come in ACP's subagent
   shapes when agy sends them (not recorded from agy 1.5.19): a
   `subagent_update` naming the child session, a `{ type: "session" }` content
@@ -375,6 +376,18 @@ Mappings:
   `context: { patterns, always }` shape, so the banner offers "Always allow";
   that answer picks agy's `allow_always` option when offered, else
   `allow_once` plus a per-chat memory in CloudCLI.
+- Questions: agy has no ask-the-user tool over ACP (ACP's own
+  `elicitation/create` is only sent to a client that advertises
+  `elicitation`, and whether agy ever sends it is not known), so every `session/new`,
+  `session/resume` and `session/load` carries CloudCLI's `AskUserQuestion`
+  MCP server (the `agent-questions` module): `http` with a per-turn bearer
+  token when agy declares `mcpCapabilities.http`, else the stdio shim
+  (agy 1.5.19 declared no MCP capabilities). A call shows Claude's question
+  card (`context: { answerFormat: 'label-lists' }`), is allowed without a
+  separate approval, notifies like Claude's question, waits with no timeout
+  (`ANTIGRAVITY_QUESTION_TIMEOUT_MS`), and is withdrawn by a stop; an
+  unattended `/api/agent` run declines at once. The token stops working when
+  the turn ends.
 
 Tests: `tests/antigravity-*.test.ts`, against the fake agy in
 `tests/fixtures/fake-agy.ts` (its message shapes are the ones recorded from
@@ -422,7 +435,14 @@ Mappings:
   (`acceptWithExecpolicyAmendment`, saved in `~/.codex/rules`), else an
   approval CloudCLI remembers for the chat (exact command or file paths).
   Deny is `decline` (Codex tells the model and carries on); a stop answers
-  `cancel`. `item/tool/requestUserInput` (plan mode) → AskUserQuestion.
+  `cancel`. `item/tool/requestUserInput` → AskUserQuestion, in every
+  permission mode: Codex offers `request_user_input` outside plan mode only
+  with its `default_mode_request_user_input` feature, which every
+  `thread/start`/`thread/resume` turns on (`config`), together with
+  `developerInstructions` (the user's own `developer_instructions` from
+  `config/read`, then a short note on when to ask). Questions wait with no
+  timeout (`CODEX_QUESTION_TIMEOUT_MS`); an unattended `/api/agent` run
+  answers them at once with no answers.
   `serverRequest/resolved` withdraws a prompt Codex no longer waits on. MCP
   elicitations are cancelled.
 - Items: `agentMessage` → text, `reasoning` → thinking, `commandExecution` →

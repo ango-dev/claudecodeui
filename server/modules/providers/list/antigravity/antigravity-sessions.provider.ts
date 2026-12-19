@@ -1,6 +1,7 @@
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
+import { AGENT_QUESTION_TOOL_NAME, isAgentQuestionToolName } from '@/modules/agent-questions/index.js';
 import { sessionsDb } from '@/modules/database/index.js';
 import {
   isAntigravityAuthRequiredError,
@@ -143,6 +144,7 @@ const SUBAGENT_TOOLS = new Set(['invoke_subagent', 'browser_subagent']);
  * | `read_url_content`, kind `fetch`                      | WebFetch  |
  * | `search_web`                                          | WebSearch |
  * | `invoke_subagent`, `browser_subagent`                 | Task      |
+ * | CloudCLI's `AskUserQuestion` MCP tool, however agy prefixes it | AskUserQuestion |
  *
  * Anything else keeps agy's own name and raw input, which the chat shows as a
  * generic tool row. Only `run_command` and its `CommandLine` argument are
@@ -160,6 +162,17 @@ function mapAntigravityToolCall(state: ToolCallState): { toolName: string; toolI
   const knownName = name.length > 0 && [
     BASH_TOOLS, READ_TOOLS, WRITE_TOOLS, EDIT_TOOLS, GREP_TOOLS, GLOB_TOOLS, LIST_TOOLS, FETCH_TOOLS, SEARCH_WEB_TOOLS, SUBAGENT_TOOLS,
   ].some((names) => names.has(name));
+
+  // CloudCLI's question tool renders as Claude's question card; its result
+  // text ("Your questions have been answered: ...") fills in the answers.
+  // How agy names an MCP tool's call is not recorded, so the title counts
+  // too when the name is missing.
+  if (isAgentQuestionToolName(state.name) || (!state.name && isAgentQuestionToolName(state.title))) {
+    return {
+      toolName: AGENT_QUESTION_TOOL_NAME,
+      toolInput: Array.isArray(input.questions) ? { questions: input.questions } : input,
+    };
+  }
   // The ACP kind decides only for a tool agy names differently, and only when
   // the input has what the row needs.
   const byKind = (expected: string, hasField: boolean) => !knownName && kind === expected && hasField;

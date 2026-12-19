@@ -15,10 +15,15 @@
  *
  * - Approval requests (`item/commandExecution/requestApproval`,
  *   `item/fileChange/requestApproval`, `item/permissions/requestApproval`)
- *   and the agent's questions (`item/tool/requestUserInput`, plan mode) reach
- *   the chat's permission banner as `permission_request` frames, the same
- *   flow the OpenCode and Antigravity runtimes use. The chat's answer comes
- *   back through `codexRuntime.permissions.resolve`.
+ *   and the agent's questions (`item/tool/requestUserInput`) reach the chat's
+ *   permission banner as `permission_request` frames, the same flow the
+ *   OpenCode and Antigravity runtimes use. The chat's answer comes back
+ *   through `codexRuntime.permissions.resolve`.
+ * - Codex offers its question tool (`request_user_input`) only in plan mode
+ *   unless its `default_mode_request_user_input` feature is on. Every thread
+ *   is started and resumed with that feature on, and with a short developer
+ *   instruction about the tool (`buildCodexDeveloperInstructions`), so Codex
+ *   can ask the user in every permission mode, as Claude can.
  * - `codexRuntime.steer` sends a message into the running turn (`turn/steer`).
  * - A message that is exactly `/compact` compacts the thread's context
  *   (`thread/compact/start`) instead of starting a turn.
@@ -42,6 +47,7 @@ import {
   createNormalizedMessage,
   createStreamDeltaRelay,
 } from '@/shared/index.js';
+import { describeAgentQuestionGuidance } from '@/modules/agent-questions/index.js';
 import {
   createNotificationEvent,
   notifyRunFailed,
@@ -88,11 +94,36 @@ const readTimeoutFromEnv = (name: string, fallback: number): number => {
 const TOOL_APPROVAL_TIMEOUT_MS = readTimeoutFromEnv('CODEX_TOOL_APPROVAL_TIMEOUT_MS', 55_000);
 
 /**
- * Unanswered questions (`request_user_input`, asked in plan mode) are
- * dismissed after this long (0 waits). Longer than for approvals: a question
- * usually needs thought, not just a yes or no.
+ * Unanswered questions (`request_user_input`) are dismissed after this long.
+ * By default (0) they wait until answered, skipped, or the turn is stopped,
+ * as Claude's AskUserQuestion does: a question usually needs thought, and the
+ * user may only see it later through a notification.
  */
-const QUESTION_TIMEOUT_MS = readTimeoutFromEnv('CODEX_QUESTION_TIMEOUT_MS', 30 * 60_000);
+const QUESTION_TIMEOUT_MS = readTimeoutFromEnv('CODEX_QUESTION_TIMEOUT_MS', 0);
+
+/**
+ * Codex's feature flag that offers `request_user_input` outside plan mode.
+ * Under development in Codex 0.177.4 (`codex features list`), where the tool
+ * otherwise answers "request_user_input is unavailable in Default mode".
+ * Sent as a dotted config override, which Codex merges into the user's own
+ * `[features]`; a Codex that does not know it only logs a warning.
+ */
+const CODEX_QUESTION_FEATURE_OVERRIDE = { 'features.default_mode_request_user_input': true } as const;
+
+/** What Codex is told about its question tool, after any developer instructions of the user's own. */
+const CODEX_QUESTION_INSTRUCTIONS = describeAgentQuestionGuidance('request_user_input');
+
+/**
+ * The thread's developer instructions: the user's own (`developer_instructions`
+ * in their Codex config, which `thread/start`'s field would otherwise replace),
+ * then the question tool's guidance.
+ *
+ * Exported for tests.
+ */
+export function buildCodexDeveloperInstructions(userInstructions: string | null): string {
+  const own = userInstructions?.trim();
+  return own ? `${own}\n\n${CODEX_QUESTION_INSTRUCTIONS}` : CODEX_QUESTION_INSTRUCTIONS;
+}
 
 /** How long an abort waits for Codex to report the interrupted turn before the CLI is killed. */
 const INTERRUPT_GRACE_MS = 3_000;
@@ -449,6 +480,21 @@ export function transformCodexPlanUpdate(turnId: string, plan: unknown): AnyReco
   };
 }
 
+/**
+ * The `developer_instructions` of the user's own Codex config as it applies
+ * in `cwd` (`config/read`, project layers included), or null when there are
+ * none or the read fails (an older or newer Codex, a broken config): the
+ * turn then still runs, with only CloudCLI's instructions.
+ */
+async function readCodexDeveloperInstructions(call: AppServerCall, cwd: string): Promise<string | null> {
+  try {
+    const result = readObjectRecord(await call('config/read', { cwd, includeLayers: false }));
+    return readOptionalString(readObjectRecord(result?.config)?.developer_instructions) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // "Always allow" memory
 // ---------------------------------------------------------------------------
@@ -795,9 +841,11 @@ async function queryCodex(
     const unanswered = () => ({
       answers: Object.fromEntries(questions.map((question) => [String(question.id), { answers: [] }])),
     });
-    // Nobody is asked in bypassPermissions (also how /api/agent runs); the
-    // agent is told the questions went unanswered and carries on.
-    if (permissionMode === 'bypassPermissions' || questions.length === 0) {
+    // Asked in every permission mode, as Claude asks. An unattended run (an
+    // /api/agent caller that only reads the response) has nobody to ask: it
+    // answers at once with no answers, which the developer instructions
+    // tell the model to take as "continue with your best judgment".
+    if (options.unattended || session.status === 'aborted' || questions.length === 0) {
       return unanswered();
     }
 
@@ -1102,6 +1150,11 @@ async function queryCodex(
           approvalsReviewer: policy.approvalsReviewer,
           sandbox: policy.sandbox,
           ...(resolvedModel ? { model: resolvedModel } : {}),
+          // Lets the model ask the user (request_user_input) outside plan
+          // mode, and tells it when to. Sent on every start and resume: the
+          // app-server of each turn starts from the config files alone.
+          config: CODEX_QUESTION_FEATURE_OVERRIDE,
+          developerInstructions: buildCodexDeveloperInstructions(await readCodexDeveloperInstructions(call, workingDirectory)),
         };
         const threadResult = readObjectRecord(providerSessionId
           ? await call('thread/resume', { threadId: providerSessionId, excludeTurns: true, ...threadSettings })

@@ -14,7 +14,11 @@
  * during a turn steering it (the first answers `end_turn` at once), unprompted
  * sessions left out of `session/list`, `session/load` replaying history as
  * `session/update`s before answering, and `-32603` for an unknown session on
- * `session/resume`. It also sends a `usage_update` after `session/new`,
+ * `session/resume`. Like any ACP agent it starts the MCP servers a session is
+ * given (`mcpServers` on new/load/resume; stdio, and http when the scenario
+ * declares `mcpCapabilities.http`) and can call their tools: that is not
+ * recorded from agy, and the `tool_call` name it reports for an MCP tool
+ * (`mcp_<server>_<tool>`) is a guess. It also sends a `usage_update` after `session/new`,
  * `session/load` and `session/resume`, as ACP asks agents to; when real agy
  * sends it there is not recorded, so scenario options can delay or drop it.
  *
@@ -25,6 +29,7 @@
  * - FAKE_AGY_STATE: JSON file sessions persist in across processes (default
  *   `$HOME/.fake-agy-state.json`).
  */
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -85,7 +90,14 @@ type Step =
   | { type: 'hang' }
   | { type: 'crash' }
   /** Subagent calls run together: launched in order, their agents' steps interleaved, then settled. */
-  | { type: 'subagents'; agents: SubagentSpec[] };
+  | { type: 'subagents'; agents: SubagentSpec[] }
+  /**
+   * Calls `tool` on the session's MCP server named `server` (default
+   * `cloudcli`) with `args`, reported as a `tool_call` named
+   * `mcp_<server>_<tool>`; asks the client first when `permission` is set.
+   * Cancelling the prompt sends the server `notifications/cancelled`.
+   */
+  | { type: 'mcp_tool'; id: string; server?: string; tool: string; args: Record<string, unknown>; permission?: boolean };
 
 type Scenario = {
   /** `required`: every session method answers -32000, like a signed-out agy. */
@@ -115,6 +127,8 @@ type Scenario = {
   promptResultUsage?: Record<string, number>;
   /** A prompt that ran no `usage` step still sends no `usage_update` at its end. */
   noTurnEndUsage?: boolean;
+  /** Declares `mcpCapabilities.http` in `initialize` (agy 1.5.19 declared no MCP capabilities). */
+  mcpHttp?: boolean;
 };
 
 type StoredSession = { cwd: string; title: string | null; updatedAt: string; prompted: boolean; history: unknown[] };
@@ -220,6 +234,72 @@ type Live = {
   promptCount: number;
 };
 const live = new Map<string, Live>();
+/** The `mcpServers` each session was opened with. */
+const sessionMcpServers = new Map<string, Array<Record<string, any>>>();
+
+type McpConnection = { request(method: string, params: unknown): Promise<any>; notify(method: string, params: unknown): void; close(): void };
+
+/** Connects to one ACP `mcpServers` entry: spawns a stdio server with only the env it names, or POSTs to an http one. */
+function connectMcp(server: Record<string, any>): McpConnection {
+  let nextId = 1;
+  if (server.type === 'http') {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    };
+    for (const header of server.headers ?? []) {
+      headers[header.name] = header.value;
+    }
+    const controller = new AbortController();
+    const post = async (message: unknown) => {
+      const response = await fetch(server.url, { method: 'POST', headers, body: JSON.stringify(message), signal: controller.signal });
+      if (response.status === 202) {
+        return null;
+      }
+      const text = await response.text();
+      if ((response.headers.get('content-type') ?? '').includes('text/event-stream')) {
+        const data = text.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('');
+        return JSON.parse(data);
+      }
+      return JSON.parse(text);
+    };
+    return {
+      request: async (method, params) => post({ jsonrpc: '2.0', id: nextId++, method, params }),
+      notify: (method, params) => {
+        void post({ jsonrpc: '2.0', method, params }).catch(() => {});
+      },
+      close: () => controller.abort(),
+    };
+  }
+  const env: Record<string, string> = {};
+  for (const variable of server.env ?? []) {
+    env[variable.name] = variable.value;
+  }
+  const child = spawn(server.command, server.args ?? [], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stderr.on('data', (chunk) => log({ mcpStderr: String(chunk) }));
+  const pending = new Map<number, (message: any) => void>();
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    const message = JSON.parse(line);
+    pending.get(message.id)?.(message);
+    pending.delete(message.id);
+  });
+  child.on('exit', () => {
+    for (const resolve of pending.values()) {
+      resolve({ error: { message: 'MCP server exited' } });
+    }
+  });
+  return {
+    request: (method, params) => new Promise((resolve) => {
+      const id = nextId++;
+      pending.set(id, resolve);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    }),
+    notify: (method, params) => {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+    },
+    close: () => child.stdin.end(),
+  };
+}
 const pendingClientRequests = new Map<string, (result: any) => void>();
 let nextClientRequestId = 1;
 
@@ -399,6 +479,53 @@ async function runPrompts(sessionId: string, session: Live) {
           rawOutput: finished ? { output: step.output, exit_code: 0 } : { output: allowed ? step.output : 'The user denied this action.' },
           content: step.content ?? [{ type: 'content', content: { type: 'text', text: finished ? step.output : 'denied' } }],
         });
+      } else if (step.type === 'mcp_tool') {
+        const serverName = step.server ?? 'cloudcli';
+        const server = (sessionMcpServers.get(sessionId) ?? []).find((entry) => entry.name === serverName);
+        const base = { toolCallId: step.id, name: `mcp_${serverName}_${step.tool}`, args: step.args, kind: 'other', title: step.tool, rawInput: step.args };
+        update(sessionId, { sessionUpdate: 'tool_call', ...base, status: 'in_progress' }, false);
+        if (step.permission && !args.includes('--dangerously-skip-permissions')) {
+          const answer = await askClient('session/request_permission', {
+            sessionId,
+            toolCall: { sessionUpdate: 'tool_call', ...base, status: 'pending' },
+            options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+          });
+          log({ permissionAnswer: answer });
+        }
+        if (!server) {
+          log({ mcpMissing: serverName });
+          update(sessionId, { sessionUpdate: 'tool_call_update', ...base, status: 'failed', rawOutput: { output: 'no such MCP server' } });
+          continue;
+        }
+        const mcp = connectMcp(server);
+        const initialized = await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fake-agy', version: '1' } });
+        mcp.notify('notifications/initialized', {});
+        const listed = await mcp.request('tools/list', {});
+        log({ mcpInitialize: initialized, mcpTools: listed?.result?.tools?.map((tool: { name: string }) => tool.name) ?? listed });
+        // initialize and tools/list took ids 1 and 2.
+        const callId = 3;
+        let callDone = false;
+        const call = mcp.request('tools/call', { name: step.tool, arguments: step.args });
+        void (async () => {
+          while (!prompt.cancelled && !callDone) {
+            await sleep(10);
+          }
+          if (!callDone) {
+            mcp.notify('notifications/cancelled', { requestId: callId, reason: 'cancelled' });
+          }
+        })();
+        const result = await call;
+        callDone = true;
+        mcp.close();
+        log({ mcpResult: result });
+        const text = (result?.result?.content ?? []).map((block: { text?: string }) => block.text ?? '').join('\n') || result?.error?.message || '';
+        update(sessionId, {
+          sessionUpdate: 'tool_call_update',
+          ...base,
+          status: result?.result?.isError || result?.error ? 'failed' : 'completed',
+          rawOutput: { output: text },
+          content: [{ type: 'content', content: { type: 'text', text } }],
+        });
       } else if (step.type === 'plan') {
         update(sessionId, { sessionUpdate: 'plan', entries: step.entries });
       } else if (step.type === 'usage') {
@@ -465,6 +592,7 @@ async function handle(message: any) {
         promptCapabilities: { image: true, audio: false, embeddedContext: true },
         sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {} },
         auth: { logout: {} },
+        ...(scenario.mcpHttp ? { mcpCapabilities: { http: true, sse: false } } : {}),
       },
       agentInfo: { name: 'Antigravity ACP Server', version: '1.5.19' },
       authMethods: [{ id: 'oauth-personal', name: 'Log in with Google', description: 'Log in with your Google account' }],
@@ -500,6 +628,7 @@ async function handle(message: any) {
       writeState(state);
       const session = newLive();
       live.set(sessionId, session);
+      sessionMcpServers.set(sessionId, params.mcpServers ?? []);
       respond(id, sessionResult(sessionId, session));
       update(sessionId, { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact the conversation now.' }] }, false);
       update(sessionId, { sessionUpdate: 'usage_update', used: 0, size: 1048576 }, false);
@@ -527,6 +656,7 @@ async function handle(message: any) {
       }
       const session = newLive();
       live.set(params.sessionId, session);
+      sessionMcpServers.set(params.sessionId, params.mcpServers ?? []);
       respond(id, sessionResult(params.sessionId, session));
       const restoredUsage = { sessionUpdate: 'usage_update', used: 10267, size: 1048576 };
       const usageAfterRestore = scenario.usageAfterRestore ?? 'immediate';

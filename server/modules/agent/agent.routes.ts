@@ -709,12 +709,15 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    *                                   Claude and Antigravity default/acceptEdits show approval requests in
    *                                   the session's tab.
    *
-   * @param {boolean} unattended - (Optional) Whether nobody will answer the run's MCP elicitation forms.
-   *                              Claude only. Default: true
-   *                              - true: a form an MCP server sends mid-call is declined at once
-   *                              - false: the form is shown in any tab that opens the session and
-   *                                waits for an answer there, as in a chat turn. Pass it when a person
-   *                                will watch the run in the UI.
+   * @param {boolean} unattended - (Optional) Whether nobody will answer what the run asks the user:
+   *                              Claude's MCP elicitation forms, and Codex's and Antigravity's
+   *                              questions. Default: true
+   *                              - true: a form an MCP server sends mid-call is declined at once, and
+   *                                a Codex or Antigravity question is answered at once as having no
+   *                                answer, so the model carries on with its own judgment
+   *                              - false: the form or question is shown in any tab that opens the
+   *                                session and waits for an answer there, as in a chat turn. Pass it
+   *                                when a person will watch the run in the UI.
    *
    * @param {boolean} cleanup - (Optional) Auto-cleanup project directory after completion.
    *                           Default: true
@@ -1172,7 +1175,9 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
           sessionId: appSessionId,
           model: model || providerModels?.DEFAULT,
           effort,
-          permissionMode
+          permissionMode,
+          // Its questions are answered "no answer" at once unless a person watches.
+          unattended
         }, run.writer);
       } else if (provider === 'opencode') {
         logger.log('Starting OpenCode CLI session');
@@ -1194,7 +1199,9 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
           sessionId: appSessionId,
           model: model || providerModels?.DEFAULT,
           effort,
-          permissionMode
+          permissionMode,
+          // Its questions are declined at once unless a person watches.
+          unattended
         }, run.writer);
       }
 

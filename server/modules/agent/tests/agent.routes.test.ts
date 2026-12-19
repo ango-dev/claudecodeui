@@ -417,6 +417,35 @@ test('Agent route keeps a Claude run unattended for any value other than false',
   }
 });
 
+test('Agent route passes unattended on to Codex and Antigravity, whose questions it decides', async () => {
+  for (const provider of ['codex', 'antigravity'] as const) {
+    for (const [extraBody, expected] of [[{}, true], [{ unattended: false }, false], [{ unattended: 'false' }, false]] as const) {
+      const runOptions: Array<{ unattended?: boolean }> = [];
+      const record = (async (_prompt: string, options: { unattended?: boolean }) => {
+        runOptions.push(options);
+      });
+      await withAgentServer(createDependencies({
+        fileSystem: { access: async () => undefined } as unknown as AgentDependencies['fileSystem'],
+        models: {
+          getProviderModels: async () => ({ OPTIONS: [{ value: 'm' }], DEFAULT: 'm' }),
+        } as unknown as AgentDependencies['models'],
+        ...(provider === 'codex'
+          ? { queryCodex: record as unknown as AgentDependencies['queryCodex'] }
+          : { queryAntigravity: record as unknown as AgentDependencies['queryAntigravity'] }),
+      }), async (baseUrl) => {
+        const response = await fetch(`${baseUrl}/api/agent`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ projectPath: '/home/test/project', message: 'Run', provider, stream: false, ...extraBody }),
+        });
+        assert.equal(response.status, 200);
+      });
+      assert.equal(runOptions.length, 1);
+      assert.equal(runOptions[0].unattended, expected, `${provider} ${JSON.stringify(extraBody)}`);
+    }
+  }
+});
+
 test('Agent route starts Claude and Codex on the first custom model while only custom models are listed', async () => {
   // What the Providers service returns with "Use only my models" on.
   const customOnly = (value: string) => ({

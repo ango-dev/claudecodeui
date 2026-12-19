@@ -18,6 +18,13 @@
  * 5. stream `session/update` into the chat, turn `session/request_permission`
  *    into the chat's permission banner, and close agy when the prompt answers.
  *
+ * ACP has no way for the agent to ask the user a question, so every session
+ * is given CloudCLI's own `AskUserQuestion` tool as an MCP server (`http`
+ * when agy declares `mcpCapabilities.http`, else the stdio shim; see the
+ * agent-questions module). A call shows Claude's question card in the chat,
+ * through the same permission-request flow as agy's own approvals, and its
+ * answer goes back as the tool's result.
+ *
  * Stop sends `session/cancel` (answering any open permission request with
  * `cancelled`) and waits for agy to end the prompt. A message sent while a
  * turn runs is steered in as a second `session/prompt`: verified against agy
@@ -39,6 +46,7 @@ import { pathToFileURL } from 'node:url';
 
 import {
   AntigravityAcpConnection,
+  AntigravityAcpError,
   isAntigravityAuthRequiredError,
   parseAntigravityConfigOptions,
   parseAntigravitySessionState,
@@ -57,6 +65,11 @@ import {
 } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
 import { antigravityUsageStore } from '@/modules/providers/list/antigravity/antigravity-usage.store.js';
 import {
+  AGENT_QUESTION_TOOL_NAME,
+  buildAgentQuestionsAcpMcpServer,
+  openAgentQuestionChannel,
+} from '@/modules/agent-questions/index.js';
+import {
   createNotificationEvent,
   notifyRunFailed,
   notifyRunStopped,
@@ -69,6 +82,8 @@ import {
   resolveImageMediaType,
 } from '@/shared/image-attachments.js';
 import type {
+  AgentQuestion,
+  AgentQuestionOutcome,
   AnyRecord,
   AntigravityConfigOption,
   AntigravitySessionState,
@@ -84,6 +99,7 @@ import {
   errorMessage,
   readObjectRecord,
   readOptionalString,
+  readQuestionAnswers,
 } from '@/shared/utils.js';
 
 // The notifications module is still JavaScript; these state the shapes callers pass.
@@ -103,6 +119,13 @@ const readTimeoutFromEnv = (name: string, fallback: number): number => {
 
 /** Unanswered permission requests are denied after this long (0 waits), like the other runtimes. */
 const TOOL_APPROVAL_TIMEOUT_MS = readTimeoutFromEnv('ANTIGRAVITY_TOOL_APPROVAL_TIMEOUT_MS', 55_000);
+
+/**
+ * Unanswered questions (CloudCLI's AskUserQuestion tool) are dismissed after
+ * this long. By default (0) they wait until answered, skipped, or the turn is
+ * stopped, as Claude's AskUserQuestion does.
+ */
+const QUESTION_TIMEOUT_MS = readTimeoutFromEnv('ANTIGRAVITY_QUESTION_TIMEOUT_MS', 0);
 
 /** How long a stop waits for agy to end the prompt after `session/cancel` before closing agy anyway. */
 const CANCEL_WAIT_MS = 5_000;
@@ -138,7 +161,7 @@ type AntigravityTurn = {
   finish(): void;
 };
 
-/** A permission request waiting for the chat's answer. */
+/** A permission request or question waiting for the chat's answer. */
 type PendingAntigravityPrompt = {
   requestId: string;
   sessionId: string | null;
@@ -637,24 +660,26 @@ async function runAntigravityTurn(
     }
   }
 
-  /** Shows agy's permission request in the chat and resolves agy's answer. */
-  const handlePermissionRequest = (params: unknown): Promise<AnyRecord> => {
-    const record = readObjectRecord(params) ?? {};
-    const permissionOptions = readPermissionOptions(record.options);
-    const described = describeAntigravityToolCall(record.toolCall);
-    const toolName = described?.toolName ?? 'Tool';
-    const target = described?.target ?? toolName;
-    const rule = `${toolName}: ${target}`;
-
-    if (turn.aborted || turn.ended) {
-      return Promise.resolve({ outcome: { outcome: 'cancelled' } });
-    }
-    if (permissionMode === 'bypassPermissions' || rememberedApprovals.get(approvalsKey())?.has(rule)) {
-      return Promise.resolve(selectAntigravityPermissionOutcome(permissionOptions, { allow: true }));
-    }
-
-    return new Promise((resolve) => {
-      const requestId = `agy_permission_${crypto.randomUUID()}`;
+  /**
+   * Shows a request in the chat (the permission banner, or the question card
+   * for AskUserQuestion) and notifies the user, until the chat answers it
+   * (`answered`) or it is withdrawn (`settled`: a stop or the turn's end,
+   * `cancelled`; no answer in `timeoutMs`, `timeout`). `result` resolves what
+   * those make of it. Every tab watching the run, and one that subscribes
+   * later (`listPending`), sees the request until then.
+   */
+  const showPrompt = <T>(prompt: {
+    toolName: string;
+    input: unknown;
+    context: AnyRecord;
+    timeoutMs: number;
+    /** The notification's `code` and `meta`, and the scope its dedupe key names; the rest is the same for every prompt. */
+    notification: { code: string; meta: AnyRecord; dedupeScope: string };
+    answered(decision: ProviderPermissionDecision): T;
+    settled(reason: 'cancelled' | 'timeout'): T;
+  }): { requestId: string; result: Promise<T> } => {
+    const requestId = `agy_permission_${crypto.randomUUID()}`;
+    const result = new Promise<T>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const withdraw = (kind: 'permission_resolved' | 'permission_cancelled', reason?: string) => {
         clearTimeout(timer);
@@ -671,41 +696,35 @@ async function runAntigravityTurn(
       const pending: PendingAntigravityPrompt = {
         requestId,
         sessionId: appSessionId ?? turn.providerSessionId,
-        toolName,
-        input: described?.toolInput ?? {},
-        context: { patterns: [target], always: [rule] },
+        toolName: prompt.toolName,
+        input: prompt.input,
+        context: prompt.context,
         receivedAt: new Date(),
         answer: (decision) => {
           if (pendingPrompts.get(requestId) !== pending) {
             return;
           }
           withdraw('permission_resolved');
-          const remember = Boolean(decision.allow && decision.rememberEntry);
-          if (remember) {
-            rememberApproval(approvalsKey(), rule);
-          }
-          resolve(selectAntigravityPermissionOutcome(permissionOptions, { allow: decision.allow, remember }));
+          resolve(prompt.answered(decision));
         },
         settle: (reason) => {
           if (pendingPrompts.get(requestId) !== pending) {
             return;
           }
           withdraw('permission_cancelled', reason);
-          resolve(reason === 'timeout'
-            ? selectAntigravityPermissionOutcome(permissionOptions, { allow: false })
-            : { outcome: { outcome: 'cancelled' } });
+          resolve(prompt.settled(reason));
         },
       };
       pendingPrompts.set(requestId, pending);
       turnPromptIds.add(requestId);
-      if (TOOL_APPROVAL_TIMEOUT_MS > 0) {
-        timer = setTimeout(() => pending.settle('timeout'), TOOL_APPROVAL_TIMEOUT_MS);
+      if (prompt.timeoutMs > 0) {
+        timer = setTimeout(() => pending.settle('timeout'), prompt.timeoutMs);
       }
 
       send(createNormalizedMessage({
         kind: 'permission_request',
         requestId,
-        toolName,
+        toolName: prompt.toolName,
         input: pending.input,
         context: pending.context,
         sessionId: turn.sessionIdForChat(),
@@ -715,6 +734,42 @@ async function runAntigravityTurn(
         provider: PROVIDER,
         sessionId: turn.sessionIdForChat(),
         kind: 'action_required',
+        code: prompt.notification.code,
+        meta: prompt.notification.meta,
+        severity: 'warning',
+        requiresUserAction: true,
+        dedupeKey: `antigravity:${prompt.notification.dedupeScope}:${turn.sessionIdForChat()}:${requestId}`,
+      });
+    });
+    return { requestId, result };
+  };
+
+  /** Shows agy's permission request in the chat and resolves agy's answer. */
+  const handlePermissionRequest = (params: unknown): Promise<AnyRecord> => {
+    const record = readObjectRecord(params) ?? {};
+    const permissionOptions = readPermissionOptions(record.options);
+    const described = describeAntigravityToolCall(record.toolCall);
+    const toolName = described?.toolName ?? 'Tool';
+    const target = described?.target ?? toolName;
+    const rule = `${toolName}: ${target}`;
+
+    if (turn.aborted || turn.ended) {
+      return Promise.resolve({ outcome: { outcome: 'cancelled' } });
+    }
+    // CloudCLI's own question tool only asks the user, who then sees the
+    // question card: approving the call first would ask twice.
+    if (permissionMode === 'bypassPermissions'
+      || toolName === AGENT_QUESTION_TOOL_NAME
+      || rememberedApprovals.get(approvalsKey())?.has(rule)) {
+      return Promise.resolve(selectAntigravityPermissionOutcome(permissionOptions, { allow: true }));
+    }
+
+    return showPrompt<AnyRecord>({
+      toolName,
+      input: described?.toolInput ?? {},
+      context: { patterns: [target], always: [rule] },
+      timeoutMs: TOOL_APPROVAL_TIMEOUT_MS,
+      notification: {
         code: 'permission.required',
         meta: {
           toolName,
@@ -722,12 +777,61 @@ async function runAntigravityTurn(
           ...(readObjectRecord(record.toolCall)?.kind === 'switch_mode' ? { decision: 'plan' } : {}),
           sessionName: sessionSummary,
         },
-        severity: 'warning',
-        requiresUserAction: true,
-        dedupeKey: `antigravity:permission:${turn.sessionIdForChat()}:${requestId}`,
-      });
-    });
+        dedupeScope: 'permission',
+      },
+      answered: (decision) => {
+        const remember = Boolean(decision.allow && decision.rememberEntry);
+        if (remember) {
+          rememberApproval(approvalsKey(), rule);
+        }
+        return selectAntigravityPermissionOutcome(permissionOptions, { allow: decision.allow, remember });
+      },
+      settled: (reason) => (reason === 'timeout'
+        ? selectAntigravityPermissionOutcome(permissionOptions, { allow: false })
+        : { outcome: { outcome: 'cancelled' } }),
+    }).result;
   };
+
+  /**
+   * Asks the user agy's AskUserQuestion call (the agent-questions module's
+   * MCP tool) on Claude's question card, answered with one label list per
+   * question. In any permission mode; an unattended run (an /api/agent caller
+   * that only reads the response) declines at once, and so does a turn that
+   * is ending. `signal` withdraws the card when agy gives up on the call.
+   */
+  const askQuestions = async (questions: AgentQuestion[], signal: AbortSignal): Promise<AgentQuestionOutcome> => {
+    if (options.unattended) {
+      return { status: 'unattended' };
+    }
+    if (turn.aborted || turn.ended || signal.aborted) {
+      return { status: 'cancelled' };
+    }
+    const { requestId, result } = showPrompt<AgentQuestionOutcome>({
+      toolName: AGENT_QUESTION_TOOL_NAME,
+      input: { questions },
+      // Tells the card to answer with one label list per question.
+      context: { answerFormat: 'label-lists' },
+      timeoutMs: QUESTION_TIMEOUT_MS,
+      notification: {
+        code: 'agent.notification',
+        meta: { message: questions[0]?.question || 'Antigravity has a question for you', decision: 'question', sessionName: sessionSummary },
+        dedupeScope: 'question',
+      },
+      answered: (decision) => (decision.allow
+        ? { status: 'answered', answers: readQuestionAnswers(decision.updatedInput, questions) }
+        : { status: 'dismissed' }),
+      settled: (reason) => ({ status: reason === 'timeout' ? 'timeout' : 'cancelled' }),
+    });
+    const withdraw = () => pendingPrompts.get(requestId)?.settle('cancelled');
+    signal.addEventListener('abort', withdraw, { once: true });
+    try {
+      return await result;
+    } finally {
+      signal.removeEventListener('abort', withdraw);
+    }
+  };
+  // This turn's question tool, reachable with its token until the turn ends.
+  const questionChannel = openAgentQuestionChannel(askQuestions);
 
   const applyConfig = async (connection: AntigravityAcpConnection, state: AntigravitySessionState) => {
     const providerSessionId = turn.providerSessionId!;
@@ -820,12 +924,35 @@ async function runAntigravityTurn(
       }
     });
 
-    await connection.initialize();
+    const initializeResult = await connection.initialize();
+    // CloudCLI's question tool, over HTTP when agy says it can reach HTTP MCP
+    // servers, else through the stdio shim every ACP agent can start.
+    const questionTransport = readObjectRecord(readObjectRecord(initializeResult?.agentCapabilities)?.mcpCapabilities)?.http === true
+      ? 'http'
+      : 'stdio';
+    const mcpServers = [buildAgentQuestionsAcpMcpServer(questionChannel.token, questionTransport)];
+    const activeConnection = connection;
+    /**
+     * Opens the session with the question tool. An agy that rejects the
+     * server entry itself (invalid params) still gets its turn, without the
+     * tool, rather than failing over it.
+     */
+    const startSession = async (method: string, params: AnyRecord): Promise<unknown> => {
+      try {
+        return await activeConnection.request(method, { ...params, mcpServers }, { timeoutMs: SESSION_START_TIMEOUT_MS });
+      } catch (error) {
+        if (!(error instanceof AntigravityAcpError) || error.code !== -32602) {
+          throw error;
+        }
+        console.warn(`[Antigravity] agy refused CloudCLI's question tool on ${method} (${errorMessage(error)}); continuing without it.`);
+        return activeConnection.request(method, { ...params, mcpServers: [] }, { timeoutMs: SESSION_START_TIMEOUT_MS });
+      }
+    };
     let state: AntigravitySessionState;
     if (resumeSessionId) {
-      const params = { sessionId: resumeSessionId, cwd: workingDir, mcpServers: [] };
+      const params = { sessionId: resumeSessionId, cwd: workingDir };
       try {
-        state = parseAntigravitySessionState(await connection.request('session/resume', params, { timeoutMs: SESSION_START_TIMEOUT_MS }));
+        state = parseAntigravitySessionState(await startSession('session/resume', params));
       } catch (error) {
         if (isAntigravityAuthRequiredError(error)) {
           throw error;
@@ -833,16 +960,13 @@ async function runAntigravityTurn(
         // agy 1.5.19 suggests session/load when resume cannot read a session.
         replaying = true;
         try {
-          state = parseAntigravitySessionState(await connection.request('session/load', params, { timeoutMs: SESSION_START_TIMEOUT_MS }));
+          state = parseAntigravitySessionState(await startSession('session/load', params));
         } finally {
           replaying = false;
         }
       }
     } else {
-      state = parseAntigravitySessionState(await connection.request('session/new', {
-        cwd: workingDir,
-        mcpServers: [],
-      }, { timeoutMs: SESSION_START_TIMEOUT_MS }));
+      state = parseAntigravitySessionState(await startSession('session/new', { cwd: workingDir }));
       if (!state.sessionId) {
         throw new Error('agy did not create a session.');
       }
@@ -855,7 +979,6 @@ async function runAntigravityTurn(
       throw new Error('aborted');
     }
 
-    const activeConnection = connection;
     turn.sendPrompt = (blocks) => {
       turn.outstandingPrompts += 1;
       recordAntigravityLivePrompt(turn.providerSessionId!, blocks);
@@ -901,6 +1024,8 @@ async function runAntigravityTurn(
     for (const requestId of Array.from(turnPromptIds)) {
       pendingPrompts.get(requestId)?.settle('cancelled');
     }
+    // The turn's question token stops working with it.
+    questionChannel.close();
     // Assigned inside the notification handler, which the compiler does not follow.
     for (const message of (normalizer as AntigravityUpdateNormalizer | null)?.flush() ?? []) {
       send(message);

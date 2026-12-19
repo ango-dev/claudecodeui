@@ -277,9 +277,11 @@ test('every kind of pending decision is posted once, saying only what waits', as
         [{ code: 'permission.required', meta: { toolName: 'ExitPlanMode' }, dedupeKey: 'claude:permission:a:4' }, 'Plan ready for review', null],
         // Antigravity's switch_mode prompt, marked as a plan by its runtime.
         [{ provider: 'antigravity', code: 'permission.required', meta: { toolName: 'Tool', decision: 'plan' }, dedupeKey: 'antigravity:permission:a:5' }, 'Plan ready for review', null],
-        // Codex/OpenCode questions and Claude's MCP elicitation forms.
+        // Codex/OpenCode questions (Codex's in any mode) and Claude's MCP elicitation forms.
         [{ code: 'agent.notification', meta: { message: secretText, decision: 'question' }, dedupeKey: 'codex:prompt:a:6' }, 'Question waiting', null],
         [{ code: 'agent.notification', meta: { message: `server asks: ${secretText}`, decision: 'question' }, dedupeKey: 'claude:elicitation:a:7' }, 'Question waiting', null],
+        // Antigravity's questions (CloudCLI's AskUserQuestion tool), as its runtime raises them.
+        [{ provider: 'antigravity', code: 'agent.notification', meta: { message: secretText, decision: 'question' }, dedupeKey: 'antigravity:question:a:9' }, 'Question waiting', null],
         // Anything else raised as needing the owner.
         [{ code: 'agent.notification', meta: { message: secretText, notificationType: 'something_new' }, dedupeKey: 'claude:hook:a:8' }, 'Input needed', null],
       ];

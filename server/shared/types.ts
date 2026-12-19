@@ -2512,3 +2512,39 @@ export type MemoryAttribution = {
   sessions: SessionMemoryUsage[];
   untagged: AttributedProcess[];
 };
+
+// ---------------------------
+//----------------- AGENT QUESTION TYPES ------------
+/**
+ * One structured question an agent asks the user, in the shape of Claude's
+ * `AskUserQuestion` input, which the chat's question card renders as is:
+ * - `question`: the full question, one sentence.
+ * - `header`: a short label for the card's tab (Claude caps it at 12 chars).
+ * - `options`: the choices; the card always adds a free-text "Other" answer.
+ * - `multiSelect`: whether several options may be picked.
+ *
+ * Built by the agent-questions module from an `AskUserQuestion` MCP tool call
+ * (CloudCLI's question tool for agents without a native one, Antigravity
+ * today) and handed to the runtime that shows it.
+ */
+export type AgentQuestion = {
+  question: string;
+  header: string;
+  options: Array<{ label: string; description: string }>;
+  multiSelect: boolean;
+};
+
+/**
+ * How one round of agent questions ended, as the runtime that showed it
+ * reports back to the agent-questions module:
+ * - `answered`: the user submitted; `answers` holds the picked labels (and any
+ *   typed "Other" answer) of each question, in question order, possibly empty.
+ * - `dismissed`: the user skipped the card without answering.
+ * - `unattended`: the run has nobody to ask (an unattended `/api/agent` run),
+ *   so the card was never shown.
+ * - `cancelled`: the turn was stopped or ended, or the agent withdrew the call.
+ * - `timeout`: nobody answered within the runtime's question timeout.
+ */
+export type AgentQuestionOutcome =
+  | { status: 'answered'; answers: string[][] }
+  | { status: 'dismissed' | 'unattended' | 'cancelled' | 'timeout' };

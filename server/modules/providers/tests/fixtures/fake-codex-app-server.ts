@@ -4,7 +4,7 @@
  * JSON-RPC on stdin/stdout, with the shapes of the protocol generated from
  * Codex 0.177.4 (`codex app-server generate-ts`): `initialize`,
  * `thread/start`, `thread/resume`, `turn/start`, `turn/steer`,
- * `turn/interrupt`, `thread/compact/start` and `model/list`, the
+ * `turn/interrupt`, `thread/compact/start`, `config/read` and `model/list`, the
  * notifications a turn streams, and the approval requests it sends back.
  *
  * What a turn does is scripted through FAKE_CODEX_SCENARIO (JSON, see
@@ -63,6 +63,8 @@ type Scenario = {
   ignoreInterrupt?: boolean;
   /** The collaboration mode `thread/resume` reports the thread in (`v2/ThreadResumeResponse.collaborationMode`). */
   resumedCollaborationMode?: 'plan' | 'default';
+  /** `developer_instructions` of the user's own config, as `config/read` reports it; `fail` makes `config/read` fail. */
+  userDeveloperInstructions?: string | 'fail';
 };
 
 const scenario = JSON.parse(process.env.FAKE_CODEX_SCENARIO || '{}') as Scenario;
@@ -249,6 +251,13 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       if (!scenario.ignoreInterrupt) {
         completeTurn('interrupted');
       }
+      return;
+    case 'config/read':
+      if (scenario.userDeveloperInstructions === 'fail') {
+        fail('config/read is unavailable');
+        return;
+      }
+      reply({ config: { developer_instructions: scenario.userDeveloperInstructions ?? null }, origins: {}, layers: null });
       return;
     case 'model/list': {
       const pages = scenario.modelPages ?? [[]];

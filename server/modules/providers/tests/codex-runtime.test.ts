@@ -20,6 +20,7 @@ import type { ProviderRuntimeContext } from '@/shared/index.js';
 process.env.CODEX_TOOL_APPROVAL_TIMEOUT_MS = '0';
 const { codexAppServer } = await import('@/modules/providers/list/codex/codex-app-server.client.js');
 const {
+  buildCodexDeveloperInstructions,
   codexRuntime,
   mapPermissionModeToCodexPolicy,
   readStreamableCodexReply,
@@ -160,6 +161,9 @@ for (const resumed of [false, true]) {
       assert.equal(threadRequest.params.approvalsReviewer, policy.approvalsReviewer);
       assert.equal(threadRequest.params.model, 'gpt-6.2-sol');
       assert.equal(threadRequest.params.cwd, tempRoot);
+      // Every mode lets the model ask the user, and tells it when to.
+      assert.deepEqual(threadRequest.params.config, { 'features.default_mode_request_user_input': true });
+      assert.match(threadRequest.params.developerInstructions, /`request_user_input`.*genuine decision/s);
 
       const [turnStart] = requestsOf(log, 'turn/start');
       assert.deepEqual(turnStart.params.input, [{ type: 'text', text: 'hey there', text_elements: [] }]);
@@ -633,21 +637,124 @@ test('an unanswered approval is withdrawn from the chat when Codex resolves it',
   assert.deepEqual(codexRuntime.permissions.listPending('app-withdrawn'), []);
 });
 
-test('bypassPermissions answers approvals without asking, and questions as unanswered', async () => {
+test('bypassPermissions answers approvals without asking, and still asks the user its questions', async () => {
   const logPath = useFakeAppServer({
     steps: [
       { type: 'request', id: 'cmd', method: 'item/commandExecution/requestApproval', params: item({ kind: 'command', itemId: 'c', startedAtMs: 0, environmentId: null, command: 'ls' }) },
-      { type: 'request', id: 'question', method: 'item/tool/requestUserInput', params: item({ itemId: 'q', isBlocking: true, autoResolutionMs: null, questions: [{ id: 'q1', header: 'Scope', question: 'Which?', isOther: true, isSecret: false, options: null }] }) },
+      { type: 'request', id: 'question', method: 'item/tool/requestUserInput', params: item({ itemId: 'q', isBlocking: false, autoResolutionMs: null, questions: [{ id: 'q1', header: 'Scope', question: 'Which?', isOther: true, isSecret: false, options: [{ label: 'All', description: '' }] }] }) },
       { type: 'complete' },
     ],
   });
   const { frames, writer } = createWriter();
-  await codexRuntime.run('go', { sessionId: 'app-bypass', permissionMode: 'bypassPermissions', cwd: tempRoot }, writer, createContext());
+  const run = codexRuntime.run('go', { sessionId: 'app-bypass', permissionMode: 'bypassPermissions', cwd: tempRoot }, writer, createContext());
 
-  assert.ok(!frames.some((frame) => frame.kind === 'permission_request'));
+  await waitFor(() => frames.some((frame) => frame.kind === 'permission_request'), 'question');
+  const requests = frames.filter((frame) => frame.kind === 'permission_request');
+  assert.deepEqual(requests.map((frame) => frame.toolName), ['AskUserQuestion'], 'only the question is shown');
+  codexRuntime.permissions.resolve(requests[0].requestId, { allow: true, updatedInput: { answers: [['All']] } });
+  await run;
+
   const answers = Object.fromEntries((await readLog(logPath)).filter((line) => !line.method).map((line) => [line.id, line.result]));
   assert.deepEqual(answers.cmd, { decision: 'accept' });
-  assert.deepEqual(answers.question, { answers: { q1: { answers: [] } } });
+  assert.deepEqual(answers.question, { answers: { q1: { answers: ['All'] } } });
+});
+
+test('a default-mode question (request_user_input with Codex\'s feature on) round-trips, typed "Other" answers included', async () => {
+  const logPath = useFakeAppServer({
+    userDeveloperInstructions: 'Always answer in British English.',
+    steps: [
+      // The shape Codex 0.177.4 sends outside plan mode (recorded against the real binary).
+      { type: 'request', id: 'question', method: 'item/tool/requestUserInput', params: item({
+        itemId: 'call_1', isBlocking: false, autoResolutionMs: null,
+        questions: [
+          { id: 'colour', header: 'Colour', question: 'Favourite colour?', isOther: true, isSecret: false, options: [{ label: 'Blue (Recommended)', description: 'b' }, { label: 'Red', description: 'r' }] },
+          { id: 'size', header: 'Size', question: 'Which size?', isOther: true, isSecret: false, options: [{ label: 'S', description: '' }, { label: 'M', description: '' }] },
+        ],
+      }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  const run = codexRuntime.run('pick for me', { sessionId: 'app-default-question', permissionMode: 'default', cwd: tempRoot }, writer, createContext());
+
+  await waitFor(() => frames.some((frame) => frame.kind === 'permission_request'), 'question');
+  const question = frames.find((frame) => frame.kind === 'permission_request');
+  assert.equal(question?.toolName, 'AskUserQuestion');
+  // Listed under the app session, where a refreshed tab looks for it.
+  assert.equal(codexRuntime.permissions.listPending('app-default-question')[0]?.requestId, question?.requestId);
+  assert.deepEqual(question?.input.questions.map((entry: Frame) => [entry.header, entry.multiSelect, entry.custom]), [['Colour', false, undefined], ['Size', false, undefined]]);
+  // The card's "Other" box: the typed text is the answer.
+  codexRuntime.permissions.resolve(question!.requestId, { allow: true, updatedInput: { answers: [['Teal'], ['M']] } });
+  await run;
+
+  const log = await readLog(logPath);
+  assert.deepEqual(log.find((line) => line.id === 'question' && !line.method)?.result, {
+    answers: { colour: { answers: ['Teal'] }, size: { answers: ['M'] } },
+  });
+  assert.ok(frames.some((frame) => frame.kind === 'permission_resolved' && frame.requestId === question!.requestId));
+  // The user's own developer instructions are kept, CloudCLI's follow them.
+  const [threadStart] = requestsOf(log, 'thread/start');
+  assert.equal(threadStart.params.developerInstructions, buildCodexDeveloperInstructions('Always answer in British English.'));
+  assert.match(threadStart.params.developerInstructions, /^Always answer in British English\.\n\nCloudCLI shows the `request_user_input` tool/);
+  assert.deepEqual(requestsOf(log, 'config/read')[0].params, { cwd: tempRoot, includeLayers: false });
+});
+
+test('developer instructions are CloudCLI\'s alone when the user has none or the config cannot be read', async () => {
+  assert.equal(buildCodexDeveloperInstructions(null), buildCodexDeveloperInstructions('   '));
+  for (const userDeveloperInstructions of [undefined, 'fail']) {
+    const logPath = useFakeAppServer({ userDeveloperInstructions });
+    const { frames, writer } = createWriter();
+    await codexRuntime.run('go', { cwd: tempRoot }, writer, createContext());
+    const [threadStart] = requestsOf(await readLog(logPath), 'thread/start');
+    assert.equal(threadStart.params.developerInstructions, buildCodexDeveloperInstructions(null), String(userDeveloperInstructions));
+    assert.ok(frames.some((frame) => frame.kind === 'complete' && frame.exitCode === 0));
+  }
+});
+
+test('an unattended run answers a question at once with no answers, showing nothing', async () => {
+  const logPath = useFakeAppServer({
+    steps: [
+      { type: 'request', id: 'question', method: 'item/tool/requestUserInput', params: item({ itemId: 'q', isBlocking: false, autoResolutionMs: null, questions: [{ id: 'q1', header: 'Scope', question: 'Which?', isOther: true, isSecret: false, options: [{ label: 'All', description: '' }] }] }) },
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  const startedAt = Date.now();
+  await codexRuntime.run('go', { sessionId: 'app-unattended', permissionMode: 'default', unattended: true, cwd: tempRoot }, writer, createContext());
+
+  assert.ok(Date.now() - startedAt < 10_000);
+  assert.ok(!frames.some((frame) => frame.kind === 'permission_request'));
+  const answer = (await readLog(logPath)).find((line) => line.id === 'question' && !line.method);
+  assert.deepEqual(answer?.result, { answers: { q1: { answers: [] } } });
+});
+
+test('a question waits with no timeout, replays to a client that subscribes, and a stop withdraws it', async () => {
+  const logPath = useFakeAppServer({
+    steps: [
+      { type: 'request', id: 'question', method: 'item/tool/requestUserInput', params: item({ itemId: 'q', isBlocking: false, autoResolutionMs: null, questions: [{ id: 'q1', header: 'Scope', question: 'Which?', isOther: true, isSecret: false, options: [{ label: 'All', description: '' }] }] }) },
+      { type: 'hang' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  const run = codexRuntime.run('go', { sessionId: 'app-question-stop', permissionMode: 'acceptEdits', cwd: tempRoot }, writer, createContext());
+
+  await waitFor(() => frames.some((frame) => frame.kind === 'permission_request'), 'question');
+  const question = frames.find((frame) => frame.kind === 'permission_request')!;
+  // Still waiting well after the approval timeout would have fired.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const [pending] = codexRuntime.permissions.listPending('app-question-stop');
+  assert.equal(pending?.requestId, question.requestId);
+  assert.equal(pending?.toolName, 'AskUserQuestion');
+  assert.deepEqual(pending?.context, { answerFormat: 'label-lists' });
+  assert.deepEqual(pending?.input, question.input);
+
+  assert.equal(await codexRuntime.abort('app-question-stop'), true);
+  await run;
+  assert.ok(frames.some((frame) => frame.kind === 'permission_cancelled' && frame.requestId === question.requestId && frame.reason === 'aborted'));
+  assert.deepEqual(codexRuntime.permissions.listPending('app-question-stop'), []);
+  const log = await readLog(logPath);
+  assert.deepEqual(log.find((line) => line.id === 'question' && !line.method)?.result, { answers: { q1: { answers: [] } } });
+  assert.ok(log.some((line) => line.method === 'turn/interrupt'));
 });
 
 test('a plan-mode question reaches the chat as AskUserQuestion and its answers reach Codex', async () => {

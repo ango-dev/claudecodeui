@@ -231,3 +231,43 @@ test('stopping a Codex turn interrupts it, withdraws its prompt and sends one ab
     assert.deepEqual(log.find((line) => line.id === 'approval' && !line.method)?.result, { decision: 'cancel' });
   });
 });
+
+test('a Codex question in default mode reaches the chat as the question card, replays to a tab that reconnects, and that tab\'s answer reaches Codex', async () => {
+  await withCodexGateway({
+    threadId: 'codex-thread-q',
+    steps: [
+      { type: 'request', id: 'question', method: 'item/tool/requestUserInput', params: item({
+        itemId: 'call_1', isBlocking: false, autoResolutionMs: null,
+        questions: [{ id: 'db', header: 'Database', question: 'Which database?', isOther: true, isSecret: false, options: [{ label: 'Postgres', description: 'SQL' }, { label: 'SQLite', description: 'File' }] }],
+      }) },
+      { type: 'notify', method: 'item/completed', params: item({ item: { type: 'agentMessage', id: 'm1', text: 'Using SQLite.' } }) },
+      { type: 'complete' },
+    ],
+  }, async (socket, readLog) => {
+    sendFrame(socket, { type: 'chat.send', sessionId: SESSION_ID, content: 'Set up storage', options: { model: 'gpt-6.2-sol', permissionMode: 'default' } });
+    const request = await waitForFrame(socket, (frame) => frame.kind === 'permission_request');
+    assert.equal(request.toolName, 'AskUserQuestion');
+    assert.equal(request.sessionId, SESSION_ID);
+
+    // The page is refreshed: a new socket subscribes and is handed the card again.
+    const userId = Number(userDb.getFirstUser()?.id);
+    const refreshed = createFakeSocket();
+    handleChatConnection(refreshed as never, { user: { id: userId } } as never, { runtime: providerRuntimeService });
+    sendFrame(refreshed, { type: 'chat.subscribe', sessions: [{ sessionId: SESSION_ID, lastSeq: 0 }] });
+    const subscribed = await waitForFrame(refreshed, (frame) => frame.kind === 'chat_subscribed');
+    assert.equal(subscribed.pendingPermissions.length, 1);
+    assert.equal(subscribed.pendingPermissions[0].requestId, request.requestId);
+    assert.equal(subscribed.pendingPermissions[0].toolName, 'AskUserQuestion');
+    assert.deepEqual(subscribed.pendingPermissions[0].input.questions[0].options.map((option: Frame) => option.label), ['Postgres', 'SQLite']);
+
+    sendFrame(refreshed, { type: 'chat.permission-response', requestId: request.requestId, allow: true, updatedInput: { answers: [['SQLite']] } });
+    await waitForFrame(socket, (frame) => frame.kind === 'permission_resolved' && frame.requestId === request.requestId);
+    await waitForFrame(socket, (frame) => frame.kind === 'complete');
+    await waitForSettledRun();
+
+    const log = await readLog();
+    assert.deepEqual(log.find((line) => line.id === 'question' && !line.method)?.result, { answers: { db: { answers: ['SQLite'] } } });
+    assert.deepEqual(log.find((line) => line.method === 'thread/start')?.params.config, { 'features.default_mode_request_user_input': true });
+    assert.deepEqual(providerRuntimeService.getPendingApprovalsForSession(SESSION_ID), []);
+  });
+});
