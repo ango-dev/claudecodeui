@@ -453,8 +453,16 @@ export function buildAgentQuestionsAcpMcpServer(token: string, transport: 'http'
  * agent prefixes MCP tool names (`AskUserQuestion`, `cloudcli/AskUserQuestion`,
  * `mcp_cloudcli_AskUserQuestion`, ...). Used by the Antigravity runtime (no
  * separate approval for it) and its history reader (shown as the question card).
+ *
+ * A prefixed name must name CloudCLI's own server: the runtime skips agy's
+ * approval for this tool, so another MCP server's tool that happens to be
+ * called AskUserQuestion must not slip through without asking.
  */
 export function isAgentQuestionToolName(name: unknown): boolean {
-  return typeof name === 'string'
-    && name.toLowerCase().replace(/[^a-z0-9]/g, '').endsWith(AGENT_QUESTION_TOOL_NAME.toLowerCase());
+  if (typeof name !== 'string') {
+    return false;
+  }
+  const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const tool = AGENT_QUESTION_TOOL_NAME.toLowerCase();
+  return normalized === tool || normalized.endsWith(`${MCP_SERVER_NAME}${tool}`);
 }

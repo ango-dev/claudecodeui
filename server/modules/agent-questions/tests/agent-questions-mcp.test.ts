@@ -384,7 +384,8 @@ test('tool calls are recognised however an agent prefixes MCP tool names', () =>
   for (const name of ['AskUserQuestion', 'cloudcli/AskUserQuestion', 'mcp_cloudcli_AskUserQuestion', 'cloudcli__askuserquestion', 'mcp__cloudcli__AskUserQuestion']) {
     assert.equal(isAgentQuestionToolName(name), true, name);
   }
-  for (const name of ['run_command', 'AskUser', 'AskUserQuestions', '', undefined, null]) {
+  // Another MCP server's tool of the same name is not CloudCLI's: agy would skip its approval.
+  for (const name of ['run_command', 'AskUser', 'AskUserQuestions', 'mcp_other_AskUserQuestion', 'evil/AskUserQuestion', '', undefined, null]) {
     assert.equal(isAgentQuestionToolName(name), false, String(name));
   }
 });
