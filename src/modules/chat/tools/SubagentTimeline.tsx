@@ -6,6 +6,8 @@ import { cn } from '@/shared/utils';
 import { DisclosureBody } from '@/shared/ui';
 import { ToolRenderer } from '@/modules/chat/tools/ToolRenderer';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
+import { getToolTimeOffsetClassName } from '@/modules/chat/tools/configs/toolConfigs';
+import { RowWithTime } from '@/modules/chat/transcript/MessageTime';
 
 type SubagentTimelineProps = {
   activity: SubagentActivity[];
@@ -69,24 +71,33 @@ export const SubagentTimeline = memo(({ activity, activityCount, onFileOpen, cre
   const visibleEntries = activity.slice(0, effectiveRenderLimit);
   const hiddenCount = activity.length - visibleEntries.length;
 
+  // Each step carries its time beside it, as the session's own rows do; a
+  // step the provider recorded no time for (agy's replay) shows none.
   const renderEntry = (entry: SubagentActivity, index: number) => (
     entry.kind === 'tool' ? (
-      // Rendered through the same router the main thread uses, so a
-      // subagent's shell command or diff looks exactly like one the
-      // top-level agent ran.
-      <ToolRenderer
+      <RowWithTime
         key={entry.toolId ?? `activity-${index}`}
-        toolName={entry.toolName || 'UnknownTool'}
-        toolInput={entry.toolInput}
-        toolResult={entry.toolResult}
-        toolId={entry.toolId}
-        mode="input"
-        onFileOpen={onFileOpen}
-        createDiff={createDiff}
-        selectedProject={selectedProject}
-      />
+        timestamp={entry.timestamp}
+        offsetClassName={getToolTimeOffsetClassName(entry.toolName)}
+      >
+        {/* Rendered through the same router the main thread uses, so a
+            subagent's shell command or diff looks exactly like one the
+            top-level agent ran. */}
+        <ToolRenderer
+          toolName={entry.toolName || 'UnknownTool'}
+          toolInput={entry.toolInput}
+          toolResult={entry.toolResult}
+          toolId={entry.toolId}
+          mode="input"
+          onFileOpen={onFileOpen}
+          createDiff={createDiff}
+          selectedProject={selectedProject}
+        />
+      </RowWithTime>
     ) : (
-      <SubagentNote key={`activity-${index}`} activity={entry} />
+      <RowWithTime key={`activity-${index}`} timestamp={entry.timestamp} offsetClassName="mt-1.5">
+        <SubagentNote activity={entry} />
+      </RowWithTime>
     )
   );
 

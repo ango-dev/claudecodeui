@@ -377,7 +377,13 @@ type SubagentCall = {
   lastSentCard?: string;
 };
 
-/** The timeline entry for one row of a subagent's own session, or null for a row the timeline skips. */
+/**
+ * The timeline entry for one replayed row of a subagent's own session, or
+ * null for a row the timeline skips. Without a time: agy's replay carries
+ * none, so the row's stamp is only when this load ran, and the chat shows no
+ * time rather than that one. (Live, the rows reach the chat with the time
+ * they arrived and are folded into the card there.)
+ */
 function toSubagentActivity(message: NormalizedMessage): SubagentActivity | null {
   if (message.kind === 'tool_use') {
     return {
@@ -386,12 +392,11 @@ function toSubagentActivity(message: NormalizedMessage): SubagentActivity | null
       toolName: message.toolName,
       toolInput: message.toolInput,
       toolResult: message.toolResult ?? null,
-      timestamp: message.timestamp,
     };
   }
   if ((message.kind === 'text' && message.role === 'assistant') || message.kind === 'thinking') {
     return message.content?.trim()
-      ? { kind: message.kind === 'thinking' ? 'thinking' : 'text', content: message.content, timestamp: message.timestamp }
+      ? { kind: message.kind === 'thinking' ? 'thinking' : 'text', content: message.content }
       : null;
   }
   return null;

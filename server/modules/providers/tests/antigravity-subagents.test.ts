@@ -161,6 +161,9 @@ test('history: the cards come back with each agent\'s timeline, status and resul
     'thinking:Where to start', 'tool:Bash', 'text:Found README.md',
   ]);
   assert.equal(a.subagentTools?.[1].toolResult?.content, 'README.md');
+  // agy's replay has no times; a step stamped with the load's own clock would
+  // show the time of the reload in the card, so it carries none.
+  assert.deepEqual(a.subagentTools?.map((entry) => entry.timestamp), [undefined, undefined, undefined]);
   assert.equal(a.toolResult?.content, 'The repo holds README.md');
 
   assert.equal(b.subagent?.status, 'failed');

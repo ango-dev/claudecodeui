@@ -849,6 +849,24 @@ export function getToolConfig(toolName: string): ToolDisplayConfig {
 }
 
 /**
+ * How far down a tool row's time sits so it lines up with the first line of
+ * the row's header: each renderer pads its header differently (a one-line row
+ * hardly at all, a command or agent card inside its border, a plan inside a
+ * card). Used by chat's MessageComponent and SubagentTimeline for the time
+ * that RowWithTime puts beside a tool row.
+ */
+export function getToolTimeOffsetClassName(toolName: string | undefined): string {
+  if (toolName === 'Bash' || toolName === 'Workflow') {
+    return 'mt-2';
+  }
+  const input = getToolConfig(toolName || 'UnknownTool').input;
+  if (input.type === 'plan') {
+    return 'mt-[19px]';
+  }
+  return input.type === 'one-line' && input.style !== 'terminal' ? 'mt-1' : 'mt-2';
+}
+
+/**
  * Check if a tool result should be hidden
  */
 export function shouldHideToolResult(toolName: string, toolResult: any): boolean {

@@ -6,7 +6,7 @@ import type { TFunction } from 'i18next';
 
 import type { ChatMessage, ClaudePermissionSuggestion, PermissionGrantResult, LLMProvider,DiffLine,Project,QuoteReference,SessionBackgroundWaitNotice,SessionRestartNotice } from '@/shared/types';
 import { formatUsageLimitText, stripProposedPlanEnvelope } from '@/modules/chat/utils/chatFormatting';
-import { ToolRenderer, ToolErrorDisplay, SubagentPanel, WorkflowPanel, shouldHideToolResult } from '@/modules/chat/tools';
+import { ToolRenderer, ToolErrorDisplay, SubagentPanel, WorkflowPanel, getToolTimeOffsetClassName, shouldHideToolResult } from '@/modules/chat/tools';
 import { ActionMenu, LLMProviderLogo, Shimmer } from '@/shared/ui';
 import { convertMarkdownToPlainText, copyTextToClipboard } from '@/shared/utils';
 import { Reasoning, ReasoningContent, ReasoningTrigger } from '@/modules/chat/transcript/Reasoning';
@@ -22,6 +22,7 @@ import MessageModelLabel from '@/modules/chat/transcript/MessageModelLabel';
 import MessageSpeakControl from '@/modules/chat/transcript/MessageSpeakControl';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import { MemoryCitations } from '@/modules/chat/transcript/MemoryCitations';
+import { MessageTime, RowWithTime } from '@/modules/chat/transcript/MessageTime';
 import { useDismissSideQuestion } from '@/modules/chat/hooks/useSideQuestions';
 
 /** The restart notice's sentence: what happened, then whether the session was resumed or why not. */
@@ -86,6 +87,14 @@ type MessageComponentProps = {
 };
 
 const COPY_HIDDEN_TOOL_NAMES = new Set(['Bash', 'Edit', 'Write', 'ApplyPatch']);
+
+/** Where a card row's time sits beside its header; see getToolTimeOffsetClassName. */
+function getCardTimeOffsetClassName(message: ChatMessage): string {
+  if (message.isThinking) {
+    return 'mt-0.5';
+  }
+  return message.isSubagentContainer ? 'mt-2' : getToolTimeOffsetClassName(message.toolName);
+}
 
 /** Used by MessageComponent's side-question header, to dismiss the whole question/answer pair. */
 function SideQuestionDismissButton({ label, onDismiss }: { label: string; onDismiss: () => void }) {
@@ -161,8 +170,9 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
     !isCommandOrFileEditToolResponse &&
     !message.isThinking;
 
-
-  const formattedTime = useMemo(() => new Date(message.timestamp).toLocaleTimeString(), [message.timestamp]);
+  // Tool calls, agent cards and thinking carry their time beside the card's
+  // header; replies and errors carry it in the footer under the text.
+  const isCardRow = Boolean(message.isToolUse || message.isSubagentContainer || message.isThinking);
   const shouldHideThinkingMessage = Boolean(message.isThinking && !showThinking);
 
   // Right-click menu, as in Claude Code: where the message was last
@@ -214,7 +224,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 </Markdown>
               )}
             </div>
-            <div className="mt-1 text-xs text-muted-foreground">{formattedTime}</div>
+            <MessageTime timestamp={message.timestamp} className="mt-1 block" />
           </div>
         ) : (
           <div className={`${railClassName} rounded-t-lg pb-1.5 pt-2`}>
@@ -332,13 +342,13 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                       <MessageCopyControl content={userCopyContent} messageType="user" />
                     )}
                   </span>
-                  <span>{formattedTime}</span>
+                  <MessageTime timestamp={message.timestamp} />
                 </div>
               </div>
             ) : (
               /* Attachment-only turn: no text bubble, but the timestamp still shows */
               <div className="flex items-center justify-end gap-1 text-xs text-muted-foreground">
-                <span>{formattedTime}</span>
+                <MessageTime timestamp={message.timestamp} />
               </div>
             )}
           </div>
@@ -354,25 +364,29 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
         </div>
       ) : message.restartNotice ? (
         /* Said by CloudCLI, not the agent: a restart cut this session off */
-        <div
-          className="flex w-full items-start gap-2 rounded-md border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200"
-          role="note"
-        >
-          <RotateCcw className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
-          <span>{describeRestartNotice(t, message.restartNotice)}</span>
-        </div>
+        <RowWithTime timestamp={message.timestamp} offsetClassName="mt-[9px]">
+          <div
+            className="flex w-full items-start gap-2 rounded-md border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200"
+            role="note"
+          >
+            <RotateCcw className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
+            <span>{describeRestartNotice(t, message.restartNotice)}</span>
+          </div>
+        </RowWithTime>
       ) : message.backgroundWaitNotice ? (
         /* Said by CloudCLI, not the agent: it stopped waiting for this session's background work */
-        <div
-          className="flex w-full items-start gap-2 rounded-md border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200"
-          role="note"
-        >
-          <Hourglass className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
-          <span>{describeBackgroundWaitNotice(t, message.backgroundWaitNotice)}</span>
-        </div>
+        <RowWithTime timestamp={message.timestamp} offsetClassName="mt-[9px]">
+          <div
+            className="flex w-full items-start gap-2 rounded-md border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200"
+            role="note"
+          >
+            <Hourglass className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
+            <span>{describeBackgroundWaitNotice(t, message.backgroundWaitNotice)}</span>
+          </div>
+        </RowWithTime>
       ) : message.compact ? (
         /* A compaction: one row, its numbers, and its summary folded into it */
-        <div className="w-full">
+        <RowWithTime timestamp={message.timestamp} offsetClassName="mt-0.5">
           <div className="flex items-center gap-2 py-0.5">
             <span
               className={`inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full ${
@@ -400,15 +414,15 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
               </div>
             </TranscriptDetails>
           )}
-        </div>
+        </RowWithTime>
       ) : message.isTaskNotification ? (
         /* Compact task notification on the left */
-        <div className="w-full">
+        <RowWithTime timestamp={message.timestamp} offsetClassName="mt-0.5">
           <div className="flex items-center gap-2 py-0.5">
             <span className={`inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full ${message.taskNotificationStatus === 'completed' ? 'bg-green-400 dark:bg-green-500' : 'bg-amber-400 dark:bg-amber-500'}`} />
             <span className="text-xs text-gray-500 dark:text-gray-400">{message.content}</span>
           </div>
-        </div>
+        </RowWithTime>
       ) : (
         /* Claude/Error/Tool messages on the left */
         <div className="w-full">
@@ -447,6 +461,8 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
 
           <div className="w-full">
 
+            {isCardRow ? (
+              <RowWithTime timestamp={message.timestamp} offsetClassName={getCardTimeOffsetClassName(message)}>
             {message.isToolUse && message.toolName === 'Workflow' ? (
               /* A workflow launch owns its whole card too. The anchor is what
                  the background-tasks strip scrolls to. */
@@ -537,7 +553,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   )
                 )}
               </>
-            ) : message.isThinking ? (
+            ) : (
               /* Thinking messages — Reasoning component (ai-elements pattern) */
               <Reasoning defaultOpen={isExporting}>
                 <ReasoningTrigger />
@@ -552,6 +568,8 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   )}
                 </ReasoningContent>
               </Reasoning>
+            )}
+              </RowWithTime>
             ) : (
               <div dir="auto" className="text-sm text-gray-700 dark:text-gray-300">
                 {/* Reasoning accordion */}
@@ -625,7 +643,9 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
               <MemoryCitations citations={message.memoryCitations} />
             )}
 
-            {(shouldShowAssistantCopyControl || !isGrouped) && (
+            {/* A card row's time is beside its header, so its footer is only
+                for what it has to say besides (a reply's copy, a model). */}
+            {(shouldShowAssistantCopyControl || !isCardRow || (!isGrouped && Boolean(message.model))) && (
               <div className="mt-1 flex w-full items-center gap-2 text-[11px] text-gray-400 dark:text-gray-500">
                 {/* Copy is in the right-click menu where there is a mouse. */}
                 {shouldShowAssistantCopyControl && (
@@ -641,7 +661,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                     copy and speak it is not gated on the copy control, and an
                     exported transcript keeps it wherever the footer renders. */}
                 <MessageModelLabel model={message.model} />
-                {!isGrouped && <span>{formattedTime}</span>}
+                {!isCardRow && <MessageTime timestamp={message.timestamp} />}
               </div>
             )}
           </div>

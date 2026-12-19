@@ -8,6 +8,7 @@ import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import { DiffStatsBadge } from '@/modules/chat/tools/DiffStatsBadge';
 import { parseToolPayload, summarizeDiff } from '@/modules/chat/utils/messageTransforms';
+import { MessageTime } from '@/modules/chat/transcript/MessageTime';
 
 type ToolGroupContainerProps = {
   group: ToolGroupItem;
@@ -140,6 +141,13 @@ function ToolGroupContainer({
           </>
         )}
         {groupDiffStats && <DiffStatsBadge stats={groupDiffStats} className="ml-auto pl-2" />}
+        {/* When the first command started; hovering gives the whole run's
+            span. Each row inside shows its own time once the group opens. */}
+        <MessageTime
+          timestamp={group.messages[0]?.timestamp}
+          endTimestamp={group.messages[group.messages.length - 1]?.timestamp}
+          className={groupDiffStats ? 'flex-shrink-0' : 'ml-auto flex-shrink-0 pl-2'}
+        />
       </button>
 
       {/* Opens and closes with the transcript's shared disclosure motion
