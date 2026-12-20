@@ -62,6 +62,19 @@ export interface IProviderRuntime {
    */
   listHeldProcesses?(): Array<{ sessionId: string; heldSince: number }>;
   /**
+   * Sessions whose process the runtime keeps open, idle, after its
+   * background work has all ended, because only that process can still hand
+   * the agent something for its next turn (Codex: results of subagents that
+   * finished after the parent's turn, which Codex keeps in the app-server's
+   * memory); and since when (epoch ms). Not work: such a session is in
+   * neither `listBackgroundWork` nor `listHeldProcesses`, nothing reports it
+   * as running, and its run and in-flight row are already gone. Its next
+   * turn runs on that process when it can (`wouldStopBackgroundWork` says
+   * when it cannot), and `releaseHeldProcess` lets it go. Only a runtime that
+   * keeps such processes implements it.
+   */
+  listIdleProcesses?(): Array<{ sessionId: string; idleSince: number }>;
+  /**
    * The operating-system processes the runtime started for each session and
    * has running now (the agent CLI it talks to), by session id. Lets the
    * running-sessions list tie a process seen on the machine to its CloudCLI
@@ -91,15 +104,18 @@ export interface IProviderRuntime {
   ): Promise<SendBackgroundWorkImpact>;
   /**
    * Calls `listener` with the session id when a process that was held open
-   * for background work has ended, so a turn that waited for that work (a
-   * queued message) can go. Returns the unsubscribe function.
+   * for background work has ended, or has gone idle with that work over (see
+   * `listIdleProcesses`), and when such an idle process ends, so a turn that
+   * waited for that work (a queued message) can go. Returns the unsubscribe
+   * function.
    */
   onBackgroundWorkEnded?(listener: (sessionId: string) => void): () => void;
   /**
    * Lets go of a process the runtime still holds open for the session after
-   * its turn ended, stopping what that process still has going, so nothing
-   * more runs in its context and the session's next turn starts a fresh
-   * process. Used when the session's context is cleared: a held process would
+   * its turn ended (for background work, or idle: see `listIdleProcesses`),
+   * stopping what that process still has going, so nothing more runs in its
+   * context and the session's next turn starts a fresh process. Used when the
+   * session's context is cleared or the session deleted: a held process would
    * otherwise take the next message, or push a follow-up turn, in the
    * conversation the user just left. A no-op when no process is held; only a
    * runtime that holds processes past a turn implements it.

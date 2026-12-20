@@ -14,7 +14,13 @@
  * its CLI for background work — the turn is reported complete, the agents
  * keep filling their cards, the session's next message runs as a turn of the
  * same process, and the process is let go once the last agent has settled.
- * See `runCodexProcess`.
+ *
+ * Unless an agent finished after its parent's turn: Codex 0.177.4 then queues
+ * the agent's result in the app-server's memory for the parent's next turn
+ * (`trigger_turn: false`), and a new process would never deliver it. The
+ * process is then kept open, idle, for that next turn (`status: 'idle'`): the
+ * session looks finished and is no background work, but its next message goes
+ * to the same process. See `runCodexProcess`.
  *
  * It used to run through `@openai/codex-sdk`, a wrapper around `codex exec`.
  * `exec` cannot ask anyone anything, so Default mode could not prompt for
@@ -41,6 +47,7 @@
  * - codexRuntime.run(command, options, writer, context) - Run one streamed turn
  * - codexRuntime.abort(sessionId) - Interrupt a running turn (and its agents)
  * - codexRuntime.listBackgroundWork / listHeldProcesses - Agents a session's process is held for
+ * - codexRuntime.listIdleProcesses - Processes kept idle for agents' unread results
  * - codexRuntime.stopBackgroundTask(sessionId, taskId) - Stop one agent
  * - codexRuntime.wouldStopBackgroundWork / releaseHeldProcess / onBackgroundWorkEnded - As for Claude
  * - codexRuntime.steer(sessionId, command, options) - Add input to a running turn
@@ -164,6 +171,10 @@ const INTERRUPT_GRACE_MS = 3_000;
  *
  * Self-hosters set it with CODEX_BG_WAIT_CEILING_MS (milliseconds; 0 = no
  * ceiling), the same 6-hour default as Claude's CLAUDE_BG_WAIT_CEILING_MS.
+ *
+ * It is also the idle limit of a process kept open, idle, for agents' unread
+ * results (see `holdIdle` in runCodexProcess): with no next message by then,
+ * the process is let go, quietly — nothing was running.
  */
 const CODEX_BG_WAIT_CEILING_MS = readWaitCeilingMs(process.env.CODEX_BG_WAIT_CEILING_MS, 'CODEX_BG_WAIT_CEILING_MS');
 
@@ -248,10 +259,12 @@ type ContinueCodexTurn = (turn: {
 type ActiveCodexSession = {
   /**
    * `running` while a turn runs, `held` while the process is kept open after
-   * its turn for agents still running, then `completed` (or `aborted` after a
-   * stop) once the process has ended or is on its way out.
+   * its turn for agents still running, `idle` while it is kept open after
+   * they have all settled because Codex holds a result of theirs for the
+   * parent's next turn, then `completed` (or `aborted` after a stop) once the
+   * process has ended or is on its way out.
    */
-  status: 'running' | 'held' | 'aborted' | 'completed';
+  status: 'running' | 'held' | 'idle' | 'aborted' | 'completed';
   /** Kills the turn's app-server; set once the run starts. */
   abortController: AbortController;
   startedAt: string;
@@ -277,6 +290,8 @@ type ActiveCodexSession = {
   abortFinished: Promise<void> | null;
   /** When the current hold for agents began (epoch ms); null while not held. */
   heldSince: number | null;
+  /** When the process went idle with agents' results unread (epoch ms); null unless `idle`. */
+  idleSince: number | null;
   /** Takes the session's next turn while held; see `continueTurn` in runCodexProcess. */
   continueTurn: ContinueCodexTurn | null;
   /** Whether the held process could take a turn with given options, changing nothing. */
@@ -285,7 +300,7 @@ type ActiveCodexSession = {
   listTasks: () => BackgroundTaskSummary[];
   /** Stops one agent; see stopCodexTask. */
   stopTask: ((taskId: string, confirmMs: number) => Promise<boolean>) | null;
-  /** Lets go of a held process, stopping its agents; resolves once it has exited. */
+  /** Lets go of a held (or idle) process, stopping its agents; resolves once it has exited. */
   release: (() => Promise<void>) | null;
 };
 
@@ -638,11 +653,12 @@ const readWorkingDirectory = (options: AnyRecord): string => options.cwd || opti
 
 /**
  * Runs a Codex chat turn: on the app-server this session's agents hold open
- * when it can take the turn (see `continueTurn`), else on a new one.
+ * (or that is kept idle for their unread results) when it can take the turn
+ * (see `continueTurn`), else on a new one.
  *
- * A process held for agents that cannot take the turn (an edit, another
- * folder, another sandbox) is let go first, and waited for: two app-servers
- * on one thread would both write its rollout.
+ * A held or idle process that cannot take the turn (an edit, another folder,
+ * another sandbox) is let go first, and waited for: two app-servers on one
+ * thread would both write its rollout.
  * @param command - The prompt to send
  * @param options - cwd, sessionId, model, effort, permissionMode, images, files
  * @param ws - The run's writer
@@ -662,7 +678,7 @@ async function queryCodex(
       return continued.done;
     }
   }
-  if (held?.status === 'held' && held.release) {
+  if ((held?.status === 'held' || held?.status === 'idle') && held.release) {
     await held.release();
   }
   return runCodexProcess(command, options, ws, context, providerSessionId);
@@ -739,8 +755,17 @@ function createCodexTurn(
  * held it takes the session's next turn (`continueTurn`), and the ceiling
  * (`CODEX_BG_WAIT_CEILING_MS`) is the backstop for agents that stop reporting.
  *
- * Resolves once the process has ended, like the Claude runtime's run; throws
- * the first turn's failure after reporting it in the chat.
+ * When an agent finished after its parent's turn, the process is not let go
+ * at the last agent's end but kept open, idle (`holdIdle`): Codex queued that
+ * agent's result in this process's memory for the parent's next turn, and
+ * only this process can deliver it. The idle process takes the next turn like
+ * a held one; one that cannot take it is let go. So is it at Stop, a session
+ * delete or context clear, server exit, and the idle limit
+ * (`CODEX_BG_WAIT_CEILING_MS` again).
+ *
+ * Resolves once the process has ended or gone idle (nothing of the session
+ * runs from then on), like the Claude runtime's run; throws the first turn's
+ * failure after reporting it in the chat.
  */
 async function runCodexProcess(
   command: string,
@@ -806,6 +831,14 @@ async function runCodexProcess(
   // Set when an agent finished (or failed) on its own during the current hold:
   // what makes the hold's end worth a "background work completed" notification.
   let heldWorkCompleted = false;
+  // Set when an agent finished (or failed) on its own after its parent's turn
+  // had ended, until the parent's next turn starts: Codex 0.177.4 then holds
+  // the agent's result in this process's memory for that turn
+  // (`notify_parent_of_terminal_turn`, `trigger_turn: false`). It is what
+  // keeps the process open, idle, once the last agent has settled.
+  let agentResultsUnread = false;
+  // The idle limit's countdown while the process is kept idle for those results.
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
   // A parent turn Codex started on its own while the process was held, by
   // id, until its `turn/completed`: its rows are relayed, and the hold waits
   // for it. Codex 0.177.4 queues an agent's result for the parent's next turn
@@ -830,6 +863,13 @@ async function runCodexProcess(
   const processExited = new Promise<void>((resolve) => {
     resolveProcessExited = resolve;
   });
+  // Settles the first turn's run once the process goes idle: from then on
+  // nothing of the session runs, so the chat run, the in-flight row and
+  // anything else waiting on the run must not wait for the process too.
+  let resolveProcessIdle!: () => void;
+  const processIdle = new Promise<void>((resolve) => {
+    resolveProcessIdle = resolve;
+  });
 
   const session: ActiveCodexSession = {
     status: 'running',
@@ -853,6 +893,7 @@ async function runCodexProcess(
     },
     abortFinished: null,
     heldSince: null,
+    idleSince: null,
     continueTurn: null,
     canContinueWith: null,
     listTasks: () => [],
@@ -1279,8 +1320,13 @@ async function runCodexProcess(
       clearTimeout(settleTimer);
       settleTimer = null;
     }
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
     session.heldSince = null;
-    if (session.status === 'held') {
+    session.idleSince = null;
+    if (session.status === 'held' || session.status === 'idle') {
       session.status = 'completed';
     }
     resolveProcessEnd();
@@ -1328,20 +1374,27 @@ async function runCodexProcess(
   };
 
   /**
-   * Lets go of the process while it is held: stops the agents it holds, then
-   * ends it, and resolves once the app-server has exited. A no-op (resolving
-   * with the process's end) while a turn runs: that is a Stop's to end.
+   * Lets go of the process while it is held (or idle): stops the agents it
+   * holds, then ends it, and resolves once the app-server has exited. A no-op
+   * (resolving with the process's end) while a turn runs: that is a Stop's to
+   * end. An idle process has no agent left to stop; its agents' unread
+   * results go with it.
    */
   const releaseHold = async () => {
-    if (session.status !== 'held') {
+    if (session.status !== 'held' && session.status !== 'idle') {
       return processExited;
     }
     // From here no turn can be handed to the process.
     session.status = 'completed';
     session.heldSince = null;
+    session.idleSince = null;
     if (ceilingTimer) {
       clearTimeout(ceilingTimer);
       ceilingTimer = null;
+    }
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
     }
     const call = session.call;
     if (call) {
@@ -1434,10 +1487,66 @@ async function runCodexProcess(
   };
 
   /**
+   * The idle limit: a process kept idle for its agents' unread results is let
+   * go after `CODEX_BG_WAIT_CEILING_MS` without a next message (0: kept until
+   * one of the other ends). Quietly: nothing was running, so nothing in the
+   * chat was cut off.
+   */
+  const scheduleIdleLimit = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (session.status !== 'idle' || CODEX_BG_WAIT_CEILING_MS === 0) {
+      return;
+    }
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (session.status !== 'idle') {
+        return;
+      }
+      console.log(`[Codex] Session ${sessionKey()} sat idle for ${describeWaitDuration(CODEX_BG_WAIT_CEILING_MS)} with its subagents' results unread; releasing its app-server.`);
+      void releaseHold();
+    }, CODEX_BG_WAIT_CEILING_MS);
+    // Never let an idle process keep the server process alive on its own.
+    idleTimer.unref?.();
+  };
+
+  /**
+   * Keeps the process open, idle, once its last agent has settled with a
+   * result Codex holds for the parent's next turn (`agentResultsUnread`).
+   * Nothing runs any more, so it ends as background work: the first turn's
+   * run settles (the chat run and in-flight row go with it), the hold's end
+   * is announced (a queued message goes now, whatever settings it has: an
+   * idle process never holds a turn back), and the process is no longer
+   * listed as held. It stays the session's process: the next message runs on
+   * it (`continueTurn`), and the memory watchdog still sees it as the
+   * session's.
+   */
+  const holdIdle = () => {
+    if (ceilingTimer) {
+      clearTimeout(ceilingTimer);
+      ceilingTimer = null;
+    }
+    session.status = 'idle';
+    session.heldSince = null;
+    session.idleSince = Date.now();
+    scheduleIdleLimit();
+    const key = sessionKey();
+    if (key) {
+      // A page cached while the agents ran still says `running` for them.
+      sessionHistoryCache.invalidate(key);
+      announceBackgroundWorkEnded(key);
+    }
+    resolveProcessIdle();
+  };
+
+  /**
    * While held: once no agent runs and no Codex turn is in flight, waits a
    * moment for whatever Codex still sends about the last agent (the parent's
    * `subAgentActivity` `completed` follows the agent's `turn/completed`),
-   * then lets the process go. Every notification restarts the wait.
+   * then lets the process go — or keeps it idle, when Codex holds a result
+   * for the parent's next turn. Every notification restarts the wait.
    */
   const scheduleSettleCheck = () => {
     if (settleTimer) {
@@ -1465,6 +1574,10 @@ async function runCodexProcess(
         } catch (error) {
           console.warn('[Codex] Could not send the background-work notification:', error instanceof Error ? error.message : error);
         }
+      }
+      if (agentResultsUnread && !processEnded) {
+        holdIdle();
+        return;
       }
       endProcess();
     }, HOLD_SETTLE_GRACE_MS);
@@ -1517,7 +1630,7 @@ async function runCodexProcess(
    */
   const canContinueWith: CanContinueCodexWith = async (nextOptions, nextContext, resolveModel) => {
     // Mid-turn (one Codex started on its own): a `turn/start` would join it as a steer.
-    if (session.status !== 'held' || !session.call || processEnded || codexTurnId) {
+    if ((session.status !== 'held' && session.status !== 'idle') || !session.call || processEnded || codexTurnId) {
       return { ok: false, reason: 'unavailable' };
     }
     const nextThreadId = nextContext.resolveProviderSessionId(nextOptions.sessionId);
@@ -1540,6 +1653,8 @@ async function runCodexProcess(
    * Takes the session's next turn into this process while it is held for
    * agents, rather than a new process replacing it: the agents keep running
    * and reporting onto their cards, as Claude's held CLI takes the next turn.
+   * While the process is idle, the turn is what Codex kept its agents'
+   * results for: it delivers them into the parent's thread.
    * Resolves to null when it cannot (canContinueWith says why); the caller
    * then lets the process go and starts a new one.
    */
@@ -1552,7 +1667,7 @@ async function runCodexProcess(
       return null;
     }
     // The awaits above gave the hold time to end.
-    if (!verdict.ok || session.status !== 'held' || !runTurnOnConnection) {
+    if (!verdict.ok || (session.status !== 'held' && session.status !== 'idle') || !runTurnOnConnection) {
       return null;
     }
 
@@ -1564,11 +1679,19 @@ async function runCodexProcess(
       clearTimeout(settleTimer);
       settleTimer = null;
     }
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
     // A turn of its own again: whether to hold is decided afresh at its end.
     session.status = 'running';
     session.heldSince = null;
+    session.idleSince = null;
     session.turnId = null;
     session.turnEnded = false;
+    // This turn is the one Codex kept the results for, and they reach the
+    // thread during it; agents that finish while it runs are its own.
+    agentResultsUnread = false;
 
     // From here the process streams to the new turn's writer, and every
     // closure above (approvals, questions, notifications) follows it.
@@ -1668,6 +1791,12 @@ async function runCodexProcess(
           onStatusChange: (status) => {
             if (session.status === 'held' && (status === 'completed' || status === 'failed')) {
               heldWorkCompleted = true;
+              // Its parent's turn is over (none Codex started is running):
+              // Codex keeps the result for the next one. A stopped agent's
+              // end was asked for and leaves nothing worth keeping a process for.
+              if (!codexTurnId) {
+                agentResultsUnread = true;
+              }
             }
             for (const check of [...agentWaiters]) {
               check();
@@ -1709,10 +1838,26 @@ async function runCodexProcess(
           switch (method) {
             case 'turn/started': {
               const turnId = readOptionalString(readObjectRecord(params.turn)?.id) ?? null;
+              if (session.status === 'idle') {
+                // Codex started a turn of the parent on its own on the idle
+                // process (none in 0.177.4): work again, held for like any.
+                if (idleTimer) {
+                  clearTimeout(idleTimer);
+                  idleTimer = null;
+                }
+                session.status = 'held';
+                session.idleSince = null;
+                session.heldSince = Date.now();
+                wasHeld = true;
+                heldWorkCompleted = false;
+                scheduleCeiling();
+              }
               if (session.status === 'held') {
                 // Codex started a turn of the parent on its own: relayed like
-                // one of ours, and held for until it ends.
+                // one of ours, and held for until it ends. It takes the
+                // results Codex kept for the parent.
                 codexTurnId = turnId ?? 'codex-turn';
+                agentResultsUnread = false;
                 scheduleSettleCheck();
                 return;
               }
@@ -1834,7 +1979,7 @@ async function runCodexProcess(
                 return;
               }
               // Only the turn this process is running (it may be stopping) ends here.
-              if (session.status === 'held' || session.turnEnded || !currentTurn || currentTurn.reported) {
+              if (session.status === 'held' || session.status === 'idle' || session.turnEnded || !currentTurn || currentTurn.reported) {
                 return;
               }
               if (session.turnId && turnId && turnId !== session.turnId) {
@@ -2030,6 +2175,7 @@ async function runCodexProcess(
       session.cancelPrompts(isAborted() ? 'aborted' : 'turn_ended');
       session.status = session.status === 'aborted' ? 'aborted' : 'completed';
       session.heldSince = null;
+      session.idleSince = null;
       session.abortFinished = null;
       for (const check of [...agentWaiters]) {
         check();
@@ -2047,6 +2193,12 @@ async function runCodexProcess(
     }
   })();
 
+  // The process can outlive this run (kept idle); what goes wrong in its
+  // wind-down is logged, never an unhandled rejection.
+  processDone.catch((error: unknown) => {
+    console.error('[Codex] The app-server wind-down failed:', error instanceof Error ? error.message : error);
+  });
+
   let firstFailure: unknown = null;
   try {
     await firstTurn.done;
@@ -2054,8 +2206,9 @@ async function runCodexProcess(
     firstFailure = error;
   }
   // Like the Claude runtime's run, this one lasts as long as its process: a
-  // turn that left agents running settles once they have.
-  await processDone;
+  // turn that left agents running settles once they have. A process kept
+  // idle for their unread results runs nothing, so the run settles then.
+  await Promise.race([processDone, processIdle]);
   if (firstFailure) {
     throw firstFailure;
   }
@@ -2083,9 +2236,10 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  * Stops a running Codex turn: asks Codex to interrupt it and the agents it
  * still runs (so the transcripts record them as interrupted), waits briefly
  * for it to say so, then stops the CLI. A process only held for agents is let
- * go, which stops them the same way.
+ * go, which stops them the same way; so is one kept idle for their unread
+ * results.
  * @param sessionId - Session ID to abort
- * @returns Whether a running turn (or a held process) was found
+ * @returns Whether a running turn (or a held or idle process) was found
  */
 async function abortCodexSession(sessionId: string): Promise<boolean> {
   const session = activeCodexSessions.get(sessionId);
@@ -2099,7 +2253,7 @@ async function abortCodexSession(sessionId: string): Promise<boolean> {
     await session.abortFinished;
     return true;
   }
-  if (session.status === 'held' && session.release) {
+  if ((session.status === 'held' || session.status === 'idle') && session.release) {
     await session.release();
     return true;
   }
@@ -2231,11 +2385,15 @@ async function askCodexSideQuestion(
   }
 }
 
-/** The app-server each session's turn, or hold for its agents, runs on, by the session id it runs under. */
+/**
+ * The app-server each session's turn, or hold for its agents, runs on, by the
+ * session id it runs under; an idle one kept for their unread results too, as
+ * it is still the session's process.
+ */
 function listCodexProcesses(): Array<{ sessionId: string; processIds: number[] }> {
   const processes: Array<{ sessionId: string; processIds: number[] }> = [];
   for (const [sessionId, session] of activeCodexSessions) {
-    if ((session.status === 'running' || session.status === 'held') && session.processId) {
+    if ((session.status === 'running' || session.status === 'held' || session.status === 'idle') && session.processId) {
       processes.push({ sessionId, processIds: [session.processId] });
     }
   }
@@ -2270,6 +2428,22 @@ function listCodexHeldProcesses(): Array<{ sessionId: string; heldSince: number 
   return held;
 }
 
+/**
+ * Sessions whose app-server is kept open, idle, after all its agents settled,
+ * because Codex holds a result of theirs for the parent's next turn; and
+ * since when. Not work: never in `listCodexHeldProcesses` or
+ * `listCodexBackgroundWork`.
+ */
+function listCodexIdleProcesses(): Array<{ sessionId: string; idleSince: number }> {
+  const idle: Array<{ sessionId: string; idleSince: number }> = [];
+  for (const [sessionId, session] of activeCodexSessions) {
+    if (session.status === 'idle' && session.idleSince !== null) {
+      idle.push({ sessionId, idleSince: session.idleSince });
+    }
+  }
+  return idle;
+}
+
 // A repeated ✕ joins the stop under way instead of interrupting again.
 const pendingTaskStops = new Map<string, Promise<boolean>>();
 
@@ -2299,7 +2473,9 @@ function stopCodexTask(sessionId: string, taskId: string, confirmMs = 5000): Pro
  * Previews whether a turn run with `options` would stop the session's agents:
  * it does when the process holding them cannot take the turn, so a new
  * process replaces it. Asks the held process the same question `continueTurn`
- * asks when the turn is really run.
+ * asks when the turn is really run. For a process kept idle for the agents'
+ * unread results, the same answer says the turn would lose those results
+ * (`losesUnreadResults`): nothing runs to stop.
  */
 async function wouldCodexSendStopBackgroundWork(
   sessionId: string,
@@ -2307,26 +2483,30 @@ async function wouldCodexSendStopBackgroundWork(
   context: ProviderRuntimeContext,
 ): Promise<SendBackgroundWorkImpact> {
   const session = activeCodexSessions.get(sessionId);
-  if (!session || session.status !== 'held') {
+  if (!session || (session.status !== 'held' && session.status !== 'idle')) {
     return { stops: false };
   }
+  const loses = session.status === 'idle' ? { losesUnreadResults: true } : {};
   if (!session.canContinueWith) {
-    return { stops: true, reason: 'unavailable' };
+    return { stops: true, reason: 'unavailable', ...loses };
   }
   try {
     const verdict = await session.canContinueWith(options, context, context.resolveResumeModel);
-    return verdict.ok ? { stops: false } : { stops: true, reason: verdict.reason };
+    return verdict.ok ? { stops: false } : { stops: true, reason: verdict.reason, ...loses };
   } catch (error) {
     // The real send would fail at the same lookup before taking the turn.
     console.warn('[Codex] Could not check whether the held process can take a turn:', error instanceof Error ? error.message : error);
-    return { stops: true, reason: 'unavailable' };
+    return { stops: true, reason: 'unavailable', ...loses };
   }
 }
 
-/** Lets go of the app-server a session holds for its agents, stopping them; a no-op when none is held. */
+/**
+ * Lets go of the app-server a session holds for its agents, stopping them, or
+ * keeps idle for their unread results; a no-op when there is neither.
+ */
 function releaseCodexHeldProcess(sessionId: string): void {
   const session = activeCodexSessions.get(sessionId);
-  if (session?.status === 'held' && session.release) {
+  if ((session?.status === 'held' || session?.status === 'idle') && session.release) {
     void session.release();
   }
 }
@@ -2338,7 +2518,8 @@ const backgroundWorkEndedListeners = new Set<(sessionId: string) => void>();
 /**
  * Subscribes to the end of app-servers held open for agents, the one moment
  * that work is known to be over (the run's `complete` went out when its turn
- * ended, long before).
+ * ended, long before): when one ends, when one goes idle with the agents'
+ * results unread (nothing runs from then on), and when an idle one ends.
  */
 function onCodexBackgroundWorkEnded(listener: (sessionId: string) => void): () => void {
   backgroundWorkEndedListeners.add(listener);
@@ -2362,7 +2543,8 @@ function announceBackgroundWorkEnded(sessionId: string) {
  * providerRuntimeService runs chat turns, queued and scheduled messages and
  * /api/agent runs, steers messages into a running turn, answers side
  * questions, routes the chat's permission answers, and reports, stops and
- * releases the agents a process is held open for.
+ * releases the agents a process is held open for and the processes kept idle
+ * for their unread results.
  */
 export const codexRuntime = {
   run: queryCodex,
@@ -2370,6 +2552,7 @@ export const codexRuntime = {
   listProcesses: listCodexProcesses,
   listBackgroundWork: listCodexBackgroundWork,
   listHeldProcesses: listCodexHeldProcesses,
+  listIdleProcesses: listCodexIdleProcesses,
   stopBackgroundTask: stopCodexTask,
   wouldStopBackgroundWork: wouldCodexSendStopBackgroundWork,
   onBackgroundWorkEnded: onCodexBackgroundWorkEnded,
@@ -2407,7 +2590,7 @@ const completedSessionCleanupTimer = setInterval(() => {
   const maxAge = 30 * 60 * 1000; // 30 minutes
 
   for (const [id, session] of activeCodexSessions.entries()) {
-    if (session.status !== 'running' && session.status !== 'held') {
+    if (session.status !== 'running' && session.status !== 'held' && session.status !== 'idle') {
       const startedAt = new Date(session.startedAt).getTime();
       if (now - startedAt > maxAge) {
         activeCodexSessions.delete(id);
@@ -2419,3 +2602,24 @@ const completedSessionCleanupTimer = setInterval(() => {
 // Runtime cleanup should not keep focused tests or one-off scripts alive after
 // their provider work has completed.
 completedSessionCleanupTimer.unref?.();
+
+/**
+ * Stops every app-server the runtime still has up — running a turn, held for
+ * agents, or kept idle for their unread results — when CloudCLI exits. The
+ * shutdown handlers end with `process.exit`, which runs this synchronously:
+ * each process is signalled at once rather than left to notice its closed
+ * stdin. A shutdown keeps the in-flight rows of what it cuts off
+ * (markServerShuttingDown), so this changes nothing a restart resumes.
+ *
+ * Registered on `process` 'exit' below; exported for the providers module's
+ * tests (codex-background-hold), which cannot exit the test process.
+ */
+export function stopCodexAppServersOnExit(): void {
+  for (const session of activeCodexSessions.values()) {
+    if (session.status === 'running' || session.status === 'held' || session.status === 'idle') {
+      session.abortController.abort();
+    }
+  }
+}
+
+process.on('exit', stopCodexAppServersOnExit);

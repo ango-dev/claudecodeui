@@ -252,6 +252,9 @@
     "upload": {
       "uploading": "Uploading {{fileName}}",
       "retry": "Retry uploading {{fileName}}"
+    },
+    "unreadResults": {
+      "warning": "Codex hasn't read its subagents' results yet; starting a new process loses them"
     }
   },
   "composer": {
@@ -305,7 +308,8 @@
       "cancel": "Cancel",
       "stopsBackgroundWork": "Saving restarts the session, which stops its background work.",
       "stopsBackgroundWorkBlocked": "Not saved yet: saving this edit restarts the session, which stops its background work.",
-      "saveAndStop": "Save & stop background work"
+      "saveAndStop": "Save & stop background work",
+      "losesUnreadResults": "Saving restarts the session, and Codex loses its subagents' results it hasn't read yet."
     },
     "commands": {
       "help": "Show help documentation for Claude Code",

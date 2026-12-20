@@ -57,6 +57,13 @@ type UseChatComposerStateArgs = {
   currentProviderEffort: string;
   isLoading: boolean;
   processingSessions?: SessionActivityMap;
+  /**
+   * Sessions whose process the server keeps open, idle, with Codex subagents'
+   * results the main agent has not read (the running-sessions poll's
+   * `idleSessions`). The composer previews a send there, to warn when it
+   * would start a new process and lose those results; it never holds it back.
+   */
+  idleSessionIds?: ReadonlySet<string>;
   canAbortSession: boolean;
   tokenBudget: Record<string, unknown> | null;
   sendMessage: (message: unknown) => void;
@@ -282,27 +289,40 @@ const findPastedFileRejections = (pastedFiles: File[], totalFileCount: number): 
 };
 
 /**
- * Asks the server whether sending with these options would stop the
- * session's background work, and why: only the server knows what the process
- * holding that work was started with. A check that fails says it would, so
- * the message is queued rather than the work stopped unasked.
+ * Why sending would cost the session something its held process has: the
+ * stop reason, and whether what is lost is Codex subagents' results the main
+ * agent has not read (an idle process) rather than background work.
  */
-const readBackgroundStopReason = async (
+type SendStopImpact = { reason: BackgroundStopReason; losesUnreadResults: boolean };
+
+/**
+ * Asks the server whether sending with these options would stop the
+ * session's background work (or lose the unread subagent results an idle
+ * process holds), and why: only the server knows what the process was
+ * started with. Null when it would not. A check that fails says it would, so
+ * a message over background work is queued rather than the work stopped
+ * unasked (over an idle process it only warns).
+ */
+const readSendStopImpact = async (
   sessionId: string,
   options: QueuedSendOptions,
-): Promise<BackgroundStopReason | null> => {
+  idle: boolean,
+): Promise<SendStopImpact | null> => {
+  const unknown: SendStopImpact = { reason: 'unavailable', losesUnreadResults: idle };
   try {
     const response = await api.providers.sendCheck(sessionId, options);
     if (!response.ok) {
-      return 'unavailable';
+      return unknown;
     }
-    const body = await response.json() as { data?: { stopsBackgroundWork?: boolean; reason?: BackgroundStopReason | null } };
+    const body = await response.json() as {
+      data?: { stopsBackgroundWork?: boolean; reason?: BackgroundStopReason | null; losesUnreadResults?: boolean };
+    };
     if (!body.data?.stopsBackgroundWork) {
       return null;
     }
-    return body.data.reason ?? 'unavailable';
+    return { reason: body.data.reason ?? 'unavailable', losesUnreadResults: body.data.losesUnreadResults === true };
   } catch {
-    return 'unavailable';
+    return unknown;
   }
 };
 
@@ -371,6 +391,7 @@ export function useChatComposerState({
   currentProviderEffort,
   isLoading,
   processingSessions,
+  idleSessionIds,
   canAbortSession,
   tokenBudget,
   sendMessage,
@@ -1223,15 +1244,22 @@ export function useChatComposerState({
   // process cannot take it, stops the work.
   const openSessionActivity = sessionKey ? processingSessions?.get(sessionKey) : undefined;
   const hasOpenBackgroundWork = !isLoading && Boolean(openSessionActivity?.background);
+  // Or no work, but a process kept idle with Codex subagents' results unread:
+  // a message sent now goes to it, or, when it cannot take it, loses them.
+  // Nothing runs, so that is only warned about: the send is never held.
+  const hasOpenIdleProcess = !isLoading && !hasOpenBackgroundWork
+    && Boolean(sessionKey && idleSessionIds?.has(sessionKey));
   // What the server's answer depends on: the session, the options the message
-  // would carry and the work itself (a task ending or starting can change it).
-  const backgroundPreviewKey = hasOpenBackgroundWork && sessionKey
+  // would carry and the work itself (a task ending or starting can change it,
+  // and so does the work ending with the process kept idle).
+  const backgroundPreviewKey = (hasOpenBackgroundWork || hasOpenIdleProcess) && sessionKey
     ? JSON.stringify([
       sessionKey,
       currentProviderModel,
       currentProviderEffort,
       permissionMode,
       (openSessionActivity?.tasks ?? []).map((task) => task.taskId).sort(),
+      hasOpenIdleProcess,
     ])
     : null;
 
@@ -1241,22 +1269,22 @@ export function useChatComposerState({
   // the key it answers, so an answer for another session, effort or set of
   // tasks reads as unknown rather than as this one's. The send itself asks
   // again; this only shapes the composer.
-  const [backgroundStopPreview, setBackgroundStopPreview] = useState<{ key: string; reason: BackgroundStopReason | null } | null>(null);
+  const [backgroundStopPreview, setBackgroundStopPreview] = useState<{ key: string; impact: SendStopImpact | null } | null>(null);
 
   useEffect(() => {
     if (!backgroundPreviewKey || !sessionKey) {
       return;
     }
     let cancelled = false;
-    void readBackgroundStopReason(sessionKey, buildSendOptionsRef.current('')).then((reason) => {
+    void readSendStopImpact(sessionKey, buildSendOptionsRef.current(''), hasOpenIdleProcess).then((impact) => {
       if (!cancelled) {
-        setBackgroundStopPreview({ key: backgroundPreviewKey, reason });
+        setBackgroundStopPreview({ key: backgroundPreviewKey, impact });
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [backgroundPreviewKey, sessionKey]);
+  }, [backgroundPreviewKey, hasOpenIdleProcess, sessionKey]);
 
   /**
    * Why a message sent now would stop the open session's background work, or
@@ -1265,13 +1293,25 @@ export function useChatComposerState({
    * to queue on Enter, show the send menu with Send anyway, and ask for an
    * explicit "Save & stop" on an edit.
    */
+  const previewImpact = backgroundStopPreview?.key === backgroundPreviewKey ? backgroundStopPreview.impact : null;
   const backgroundSendStopReason: BackgroundStopReason | null = !hasOpenBackgroundWork
     ? null
     : editingAnchorId
       ? 'edit'
-      : backgroundStopPreview?.key === backgroundPreviewKey
-        ? backgroundStopPreview.reason
+      // A process the server reports idle holds no work to queue behind.
+      : previewImpact && !previewImpact.losesUnreadResults
+        ? previewImpact.reason
         : null;
+  /**
+   * Whether a message (or the edit) sent now would start a new process and
+   * lose Codex subagents' results the main agent has not read yet: the
+   * session's process is kept idle for them and cannot take this send. Only
+   * a warning, shown before the send so the settings can be changed back;
+   * the send itself goes as usual. Used by ChatComposer for its note and the
+   * edit banner.
+   */
+  const sendLosesUnreadResults = hasOpenIdleProcess
+    && (Boolean(editingAnchorId) || Boolean(previewImpact?.losesUnreadResults));
 
   // The edit whose Enter (or send button) was held back because saving it
   // would stop the session's background work: the edit banner then says so,
@@ -1928,9 +1968,12 @@ export function useChatComposerState({
       // without asking. An edit was held back above.
       const backgroundActivity = processingSessionsRef.current?.get(targetSessionId);
       const presetBackgroundChoice = submitOptions?.presetBackgroundChoice;
+      // A process kept idle with Codex subagents' results unread holds no
+      // work: a message for it is never queued, even when the server turns
+      // out to hold it idle (its preview warned that a new process loses them).
       if (backgroundActivity?.background && presetBackgroundChoice !== 'send' && !editingAnchorId) {
-        const queuesBehindWork = presetBackgroundChoice === 'queue'
-          || await readBackgroundStopReason(targetSessionId, sendOptions) !== null;
+        const impact = presetBackgroundChoice === 'queue' ? null : await readSendStopImpact(targetSessionId, sendOptions, false);
+        const queuesBehindWork = presetBackgroundChoice === 'queue' || (impact !== null && !impact.losesUnreadResults);
         if (queuesBehindWork) {
           // Attachments were uploaded above; queue the same descriptors. The
           // server holds it until sending it would no longer stop the work.
@@ -2581,6 +2624,7 @@ export function useChatComposerState({
     handleSubmit,
     handleSendMenuChoice,
     backgroundSendStopReason,
+    sendLosesUnreadResults,
     editStopConfirmRequested,
     queuedDrafts,
     editQueuedDraft,

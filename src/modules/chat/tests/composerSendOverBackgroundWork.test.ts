@@ -37,14 +37,17 @@ const backgroundOnly: SessionActivityMap = new Map([[
   },
 ]]);
 
-type SendCheck = { stopsBackgroundWork: boolean; reason: string | null } | 'fail';
+type SendCheck = { stopsBackgroundWork: boolean; reason: string | null; losesUnreadResults?: boolean } | 'fail';
 
 let sendCheck: SendCheck = { stopsBackgroundWork: false, reason: null };
 const requests: Array<{ url: string; body: unknown }> = [];
 
 type Frame = { type: string; anchorId?: string; content?: string; options?: Record<string, unknown> };
 
-const renderComposer = (processingSessions: SessionActivityMap, { effort = 'medium' } = {}) => {
+const renderComposer = (
+  processingSessions: SessionActivityMap,
+  { effort = 'medium', idleSessionIds }: { effort?: string; idleSessionIds?: ReadonlySet<string> } = {},
+) => {
   const sent: Frame[] = [];
   const view = renderHook(({ currentEffort }: { currentEffort: string }) =>
     useChatComposerState({
@@ -59,6 +62,7 @@ const renderComposer = (processingSessions: SessionActivityMap, { effort = 'medi
       currentProviderEffort: currentEffort,
       isLoading: false,
       processingSessions,
+      idleSessionIds,
       canAbortSession: false,
       supportsSideQuestions: true,
       tokenBudget: null,
@@ -288,4 +292,58 @@ test('a session with nothing in the background sends without a check, an edit in
   assert.equal(checks().length, 0);
   assert.equal(sends().length, 1);
   assert.equal(sends()[0]?.type, 'chat.edit-send');
+});
+
+// ─── A Codex process kept idle with its subagents' results unread ───────────
+// The session is not busy (no activity entry), but the poll lists it idle: a
+// message its process cannot take would start a new one and lose the results.
+
+const idleOnly: ReadonlySet<string> = new Set(['session-1']);
+
+test('an idle session with unread subagent results previews a send, and one its process can take warns of nothing', async () => {
+  const { view, sends } = renderComposer(new Map(), { idleSessionIds: idleOnly });
+  await settlePreview(view);
+  assert.equal(view.result.current.sendLosesUnreadResults, false);
+  assert.equal(view.result.current.backgroundSendStopReason, null);
+
+  await typeAndSubmit(view);
+  assert.equal(sends().length, 1, 'it goes to the idle process, which hands the results to the main agent');
+  assert.equal(queueWrites().length, 0);
+});
+
+test('a message that would lose the unread results is warned about, and Enter still sends it at once: no queueing', async () => {
+  sendCheck = { stopsBackgroundWork: true, reason: 'permissionMode', losesUnreadResults: true };
+  const { view, sends } = renderComposer(new Map(), { idleSessionIds: idleOnly });
+  await settlePreview(view);
+  assert.equal(view.result.current.sendLosesUnreadResults, true, 'warned before the send');
+  assert.equal(view.result.current.backgroundSendStopReason, null, 'nothing to queue behind');
+
+  const checksBefore = checks().length;
+  await act(async () => { view.result.current.setInput('plan it'); });
+  await act(async () => { view.result.current.handleKeyDown(plainEnter()); });
+  await waitFor(() => assert.deepEqual(sends().map((frame) => frame.content), ['plan it']));
+  assert.equal(queueWrites().length, 0, 'not queued');
+  assert.equal(checks().length, checksBefore, 'the send itself asks nothing');
+});
+
+test('an edit over an idle process warns, and saves on Enter as usual', async () => {
+  const { view, sends } = renderComposer(new Map(), { idleSessionIds: idleOnly });
+  await settlePreview(view);
+  await beginEdit(view);
+  assert.equal(view.result.current.sendLosesUnreadResults, true, 'an edit always starts a new process');
+  assert.equal(view.result.current.backgroundSendStopReason, null);
+
+  await act(async () => { view.result.current.setInput('earlier, reworded'); });
+  await act(async () => { view.result.current.handleKeyDown(plainEnter()); });
+  await waitFor(() => assert.equal(sends().length, 1));
+  assert.equal(sends()[0]?.type, 'chat.edit-send');
+  assert.equal(view.result.current.editStopConfirmRequested, false, 'no "Save & stop" was asked for');
+});
+
+test('a session neither busy nor idle-held sends without asking the server', async () => {
+  const { view, sends } = renderComposer(new Map(), { idleSessionIds: new Set(['another-session']) });
+  await typeAndSubmit(view);
+  assert.equal(sends().length, 1);
+  assert.equal(checks().length, 0);
+  assert.equal(view.result.current.backgroundSendStopReason, null);
 });

@@ -33,6 +33,7 @@ import {
   useProcessingSessions,
   useSessionProtectionActions,
 } from '@/shared/context/SessionProtectionContext';
+import { useIdleSessionIdSet } from '@/shared/context/IdleSessionsContext';
 import ChatMessagesPane from '@/modules/chat/transcript/ChatMessagesPane';
 import ChatComposer from '@/modules/chat/composer/ChatComposer';
 import ChatExportMenu from '@/modules/chat/transcript/ChatExportMenu';
@@ -93,6 +94,7 @@ function ChatInterface({
   const { subscribe, isConnected } = useWebSocket();
   const { t } = useTranslation('chat');
   const processingSessions = useProcessingSessions();
+  const idleSessionIds = useIdleSessionIdSet();
   const {
     markSessionProcessing: onSessionProcessing,
     markSessionIdle: onSessionIdle,
@@ -304,6 +306,7 @@ function ChatInterface({
     handleSubmit,
     handleSendMenuChoice,
     backgroundSendStopReason,
+    sendLosesUnreadResults,
     editStopConfirmRequested,
     queuedDrafts,
     editQueuedDraft,
@@ -344,6 +347,7 @@ function ChatInterface({
     currentProviderEffort,
     isLoading: isProcessing,
     processingSessions,
+    idleSessionIds,
     canAbortSession,
     tokenBudget,
     sendMessage,
@@ -821,6 +825,7 @@ function ChatInterface({
           onSubmit={handleSubmit}
           isDragActive={isDragActive}
           backgroundSendStopReason={backgroundSendStopReason}
+          sendLosesUnreadResults={sendLosesUnreadResults}
           editStopConfirmRequested={editStopConfirmRequested}
           queuedDrafts={queuedDrafts}
           onEditQueuedDraft={editQueuedDraft}

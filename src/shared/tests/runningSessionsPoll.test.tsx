@@ -86,3 +86,64 @@ test('one task entry in a shape the client does not read hides only itself', asy
   await waitFor(() => assert.ok(result.current.get('held-session')));
   assert.deepEqual(result.current.get('held-session')?.tasks?.map((task) => task.taskId), ['w1']);
 });
+
+test('a session the server keeps idle with unread subagent results shows as idle, and is only in the idle set', async () => {
+  // A Codex app-server kept open after its subagents finished, because Codex
+  // holds their results for the main agent's next turn: nothing runs, so no
+  // spinner and no "Background work"; the composer reads the idle set to ask
+  // before a send that would lose those results.
+  runningSessions.mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      data: {
+        sessions: [],
+        idleSessions: [{ sessionId: 'idle-session', provider: 'codex', idleSince: 1_700_000_000_000, holds: 'unreadSubagentResults', processIds: [4242] }],
+      },
+    }),
+  });
+
+  const {
+    SessionProtectionProvider,
+    useBackgroundSessionIdSet,
+    useBusySessionIdSet,
+    useProcessingSessions,
+  } = await import('@/shared/context/SessionProtectionContext');
+  const { useIdleSessionIdSet } = await import('@/shared/context/IdleSessionsContext');
+  const wrapper = ({ children }: { children: React.ReactNode }) =>
+    React.createElement(SessionProtectionProvider, null, children);
+  const { result } = renderHook(() => ({
+    idle: useIdleSessionIdSet(),
+    processing: useProcessingSessions(),
+    busy: useBusySessionIdSet(),
+    background: useBackgroundSessionIdSet(),
+  }), { wrapper });
+
+  await waitFor(() => assert.ok(result.current.idle.has('idle-session')));
+  assert.equal(result.current.processing.get('idle-session'), undefined, 'not processing: the chat looks finished');
+  assert.equal(result.current.busy.has('idle-session'), false);
+  assert.equal(result.current.background.has('idle-session'), false, 'no "Background work"');
+});
+
+test('the idle set empties once the server no longer keeps the process, and is empty outside the provider', async () => {
+  let idleSessions: unknown[] = [{ sessionId: 'idle-session' }];
+  runningSessions.mockImplementation(async () => ({ ok: true, json: async () => ({ data: { sessions: [], idleSessions } }) }));
+
+  const { SessionProtectionProvider } = await import('@/shared/context/SessionProtectionContext');
+  const { useIdleSessionIdSet } = await import('@/shared/context/IdleSessionsContext');
+  const wrapper = ({ children }: { children: React.ReactNode }) =>
+    React.createElement(SessionProtectionProvider, null, children);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { result } = renderHook(() => useIdleSessionIdSet(), { wrapper });
+    await waitFor(() => assert.ok(result.current.has('idle-session')));
+
+    idleSessions = [];
+    await vi.advanceTimersByTimeAsync(5_000);
+    await waitFor(() => assert.equal(result.current.size, 0));
+  } finally {
+    vi.useRealTimers();
+  }
+
+  const outside = renderHook(() => useIdleSessionIdSet());
+  assert.equal(outside.result.current.size, 0);
+});

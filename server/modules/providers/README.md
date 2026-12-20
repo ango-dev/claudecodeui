@@ -476,22 +476,44 @@ Mappings:
   only) and Codex queues the agent's result as mail for the parent's next
   turn (`trigger_turn: false`, `core/src/agent/control/completion.rs`); no
   parent turn starts by itself. That mail lives only in the app-server's
-  memory: a next turn in the same process records it (at that turn's end),
+  memory: a next turn in the same process takes it (the model reads it from
+  that turn's first follow-up request, after a tool call, and it is written
+  to the thread's rollout during that turn, so every later turn has it),
   while one in a new process never sees it. The runtime therefore holds the
   app-server open, as the Claude runtime holds its CLI:
   - the turn reports `complete` at once; the session is background work
     (`listBackgroundWork`, `listHeldProcesses`), the chat run stays
     registered and the `in_flight_runs` row stays until the process ends;
-  - the process is let go once the last agent has settled (after a 250 ms
-    quiet spell for what Codex still sends about it), with
-    `notifyBackgroundWorkCompleted` when one finished on its own;
+  - once the last agent has settled (after a 250 ms quiet spell for what
+    Codex still sends about it), with `notifyBackgroundWorkCompleted` when
+    one finished on its own, the process is let go — unless an agent
+    finished (or failed) on its own after its parent's turn ended, so Codex
+    holds its result. Then the process is kept open, idle
+    (`listIdleProcesses`): no work, so the run settles, the chat run
+    completes, the `in_flight_runs` row goes (a restart resumes nothing),
+    `onBackgroundWorkEnded` fires, and the session is in neither
+    `listBackgroundWork` nor `listHeldProcesses` (no "Background work", no
+    chips, no Stop; plugins' `listRunningSessions` leaves it out). It is
+    still the session's process (`listProcesses`, the memory watchdog's tag).
+    The running-sessions route lists it apart (`idleSessions`), which is how
+    the composer knows to ask before a send. The idle hold ends with the next
+    message (which takes the results), a send needing a new process (let go
+    first), Stop, a session delete or context clear (`releaseHeldProcess`),
+    server exit (`stopCodexAppServersOnExit`), or the idle limit
+    (`CODEX_BG_WAIT_CEILING_MS`, quietly: only logged);
   - the next message runs as a `turn/start` on the same thread and process
     (`continueTurn`), with that turn's model, effort, approval policy,
     reviewer and collaboration mode. A turn needing another sandbox (plan
     mode, Bypass), another folder, or an edit (a rewound thread) cannot: the
     send preview says it would stop the work (`permissionMode`, `cwd`,
     `edit`), and sending it anyway interrupts the agents and waits for the
-    process to exit before a new one resumes the thread;
+    process to exit before a new one resumes the thread. Over an idle
+    process the preview adds `losesUnreadResults` (the send-check route
+    passes it on), and the composer and edit banner warn that Codex hasn't
+    read its subagents' results yet and a new process loses them. Nothing
+    is held for it, since nothing runs: the send goes as usual (no queueing,
+    no send menu), and a queued turn is dispatched at once, letting the idle
+    process go;
   - Stop interrupts the turn and every running agent (`turn/interrupt` on
     each agent's thread); the strip's ✕ interrupts one agent;
   - the ceiling (`CODEX_BG_WAIT_CEILING_MS`, 6 h, 0 = none) measures silence:

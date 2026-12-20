@@ -343,6 +343,39 @@ test('a Codex permission mode that needs another sandbox says so, and the menu o
   );
 });
 
+test('over a Codex process kept idle with unread subagent results, a send that loses them is warned about but not gated: no queueing, no menu', () => {
+  // No activity: the session looks finished and nothing runs, so the send
+  // goes as usual; only the line says what the new process costs.
+  const { unmount } = render(<UiPreferencesProvider><ChatComposer {...props({ activity: null, providerLabel: 'Codex', sendLosesUnreadResults: true })} /></UiPreferencesProvider>);
+  assert.equal(
+    screen.getByTestId('composer-unread-results-note').textContent,
+    'Codex hasn\'t read its subagents\' results yet; starting a new process loses them',
+  );
+  assert.ok(!hasMenuTrigger(), 'no send menu: there is nothing to wait for');
+  assert.equal(screen.queryByRole('button', { name: 'Queue next message' }), null, 'Enter and the button send');
+  assert.ok(screen.getByRole('button', { name: 'Send' }));
+  assert.equal(document.querySelector('[data-slot="prompt-input-textarea"]')?.getAttribute('placeholder'), 'Message');
+  unmount();
+
+  // Visible before anything is typed, so the settings can be changed back.
+  render(<UiPreferencesProvider><ChatComposer {...props({ sendLosesUnreadResults: true, input: '' })} /></UiPreferencesProvider>);
+  assert.ok(screen.getByTestId('composer-unread-results-note'));
+});
+
+test('editing over an idle Codex process: the banner warns, and the edit saves as usual', () => {
+  const onSendMenuChoice = vi.fn();
+  render(<UiPreferencesProvider><ChatComposer {...props({ sendLosesUnreadResults: true, isEditingSentMessage: true, onSendMenuChoice })} /></UiPreferencesProvider>);
+
+  assert.equal(
+    screen.getByTestId('composer-edit-unread-results').textContent,
+    'Saving restarts the session, and Codex loses its subagents\' results it hasn\'t read yet.',
+  );
+  assert.equal(screen.queryByRole('button', { name: 'Save & stop background work' }), null, 'no explicit save is needed');
+  assert.equal(screen.queryByTestId('composer-unread-results-note'), null, 'said once, in the banner');
+  assert.ok(!hasMenuTrigger());
+  assert.ok(screen.getByRole('button', { name: 'Send' }));
+});
+
 test('editing over background work: no menu or queueing, and only the banner\'s red Save & stop sends the edit', () => {
   const onSendMenuChoice = vi.fn();
   render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'edit', isEditingSentMessage: true, onSendMenuChoice })} /></UiPreferencesProvider>);

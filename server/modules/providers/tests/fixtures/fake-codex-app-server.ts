@@ -14,6 +14,11 @@
  * by `nextTurns`). An agent's turn is interrupted by `turn/interrupt` on its
  * thread, and `thread/read` reports it `active` until its turn ends.
  *
+ * An agent that finishes (or fails) after its parent's turn has its result
+ * kept in this process's memory for the parent's next turn, as 0.177.4 does
+ * (`trigger_turn: false`): the next `turn/start` on the same process logs
+ * what it delivered (`fake/parentInput`), and a new process starts with none.
+ *
  * What a turn does is scripted through FAKE_CODEX_SCENARIO (JSON, see
  * `Scenario`). Every line the client sends is appended to FAKE_CODEX_LOG as
  * one JSON object, so a test can check what reached the CLI and how each
@@ -100,6 +105,9 @@ const runningChildren = new Map<string, string>();
 // Agent threads stopped by `turn/interrupt`: later scripted steps for them are skipped.
 const interruptedChildren = new Set<string>();
 let codexTurns = 0;
+// Results of agents that ended after their parent's turn, kept in memory for
+// the parent's next turn on this process (`agentPath:status`), as Codex's mailbox is.
+let queuedAgentResults: string[] = [];
 
 setTimeout(() => process.exit(0), 20_000).unref();
 
@@ -229,6 +237,10 @@ async function runSteps(steps: Step[], turnId: string, background = false) {
       runningChildren.delete(step.childThreadId);
       const childTurnId = `${step.childThreadId}-turn`;
       const status = step.status ?? 'completed';
+      if (turnEnded) {
+        // No parent turn to take it: kept for the next one on this process.
+        queuedAgentResults.push(`${step.agentPath}:${status}`);
+      }
       notify('turn/completed', {
         threadId: step.childThreadId,
         turn: {
@@ -308,6 +320,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       turnStarts += 1;
       currentTurnId = turnStarts === 1 ? TURN_ID : `turn-${turnStarts}`;
       turnEnded = false;
+      // What the parent's turn takes from the agents (none on a new process).
+      log({ method: 'fake/parentInput', turn: turnStarts, agentResults: queuedAgentResults });
+      queuedAgentResults = [];
       reply(method === 'turn/start' ? { turn: turn('inProgress') } : {});
       const steps = turnStarts === 1
         ? scenario.steps ?? [{ type: 'complete' }]

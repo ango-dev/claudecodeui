@@ -20,11 +20,15 @@ import type { NormalizedMessage, ProviderRuntimeContext } from '@/shared/index.j
  */
 
 // Read when the runtime module loads, so set before importing it. A ceiling
-// this short lets the backstop fire within a test.
+// this short lets the backstop (and the idle limit, the same setting) fire
+// within a test, and leaves a test time to send its next message to an idle
+// process first.
 process.env.CODEX_TOOL_APPROVAL_TIMEOUT_MS = '0';
-process.env.CODEX_BG_WAIT_CEILING_MS = '400';
+process.env.CODEX_BG_WAIT_CEILING_MS = '1000';
+const CEILING_MS = 1000;
 // Every module that reaches the runtime is imported after that, the gateway's too.
-const { closeConnection, inFlightRunsDb, initializeDatabase, sessionsDb, userDb } = await import('@/modules/database/index.js');
+const { closeConnection, inFlightRunsDb, initializeDatabase, sessionDraftsDb, sessionsDb, userDb } = await import('@/modules/database/index.js');
+const { closeScheduledMessageDispatcher, initializeScheduledMessageDispatcher } = await import('@/modules/scheduled-messages/index.js');
 const { initializeInFlightRunTracking } = await import('@/modules/run-recovery/index.js');
 const {
   chatRunRegistry,
@@ -33,7 +37,7 @@ const {
   stopSessionBackgroundTask,
 } = await import('@/modules/websocket/index.js');
 const { codexAppServer } = await import('@/modules/providers/list/codex/codex-app-server.client.js');
-const { codexRuntime } = await import('@/modules/providers/list/codex/codex-runtime.provider.js');
+const { codexRuntime, stopCodexAppServersOnExit } = await import('@/modules/providers/list/codex/codex-runtime.provider.js');
 const { CodexSessionsProvider } = await import('@/modules/providers/list/codex/codex-sessions.provider.js');
 const { providerRegistry } = await import('@/modules/providers/provider.registry.js');
 const { createProviderRuntimeService } = await import('@/modules/providers/services/provider-runtime.service.js');
@@ -54,6 +58,8 @@ before(async () => {
 });
 
 after(async () => {
+  // Processes a test left idle for unread results go now, not at the limit.
+  stopCodexAppServersOnExit();
   codexAppServer.resolveCommand = originalResolveCommand;
   await rm(tempRoot, { recursive: true, force: true });
 });
@@ -142,6 +148,9 @@ const cardsOf = (frames: Frame[], spawnId: string) => frames.filter((frame) => f
 const lastCard = (frames: Frame[], spawnId: string) => cardsOf(frames, spawnId).at(-1);
 const tasksOf = (frames: Frame[], spawnId: string) => frames.filter((frame) => frame.kind === 'task_status' && frame.taskId === spawnId);
 const isHeld = (sessionId: string) => codexRuntime.listHeldProcesses().some((entry) => entry.sessionId === sessionId);
+const isIdle = (sessionId: string) => codexRuntime.listIdleProcesses().some((entry) => entry.sessionId === sessionId);
+/** What each parent turn took from the agents (the fake's mailbox), turn by turn. */
+const parentInputsOf = (log: Frame[]) => requestsOf(log, 'fake/parentInput').map((line) => line.agentResults as string[]);
 const backgroundTasks = (sessionId: string) => codexRuntime.listBackgroundWork().find((entry) => entry.sessionId === sessionId)?.tasks ?? [];
 
 /** Starts a run and reports whether it has settled, without awaiting it. */
@@ -152,7 +161,7 @@ function startRun(command: string, options: Record<string, unknown>, writer: Ret
   return { state, promise };
 }
 
-test('a turn that ends with its agent still running holds the app-server: the card keeps filling and the agent\'s end lets it go', async () => {
+test('a turn that ends with its agent still running holds the app-server: the card keeps filling, and the agent\'s end keeps it idle for the result', async () => {
   const log = useFakeAppServer({
     threadId: 'thread-hold',
     steps: [spawn('spawn-a', 'thread-a', '/root/scout'), parentItem(agentMessage('m1', 'A scout is on it.')), { type: 'complete' }],
@@ -195,13 +204,17 @@ test('a turn that ends with its agent still running holds the app-server: the ca
     assert.deepEqual(tasksOf(frames, 'spawn-a').map((frame) => `${frame.event}:${frame.status ?? ''}`), ['started:', 'notification:completed']);
     assert.equal(frames.filter((frame) => frame.kind === 'complete').length, 1, 'the hold adds no second complete');
 
+    // The agent finished after its parent's turn: Codex keeps its result for
+    // the parent's next turn, so the app-server stays, idle, no longer work.
     assert.equal(isHeld('app-hold'), false);
+    assert.equal(isIdle('app-hold'), true);
     assert.deepEqual(backgroundTasks('app-hold'), []);
-    assert.deepEqual(ended, ['app-hold']);
+    assert.deepEqual(ended, ['app-hold'], 'the work is over: a queued message may go');
     const entries = await readLog(log);
     assert.equal(lifecycleOf(entries).filter((event) => event === 'start').length, 1);
     assert.equal(requestsOf(entries, 'initialize').length, 1);
-    assert.ok(lifecycleOf(entries).includes('exit'), 'the app-server is let go once the agent has settled');
+    assert.equal(lifecycleOf(entries).includes('exit'), false, 'kept for the parent\'s next turn');
+    await codexRuntime.abort('app-hold');
   } finally {
     unsubscribe();
     await run.promise;
@@ -237,7 +250,7 @@ test('two agents that finish at different times hold the app-server until the se
   assert.ok(!frames.some((frame) => frame.backgroundWaitNotice || (frame.kind === 'error')), 'a ceiling check that found the agent active changes nothing');
 });
 
-test('an agent that fails after its parent\'s turn settles its card as failed and lets the app-server go', async () => {
+test('an agent that fails after its parent\'s turn settles its card as failed, and the app-server is kept idle for the failure report', async () => {
   useFakeAppServer({
     threadId: 'thread-fail',
     steps: [spawn('spawn-a', 'thread-a', '/root/worker'), { type: 'complete' }],
@@ -259,6 +272,10 @@ test('an agent that fails after its parent\'s turn settles its card as failed an
   assert.match(String(result?.content), /high demand/);
   assert.deepEqual(tasksOf(frames, 'spawn-a').map((frame) => `${frame.event}:${frame.status ?? ''}`), ['started:', 'notification:failed']);
   assert.equal(isHeld('app-fail'), false);
+  // Codex reports a failed agent to its parent too.
+  assert.equal(isIdle('app-fail'), true);
+  codexRuntime.releaseHeldProcess('app-fail');
+  await waitFor(() => !isIdle('app-fail'), 'the idle process to be let go');
 });
 
 test('the next message while held runs as a turn of the same app-server, never a second one, with its own settings', async () => {
@@ -427,7 +444,7 @@ test('the ceiling re-arms while Codex reports the agent active, however quiet it
     threadId: 'thread-quiet',
     steps: [spawn('spawn-a', 'thread-a', '/root/scout'), { type: 'complete' }],
     // Silent for well over two ceilings.
-    afterTurn: [pause(1100), childItem('thread-a', agentMessage('a1', 'Done at last'), true), finish('thread-a', '/root/scout')],
+    afterTurn: [pause(CEILING_MS * 2.6), childItem('thread-a', agentMessage('a1', 'Done at last'), true), finish('thread-a', '/root/scout')],
   });
   const notices: unknown[] = [];
   const { frames, writer } = createWriter();
@@ -464,7 +481,7 @@ test('an agent whose end never arrives is let go at the ceiling, with a notice s
 
   assert.equal(notices.length, 1);
   assert.equal(notices[0].provider, 'codex');
-  assert.equal(notices[0].silentForMs, 400);
+  assert.equal(notices[0].silentForMs, CEILING_MS);
   assert.equal(notices[0].waitedFor, 'subagents');
   assert.ok(frames.some((frame) => frame.id === 'session_notice_1'), 'the stored row is the one sent live');
   assert.equal(lastCard(frames, 'spawn-a')?.subagent.status, 'stopped');
@@ -501,6 +518,201 @@ test('a turn Codex starts on its own while held is relayed to the chat, and wait
   assert.ok(relayed, 'the follow-up turn\'s reply reached the chat');
   assert.ok(!relayed.parentToolUseId);
   assert.equal(frames.filter((frame) => frame.kind === 'complete').length, 1, 'only the user\'s turn reports a complete');
+});
+
+// ─── Kept idle for the agents' unread results ───────────────────────────────
+//
+// Codex 0.177.4 keeps the result of an agent that ended after its parent's
+// turn in the app-server's memory, for the parent's next turn on that same
+// process (the fake logs what each parent turn took: `fake/parentInput`).
+
+test('an agent that finishes after its parent\'s turn keeps the app-server idle, as no work, and the next message runs on it and gets the result', async () => {
+  const log = useFakeAppServer({
+    threadId: 'thread-idle',
+    steps: [spawn('spawn-a', 'thread-a', '/root/scout'), { type: 'complete' }],
+    afterTurn: [pause(100), childItem('thread-a', agentMessage('a1', 'Found README.md'), true), finish('thread-a', '/root/scout', { finalMessage: 'Found README.md' })],
+    nextTurns: [[parentItem(agentMessage('m2', 'The scout found README.md.')), { type: 'complete' }]],
+  });
+  const ended: string[] = [];
+  const unsubscribe = codexRuntime.onBackgroundWorkEnded((sessionId) => ended.push(sessionId));
+  try {
+    const first = createWriter();
+    const firstRun = startRun('spawn a scout', { sessionId: 'app-idle' }, first.writer);
+    await waitFor(() => isHeld('app-idle'), 'the hold');
+    // The run lasts while work runs, and settles once the process is only idle.
+    await firstRun.promise;
+    assert.equal(firstRun.state.error, null);
+
+    assert.equal(isIdle('app-idle'), true);
+    assert.equal(isHeld('app-idle'), false, 'not background work');
+    assert.deepEqual(backgroundTasks('app-idle'), [], 'no chip: every agent is done');
+    assert.equal(lastCard(first.frames, 'spawn-a')?.subagent.status, 'completed');
+    assert.equal(first.frames.filter((frame) => frame.kind === 'complete').length, 1, 'the chat looks finished, as normal');
+    assert.ok(codexRuntime.listProcesses().some((entry) => entry.sessionId === 'app-idle'), 'still the session\'s process (the memory watchdog attributes it)');
+    assert.deepEqual(ended, ['app-idle'], 'the work is over');
+
+    const resumedContext = createContext({ resolveProviderSessionId: () => 'thread-idle' });
+    assert.deepEqual(
+      await codexRuntime.wouldStopBackgroundWork('app-idle', { sessionId: 'app-idle', cwd: tempRoot, effort: 'high', permissionMode: 'acceptEdits' }, resumedContext),
+      { stops: false },
+      'a turn the idle process can take loses nothing',
+    );
+
+    const second = createWriter();
+    const secondRun = startRun('what did it find?', { sessionId: 'app-idle', effort: 'high' }, second.writer, resumedContext);
+    await secondRun.promise;
+    assert.equal(secondRun.state.error, null);
+    assert.ok(second.frames.some((frame) => frame.kind === 'text' && frame.content === 'The scout found README.md.'));
+    assert.equal(second.frames.filter((frame) => frame.kind === 'complete').length, 1);
+
+    // That turn delivered the results; nothing is kept for any later one.
+    await waitFor(async () => lifecycleOf(await readLog(log)).includes('exit'), 'the app-server to be let go after the turn');
+    assert.equal(isIdle('app-idle'), false);
+    const entries = await readLog(log);
+    assert.deepEqual(lifecycleOf(entries), ['start', 'exit'], 'one app-server for both turns');
+    assert.equal(requestsOf(entries, 'initialize').length, 1);
+    assert.equal(requestsOf(entries, 'thread/resume').length, 0);
+    assert.deepEqual(requestsOf(entries, 'turn/start').map((entry) => entry.params.input[0].text), ['spawn a scout', 'what did it find?']);
+    assert.deepEqual(parentInputsOf(entries), [[], ['/root/scout:completed']], 'the parent\'s next turn got the agent\'s result');
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('agents that all finish before their parent\'s turn ends leave nothing unread: the app-server is let go with the turn', async () => {
+  const log = useFakeAppServer({
+    threadId: 'thread-done-early',
+    steps: [
+      spawn('spawn-a', 'thread-a', '/root/scout'),
+      childItem('thread-a', agentMessage('a1', 'Scout done'), true),
+      finish('thread-a', '/root/scout'),
+      pause(50),
+      { type: 'complete' },
+    ],
+  });
+  const { frames, writer } = createWriter();
+  const run = startRun('spawn a quick scout', { sessionId: 'app-done-early' }, writer);
+  await run.promise;
+  assert.equal(lastCard(frames, 'spawn-a')?.subagent.status, 'completed');
+  assert.equal(isIdle('app-done-early'), false);
+  assert.equal(isHeld('app-done-early'), false);
+  await waitFor(async () => lifecycleOf(await readLog(log)).includes('exit'), 'the app-server to exit');
+});
+
+test('a held process whose agents all ended unasked (✕) is let go: nothing is unread', async () => {
+  const log = useFakeAppServer({
+    threadId: 'thread-stopped-only',
+    steps: [spawn('spawn-a', 'thread-a', '/root/scout'), { type: 'complete' }],
+    afterTurn: [{ type: 'waitFor', method: 'never-sent' }],
+  });
+  const { writer } = createWriter();
+  const run = startRun('spawn a scout', { sessionId: 'app-stopped-only' }, writer);
+  await waitFor(() => isHeld('app-stopped-only'), 'the hold');
+  assert.equal(await codexRuntime.stopBackgroundTask('app-stopped-only', 'spawn-a'), true);
+  await run.promise;
+  assert.equal(isIdle('app-stopped-only'), false);
+  await waitFor(async () => lifecycleOf(await readLog(log)).includes('exit'), 'the app-server to exit');
+});
+
+test('the idle limit lets an idle app-server go quietly: no notice, as nothing was cut off', async () => {
+  const log = useFakeAppServer({
+    threadId: 'thread-idle-limit',
+    steps: [spawn('spawn-a', 'thread-a', '/root/scout'), { type: 'complete' }],
+    afterTurn: [pause(50), finish('thread-a', '/root/scout')],
+  });
+  const notices: unknown[] = [];
+  const ended: string[] = [];
+  const unsubscribe = codexRuntime.onBackgroundWorkEnded((sessionId) => ended.push(sessionId));
+  try {
+    const { frames, writer } = createWriter();
+    const run = startRun('spawn a scout', { sessionId: 'app-idle-limit' }, writer, createContext({
+      postBackgroundWaitNotice: (input) => { notices.push(input); return null; },
+    }));
+    await run.promise;
+    assert.equal(isIdle('app-idle-limit'), true);
+    const idleAt = Date.now();
+    const framesWhenIdle = frames.length;
+
+    await waitFor(() => !isIdle('app-idle-limit'), 'the idle limit', CEILING_MS * 10);
+    assert.ok(Date.now() - idleAt >= CEILING_MS * 0.8, 'held idle for about the limit');
+    await waitFor(async () => lifecycleOf(await readLog(log)).includes('exit'), 'the app-server to exit');
+    // The end is announced as the hold settles, which can land a moment after
+    // the process's exit is logged on a loaded machine.
+    await waitFor(() => ended.length >= 2, 'the end of the idle hold to be announced');
+    assert.deepEqual(notices, []);
+    assert.deepEqual(frames.slice(framesWhenIdle), [], 'nothing more reaches the chat');
+    assert.deepEqual(ended, ['app-idle-limit', 'app-idle-limit'], 'gone idle, then gone');
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('a send the idle app-server cannot take says it loses the unread results, and sent anyway, the idle process goes first', async () => {
+  const log = useFakeAppServer({
+    threadId: 'thread-idle-switch',
+    steps: [spawn('spawn-a', 'thread-a', '/root/scout'), { type: 'complete' }],
+    afterTurn: [pause(50), finish('thread-a', '/root/scout')],
+  });
+  const { writer } = createWriter();
+  await startRun('spawn a scout', { sessionId: 'app-idle-switch' }, writer).promise;
+  assert.equal(isIdle('app-idle-switch'), true);
+
+  const resumedContext = createContext({ resolveProviderSessionId: () => 'thread-idle-switch' });
+  const preview = (options: Record<string, unknown>, context = resumedContext) => (
+    codexRuntime.wouldStopBackgroundWork('app-idle-switch', { sessionId: 'app-idle-switch', cwd: tempRoot, ...options }, context)
+  );
+  assert.deepEqual(await preview({ permissionMode: 'bypassPermissions' }), { stops: true, reason: 'permissionMode', losesUnreadResults: true });
+  assert.deepEqual(await preview({ cwd: path.join(tempRoot, 'elsewhere') }), { stops: true, reason: 'cwd', losesUnreadResults: true });
+  assert.deepEqual(await preview({}, createContext({ resolveProviderSessionId: () => 'thread-rewound' })), { stops: true, reason: 'edit', losesUnreadResults: true });
+  assert.deepEqual(await preview({ permissionMode: 'auto' }), { stops: false });
+
+  // Sent anyway: the idle process is let go before a new one resumes the
+  // thread, which starts with nothing of the agent's.
+  useFakeAppServer({ threadId: 'thread-idle-switch' }, log);
+  const second = createWriter();
+  const secondRun = startRun('plan the next step', { sessionId: 'app-idle-switch', permissionMode: 'plan' }, second.writer, resumedContext);
+  await secondRun.promise;
+  assert.equal(secondRun.state.error, null);
+  const entries = await readLog(log);
+  assert.deepEqual(lifecycleOf(entries).slice(0, 3), ['start', 'exit', 'start']);
+  assert.equal(requestsOf(entries, 'thread/resume')[0]?.params.sandbox, 'read-only');
+  assert.deepEqual(parentInputsOf(entries), [[], []], 'the new process had no result to give');
+  assert.equal(isIdle('app-idle-switch'), false);
+});
+
+test('Stop, a session delete or context clear, and server exit let an idle app-server go', async () => {
+  const idleSession = async (sessionId: string) => {
+    const log = useFakeAppServer({
+      threadId: `thread-${sessionId}`,
+      steps: [spawn('spawn-a', 'thread-a', '/root/scout'), { type: 'complete' }],
+      afterTurn: [pause(50), finish('thread-a', '/root/scout')],
+    });
+    const { frames, writer } = createWriter();
+    await startRun('spawn a scout', { sessionId }, writer).promise;
+    assert.equal(isIdle(sessionId), true);
+    return { log, frames };
+  };
+  const gone = async (log: string) => waitFor(async () => lifecycleOf(await readLog(log)).includes('exit'), 'the app-server to exit');
+
+  // Stop (the plugin API's stop, or a scheduled message interrupting).
+  const stopped = await idleSession('app-idle-stop');
+  assert.equal(await codexRuntime.abort('app-idle-stop'), true);
+  assert.equal(isIdle('app-idle-stop'), false);
+  await gone(stopped.log);
+  assert.equal(await codexRuntime.abort('app-idle-stop'), false, 'nothing left to stop');
+
+  // What a session delete and a context clear call.
+  const released = await idleSession('app-idle-release');
+  codexRuntime.releaseHeldProcess('app-idle-release');
+  await gone(released.log);
+  assert.equal(isIdle('app-idle-release'), false);
+
+  // Server exit.
+  const exiting = await idleSession('app-idle-exit');
+  stopCodexAppServersOnExit();
+  await gone(exiting.log);
+  await waitFor(() => !isIdle('app-idle-exit'), 'the session to let go of it');
+  assert.ok(!exiting.frames.some((frame) => frame.kind === 'error'), 'none of these reach the chat as an error');
 });
 
 // ─── Through the chat gateway, with a database ──────────────────────────────
@@ -608,5 +820,115 @@ test('the running-sessions list (plugin listRunningSessions) shows a held Codex 
 
     await turn;
     assert.equal((await sessionsService.listRunningSessions()).some((candidate) => candidate.sessionId === 'app-db-list'), false);
+  });
+});
+
+test('an idle Codex process is no running work: the run and in-flight row end, the running-sessions list (plugin listRunningSessions) leaves it out, and the next message reuses it', async () => {
+  await withDatabase(async ({ userId, directory }) => {
+    const log = useFakeAppServer({
+      threadId: 'thread-db-idle',
+      steps: [spawn('spawn-a', 'thread-a', '/root/scout'), { type: 'complete' }],
+      afterTurn: [pause(300), childItem('thread-a', agentMessage('a1', 'Scout done'), true), finish('thread-a', '/root/scout')],
+      nextTurns: [[parentItem(agentMessage('m2', 'Read it.')), { type: 'complete' }]],
+    });
+    const gateway = createGateway();
+    const stopTracking = initializeInFlightRunTracking(gateway, { settleGraceMs: 0 });
+    try {
+      sessionsDb.createAppSession('app-db-idle', 'codex', directory, 'Idle Codex session');
+      const turn = runDetachedChatTurn({ sessionId: 'app-db-idle', userId, content: 'spawn a scout', options: {} }, { runtime: gateway });
+      await waitFor(() => isHeld('app-db-idle'), 'the hold');
+      assert.ok(inFlightRunsDb.get('app-db-idle'), 'held work keeps the row');
+
+      await turn;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(isIdle('app-db-idle'), true);
+      assert.equal(gateway.hasBackgroundWork('app-db-idle'), false);
+      assert.equal(inFlightRunsDb.get('app-db-idle'), null, 'a restart has nothing to resume');
+      assert.equal(chatRunRegistry.isProcessing('app-db-idle'), false);
+      assert.notEqual(chatRunRegistry.getRun('app-db-idle')?.status, 'running');
+
+      // Not running work, for the chat's poll and the plugin API alike…
+      assert.equal((await sessionsService.listRunningSessions()).some((entry) => entry.sessionId === 'app-db-idle'), false);
+      // …but listed apart, so the chat can warn before a send that loses the results.
+      const idleEntry = sessionsService.listIdleSessions().find((entry) => entry.sessionId === 'app-db-idle');
+      assert.equal(idleEntry?.provider, 'codex');
+      assert.equal(idleEntry?.holds, 'unreadSubagentResults');
+      assert.equal(idleEntry?.processIds?.length, 1);
+
+      assert.deepEqual(
+        await checkSendStopsBackgroundWork({ sessionId: 'app-db-idle', options: { permissionMode: 'plan' } }, { runtime: gateway }),
+        { stops: true, reason: 'permissionMode', losesUnreadResults: true },
+      );
+      assert.deepEqual(
+        await checkSendStopsBackgroundWork({ sessionId: 'app-db-idle', options: { permissionMode: 'acceptEdits' } }, { runtime: gateway }),
+        { stops: false },
+      );
+
+      // The next message, through the gateway: the same app-server.
+      await runDetachedChatTurn({ sessionId: 'app-db-idle', userId, content: 'what did it find?', options: { permissionMode: 'acceptEdits' } }, { runtime: gateway });
+      await waitFor(async () => lifecycleOf(await readLog(log)).includes('exit'), 'the app-server to be let go after that turn');
+      const entries = await readLog(log);
+      assert.equal(lifecycleOf(entries).filter((event) => event === 'start').length, 1);
+      assert.deepEqual(parentInputsOf(entries), [[], ['/root/scout:completed']]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(inFlightRunsDb.get('app-db-idle'), null);
+      assert.equal(sessionsService.listIdleSessions().some((entry) => entry.sessionId === 'app-db-idle'), false);
+    } finally {
+      stopTracking();
+    }
+  });
+});
+
+test('clearing an idle session\'s context lets its app-server go', async () => {
+  await withDatabase(async ({ userId, directory }) => {
+    const log = useFakeAppServer({
+      threadId: 'thread-db-clear',
+      steps: [spawn('spawn-a', 'thread-a', '/root/scout'), { type: 'complete' }],
+      afterTurn: [pause(50), finish('thread-a', '/root/scout')],
+    });
+    const gateway = createGateway();
+    sessionsDb.createAppSession('app-db-clear', 'codex', directory, 'Cleared Codex session');
+    await runDetachedChatTurn({ sessionId: 'app-db-clear', userId, content: 'spawn a scout', options: {} }, { runtime: gateway });
+    await waitFor(() => isIdle('app-db-clear'), 'the idle hold');
+
+    // Not busy: an idle process does not block the clear.
+    const result = await sessionsService.clearSessionContext('app-db-clear');
+    assert.equal(result.cleared, true);
+    await waitFor(async () => lifecycleOf(await readLog(log)).includes('exit'), 'the app-server to exit');
+    assert.equal(isIdle('app-db-clear'), false);
+  });
+});
+
+test('a queued turn the idle app-server cannot take is not held back: the idle process goes and the turn runs at once', async () => {
+  await withDatabase(async ({ userId, directory }) => {
+    const log = useFakeAppServer({
+      threadId: 'thread-db-queued',
+      steps: [spawn('spawn-a', 'thread-a', '/root/scout'), { type: 'complete' }],
+      afterTurn: [pause(300), finish('thread-a', '/root/scout')],
+    });
+    const gateway = createGateway();
+    initializeScheduledMessageDispatcher(gateway);
+    try {
+      sessionsDb.createAppSession('app-db-queued', 'codex', directory, 'Queued over idle Codex');
+      const turn = runDetachedChatTurn({ sessionId: 'app-db-queued', userId, content: 'spawn a scout', options: {} }, { runtime: gateway });
+      await waitFor(() => isHeld('app-db-queued'), 'the hold');
+      // Queued while the agent runs, in a sandbox the process cannot take: it
+      // waits for the agent (that would stop it), but not for the idle process.
+      useFakeAppServer({ threadId: 'thread-db-queued' }, log);
+      assert.equal(sessionDraftsDb.appendQueuedMessage(userId, 'app-db-queued', { content: 'now plan it', options: { permissionMode: 'plan' } }, 50), true);
+      await turn;
+
+      await waitFor(async () => requestsOf(await readLog(log), 'thread/resume').length === 1, 'the queued turn to start on a new process');
+      await waitFor(() => !chatRunRegistry.isProcessing('app-db-queued'), 'the queued turn to end');
+      const entries = await readLog(log);
+      assert.deepEqual(lifecycleOf(entries).slice(0, 3), ['start', 'exit', 'start'], 'the idle process went first');
+      assert.equal(requestsOf(entries, 'thread/resume')[0]?.params.sandbox, 'read-only');
+      assert.deepEqual(requestsOf(entries, 'turn/start').map((entry) => entry.params.input[0].text), ['spawn a scout', 'now plan it']);
+      assert.deepEqual(parentInputsOf(entries), [[], []], 'the results went with the idle process, as the preview warned');
+      assert.equal(sessionDraftsDb.listQueuedMessages('app-db-queued').length, 0, 'the queue is empty');
+      assert.equal(isIdle('app-db-queued'), false);
+    } finally {
+      closeScheduledMessageDispatcher();
+    }
   });
 });

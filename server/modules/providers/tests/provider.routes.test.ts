@@ -569,6 +569,41 @@ test('the running-sessions route reports a session held open for background work
   }
 });
 
+test('the running-sessions route lists a process kept idle for unread subagent results apart from the running sessions', async () => {
+  // Plugins read `sessions` as running work; an idle Codex app-server runs
+  // nothing, so it is only in `idleSessions`, which the chat reads to warn
+  // before a send that would lose the results it holds.
+  const realListProviders = providerRegistry.listProviders;
+  providerRegistry.listProviders = () => [{
+    id: 'codex',
+    runtime: {
+      listBackgroundWork: () => [],
+      listHeldProcesses: () => [],
+      listIdleProcesses: () => [{ sessionId: 'idle-session', idleSince: 1_700_000_000_000 }],
+      listProcesses: () => [{ sessionId: 'idle-session', processIds: [4242] }],
+    },
+  } as unknown as IProvider];
+
+  try {
+    await withProviderServer(async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/api/providers/sessions/running`);
+      const payload = await response.json() as { data: { sessions: unknown[]; idleSessions: unknown[] } };
+
+      assert.equal(response.status, 200);
+      assert.deepEqual(payload.data.sessions, []);
+      assert.deepEqual(payload.data.idleSessions, [{
+        sessionId: 'idle-session',
+        provider: 'codex',
+        idleSince: 1_700_000_000_000,
+        holds: 'unreadSubagentResults',
+        processIds: [4242],
+      }]);
+    });
+  } finally {
+    providerRegistry.listProviders = realListProviders;
+  }
+});
+
 test('the send-check route previews whether a send would stop the session\'s background work', async () => {
   // The composer asks before sending: the held process cannot take a turn at
   // another effort, and only the server can resolve effort for the model.
@@ -600,7 +635,7 @@ test('the send-check route previews whether a send would stop the session\'s bac
       assert.equal(stopping.status, 200);
       assert.deepEqual(await stopping.json(), {
         success: true,
-        data: { stopsBackgroundWork: true, reason: 'effort' },
+        data: { stopsBackgroundWork: true, reason: 'effort', losesUnreadResults: false },
       });
       // Asked with the options chat.send would run with: the session's own
       // project as the working directory, unless the client names one.
@@ -610,11 +645,20 @@ test('the send-check route previews whether a send would stop the session\'s bac
       assert.equal(asked[0]?.options.cwd, workspacePath);
       assert.equal(asked[0]?.options.sessionId, 'send-check-session');
 
+      // A process kept idle with subagent results unread: nothing runs to
+      // stop, but a new process loses them, and the client words it so.
+      impact = { stops: true, reason: 'permissionMode', losesUnreadResults: true } as typeof impact;
+      const losing = await check('send-check-session', { options: { permissionMode: 'plan' } });
+      assert.deepEqual(await losing.json(), {
+        success: true,
+        data: { stopsBackgroundWork: true, reason: 'permissionMode', losesUnreadResults: true },
+      });
+
       impact = { stops: false };
       const fine = await check('send-check-session', {});
       assert.deepEqual(await fine.json(), {
         success: true,
-        data: { stopsBackgroundWork: false, reason: null },
+        data: { stopsBackgroundWork: false, reason: null, losesUnreadResults: false },
       });
 
       const missing = await check('no-such-session', { options: {} });

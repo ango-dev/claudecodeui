@@ -89,6 +89,8 @@ type ChatComposerProps = {
   isDragActive: boolean;
   /** Why a message sent now would stop the session's background work (null when it would not, or there is none): Enter and the button then queue it, and the send menu offers Send anyway; `edit` asks for the edit banner's explicit "Save & stop" instead. Optional so callers without background work need not pass it. */
   backgroundSendStopReason?: BackgroundStopReason | null;
+  /** A send (or the edit being written) would start a new process and lose Codex subagents' results the main agent has not read yet: the session's process is kept idle for them. Only a warning, shown before the send; nothing is queued or held. Optional so callers without it need not pass it. */
+  sendLosesUnreadResults?: boolean;
   /** An Enter (or send-button press) on an edit was held back because saving it would stop the background work; the edit banner says so louder. */
   editStopConfirmRequested?: boolean;
   /** Messages queued behind the running turn, oldest (sent next) first. */
@@ -197,6 +199,7 @@ export default function ChatComposer({
   onSubmit,
   isDragActive,
   backgroundSendStopReason = null,
+  sendLosesUnreadResults = false,
   editStopConfirmRequested = false,
   queuedDrafts,
   isEditingSentMessage,
@@ -379,6 +382,14 @@ export default function ChatComposer({
           defaultValue: 'The new permission mode needs a new session process, so Enter queues until the background work ends',
         })
         : null;
+  // Nothing runs over an idle process, so a send is never held for it; the
+  // line only says what a new process costs, while the settings can still
+  // be changed back. An edit says it in its banner instead.
+  const unreadResultsNote = sendLosesUnreadResults && !isEditingSentMessage
+    ? t('input.unreadResults.warning', {
+      defaultValue: 'Codex hasn\'t read its subagents\' results yet; starting a new process loses them',
+    })
+    : null;
   // Only while combining does Enter's queueing differ from Queue separately:
   // with combining off every queued message is already its own turn.
   const enterQueuesSeparately = combineQueuedMessages && requeuesSeparately;
@@ -487,6 +498,17 @@ export default function ChatComposer({
               work. Enter and the send button never do that: only this red
               button sends the edit, and the note says why they did nothing
               when they were tried. */}
+          {/* An edit over an idle Codex process saves on Enter as usual; it
+              only says what the new process costs. */}
+          {sendLosesUnreadResults && !editStopsBackgroundWork && (
+            <div className="mt-1.5 pl-[1.375rem]">
+              <span role="status" data-testid="composer-edit-unread-results" className="text-muted-foreground">
+                {t('composer.editing.losesUnreadResults', {
+                  defaultValue: 'Saving restarts the session, and Codex loses its subagents\' results it hasn\'t read yet.',
+                })}
+              </span>
+            </div>
+          )}
           {editStopsBackgroundWork && (
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 pl-[1.375rem]">
               <span
@@ -853,6 +875,15 @@ export default function ChatComposer({
               className="order-last basis-full px-2 text-right text-[11px] leading-4 text-muted-foreground"
             >
               {permissionModeQueueNote}
+            </div>
+          )}
+          {unreadResultsNote && (
+            <div
+              role="status"
+              data-testid="composer-unread-results-note"
+              className="order-last basis-full px-2 text-right text-[11px] leading-4 text-muted-foreground"
+            >
+              {unreadResultsNote}
             </div>
           )}
 

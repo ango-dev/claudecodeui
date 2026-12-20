@@ -7,6 +7,9 @@ import type { BackgroundTaskSummary, GetSessionActivity, IsSessionProcessing, Ma
 
 const LOCAL_ACTIVITY_GRACE_MS = 10_000;
 
+/** No idle sessions, one identity for every empty poll. */
+const NO_IDLE_SESSIONS: ReadonlySet<string> = new Set();
+
 /**
  * The tasks as an identity, so two lists that say the same about the same
  * tasks compare equal — every field the pill, the strip and the composer
@@ -233,6 +236,25 @@ export function useSessionProtection() {
     });
   }, []);
 
+  // Sessions whose process the server keeps open, idle, because Codex holds
+  // results of their subagents that the main agent has not read yet. Not
+  // activity (nothing runs, so they stay out of the busy map above), but a
+  // send that needs a new process would lose those results, so the composer
+  // asks the server before such a send. Only the running-sessions poll knows
+  // them; replaced only when membership changes, so readers keep identity.
+  const [idleSessionIds, setIdleSessionIds] = useState<ReadonlySet<string>>(NO_IDLE_SESSIONS);
+
+  /** Takes the poll's idle sessions as the whole set (an empty list clears it). */
+  const syncIdleSessions = useCallback((sessionIds: readonly string[]) => {
+    setIdleSessionIds((current) => {
+      const incoming = new Set(sessionIds);
+      if (incoming.size === current.size && [...incoming].every((sessionId) => current.has(sessionId))) {
+        return current;
+      }
+      return incoming.size === 0 ? NO_IDLE_SESSIONS : incoming;
+    });
+  }, []);
+
   const isSessionProcessing = useCallback<IsSessionProcessing>((sessionId) => {
     const activity = sessionId ? processingSessionsRef.current.get(sessionId) : undefined;
     return Boolean(activity && !activity.background);
@@ -251,5 +273,7 @@ export function useSessionProtection() {
     syncProcessingSessions,
     isSessionProcessing,
     getSessionActivity,
+    idleSessionIds,
+    syncIdleSessions,
   };
 }

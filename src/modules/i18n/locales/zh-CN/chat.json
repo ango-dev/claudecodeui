@@ -196,6 +196,9 @@
       "willRead": "{{provider}} 将在下次调用工具时读取",
       "attachments_one": "已附加 {{count}} 个文件",
       "attachments_other": "已附加 {{count}} 个文件"
+    },
+    "unreadResults": {
+      "warning": "Codex 尚未读取其子代理的结果；启动新进程会丢失这些结果"
     }
   },
   "providerSelection": {
@@ -372,7 +375,8 @@
       "cancel": "取消",
       "stopsBackgroundWork": "保存会重启会话，从而停止其后台任务。",
       "stopsBackgroundWorkBlocked": "尚未保存：保存此编辑会重启会话，从而停止其后台任务。",
-      "saveAndStop": "保存并停止后台任务"
+      "saveAndStop": "保存并停止后台任务",
+      "losesUnreadResults": "保存会重启会话，Codex 将丢失尚未读取的子代理结果。"
     },
     "reasoning": "推理强度",
     "model": "模型",

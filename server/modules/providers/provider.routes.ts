@@ -1047,7 +1047,10 @@ router.get(
   '/sessions/running',
   asyncHandler(async (_req: Request, res: Response) => {
     const sessions = await sessionsService.listRunningSessions();
-    res.json(createApiSuccessResponse({ sessions }));
+    // Apart from `sessions` (what plugins read as running work): processes
+    // kept idle with subagent results unread, which run nothing.
+    const idleSessions = sessionsService.listIdleSessions();
+    res.json(createApiSuccessResponse({ sessions, idleSessions }));
   }),
 );
 
@@ -1133,6 +1136,9 @@ router.post(
     res.json(createApiSuccessResponse({
       stopsBackgroundWork: impact.stops,
       reason: impact.stops ? impact.reason ?? 'unavailable' : null,
+      // Nothing runs to stop, but a new process loses subagent results the
+      // agent has not read yet (a Codex process kept idle for them).
+      losesUnreadResults: impact.stops && impact.losesUnreadResults === true,
     }));
   }),
 );

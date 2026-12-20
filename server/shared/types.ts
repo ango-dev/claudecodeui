@@ -794,10 +794,19 @@ export type BackgroundWorkStopReason = 'edit' | 'cwd' | 'effort' | 'permissionMo
  * outstanding background work. `stops` is false when the session has no such
  * work or its held process would take the turn; `reason` is set only when
  * `stops` is true. Previews only — nothing is sent or recorded to answer it.
+ *
+ * `losesUnreadResults` is set (with `stops`) when the held process is one
+ * kept idle after its work ended (`IProviderRuntime.listIdleProcesses`):
+ * nothing runs to stop, but a new process loses what only that process could
+ * still give the agent — Codex subagents' results the parent has not read.
+ * Nothing waits on it, since nothing runs: the composer only warns before the
+ * send, and the send (or a queued turn, which the dispatcher sends at once)
+ * lets that process go.
  */
 export type SendBackgroundWorkImpact = {
   stops: boolean;
   reason?: BackgroundWorkStopReason;
+  losesUnreadResults?: boolean;
 };
 
 /**

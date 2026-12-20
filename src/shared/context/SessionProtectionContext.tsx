@@ -13,6 +13,7 @@ import {
 import type { BackgroundTaskSummary, GetSessionActivity, IsSessionProcessing, MarkSessionBackground, MarkSessionIdle, MarkSessionProcessing, SessionActivity, SessionActivityMap, SyncProcessingSessions } from '@/shared/types';
 import { api } from '@/shared/api';
 import WebSocketContext from '@/shared/context/WebSocketContext';
+import { IdleSessionIdsContext } from '@/shared/context/IdleSessionsContext';
 
 type RunningSessionApiItem = {
   sessionId?: unknown;
@@ -23,9 +24,15 @@ type RunningSessionApiItem = {
   tasks?: unknown;
 };
 
+type IdleSessionApiItem = {
+  sessionId?: unknown;
+};
+
 type RunningSessionsApiPayload = {
   data?: {
     sessions?: RunningSessionApiItem[];
+    /** Sessions whose process is kept open, idle, with subagent results unread: no running work. */
+    idleSessions?: IdleSessionApiItem[];
   };
 };
 
@@ -42,6 +49,11 @@ const SessionProtectionStateContext = createContext<SessionActivityMap | null>(n
 const SessionProtectionActionsContext = createContext<SessionProtectionActions | null>(null);
 const BusySessionIdsContext = createContext<ReadonlySet<string> | null>(null);
 const BackgroundSessionIdsContext = createContext<ReadonlySet<string> | null>(null);
+
+/** The poll's idle-session ids; malformed entries are dropped. */
+const readIdleSessionIds = (value: unknown): string[] => (Array.isArray(value) ? value : [])
+  .map((item) => (item as IdleSessionApiItem | null)?.sessionId)
+  .filter((sessionId): sessionId is string => typeof sessionId === 'string' && sessionId.length > 0);
 
 /**
  * The set of session ids whose activity passes `include`, with a stable
@@ -131,6 +143,8 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
     syncProcessingSessions,
     isSessionProcessing,
     getSessionActivity,
+    idleSessionIds,
+    syncIdleSessions,
   } = useSessionProtection();
 
   const refreshRunningSessions = useCallback(async () => {
@@ -142,6 +156,7 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
 
       const payload = (await response.json()) as RunningSessionsApiPayload;
       const sessions = Array.isArray(payload.data?.sessions) ? payload.data.sessions : [];
+      syncIdleSessions(readIdleSessionIds(payload.data?.idleSessions));
 
       syncProcessingSessions(
         sessions
@@ -164,7 +179,7 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
     } catch (error) {
       console.error('[SessionProtection] Failed to sync running sessions:', error);
     }
-  }, [syncProcessingSessions]);
+  }, [syncIdleSessions, syncProcessingSessions]);
 
   useEffect(() => {
     void refreshRunningSessions();
@@ -220,9 +235,11 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
     <SessionProtectionActionsContext.Provider value={actions}>
       <BusySessionIdsContext.Provider value={busySessionIds}>
         <BackgroundSessionIdsContext.Provider value={backgroundSessionIds}>
-          <SessionProtectionStateContext.Provider value={processingSessions}>
-            {children}
-          </SessionProtectionStateContext.Provider>
+          <IdleSessionIdsContext.Provider value={idleSessionIds}>
+            <SessionProtectionStateContext.Provider value={processingSessions}>
+              {children}
+            </SessionProtectionStateContext.Provider>
+          </IdleSessionIdsContext.Provider>
         </BackgroundSessionIdsContext.Provider>
       </BusySessionIdsContext.Provider>
     </SessionProtectionActionsContext.Provider>

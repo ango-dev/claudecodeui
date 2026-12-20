@@ -55,6 +55,22 @@ type RunningSessionEntry = {
   processIds?: number[];
 };
 
+/**
+ * A session whose process its runtime keeps open, idle, after all its work
+ * ended (see `IProviderRuntime.listIdleProcesses`): Codex holds results of
+ * its subagents for the parent's next turn. Not running work, so never a
+ * RunningSessionEntry; listed apart so the chat can warn before a send that
+ * would start a new process and lose those results.
+ */
+type IdleSessionEntry = {
+  sessionId: string;
+  provider: LLMProvider;
+  idleSince: number;
+  /** What the idle process holds for the agent: its subagents' results, not read yet. */
+  holds: 'unreadSubagentResults';
+  processIds?: number[];
+};
+
 type CreateAppSessionResult = {
   sessionId: string;
   provider: LLMProvider;
@@ -517,6 +533,37 @@ export const sessionsService = {
     }
 
     addSessionProcesses(entries);
+    return entries;
+  },
+
+  /**
+   * Sessions whose process is kept open, idle, with their subagents' results
+   * unread (see IdleSessionEntry). Never in listRunningSessions: nothing of
+   * them runs. Used by the running-sessions route, which returns them beside
+   * the running ones so the chat can warn before a send that loses them.
+   */
+  listIdleSessions(): IdleSessionEntry[] {
+    const processIdsBySession = new Map<string, number[]>();
+    const entries: IdleSessionEntry[] = [];
+    for (const provider of providerRegistry.listProviders()) {
+      const idle = provider.runtime.listIdleProcesses?.() ?? [];
+      if (idle.length === 0) {
+        continue;
+      }
+      for (const { sessionId, processIds } of provider.runtime.listProcesses?.() ?? []) {
+        processIdsBySession.set(sessionId, processIds.filter((pid) => Number.isInteger(pid) && pid > 0));
+      }
+      for (const { sessionId, idleSince } of idle) {
+        const processIds = processIdsBySession.get(sessionId);
+        entries.push({
+          sessionId,
+          provider: provider.id,
+          idleSince,
+          holds: 'unreadSubagentResults',
+          ...(processIds?.length ? { processIds } : {}),
+        });
+      }
+    }
     return entries;
   },
 
