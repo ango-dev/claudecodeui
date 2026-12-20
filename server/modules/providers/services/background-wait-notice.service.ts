@@ -23,12 +23,17 @@ export function describeWaitDuration(ms: number): string {
 }
 
 /**
- * The English text of a background-wait notice. Used by the Claude runtime
- * for the live-only notice it sends when the notice could not be stored, and
- * here for the stored row's content; the chat draws its own, localized, from
- * `backgroundWaitNotice`.
+ * The English text of a background-wait notice. Used by the Claude and Codex
+ * runtimes for the live-only notice they send when the notice could not be
+ * stored, and here for the stored row's content; the chat draws its own,
+ * localized, from `backgroundWaitNotice`.
  */
 export function describeBackgroundWaitNotice(notice: SessionBackgroundWaitNotice): string {
+  if (notice.waitedFor === 'subagents') {
+    return `This session stopped waiting for its subagents after ${describeWaitDuration(notice.silentForMs)} with no activity, `
+      + 'so any it was still waiting on will not report back. '
+      + 'To wait longer, set CODEX_BG_WAIT_CEILING_MS (in milliseconds, 0 for no limit) in CloudCLI\'s environment and restart CloudCLI.';
+  }
   return `This session stopped waiting for its background work after ${describeWaitDuration(notice.silentForMs)} with no activity, `
     + 'so monitors or wake-ups it scheduled will not report back. '
     + 'To wait longer, set CLAUDE_BG_WAIT_CEILING_MS (in milliseconds, 0 for no limit) in CloudCLI\'s environment and restart CloudCLI.';
@@ -64,16 +69,20 @@ function buildNoticeRow(
  * Stores the notice that the session stopped waiting for its background work
  * at `at`, and returns the row to send live, or null when it could not be
  * stored (the caller then sends it live only). Wired by the provider runtime
- * service into every run's context, where the Claude runtime calls it when its
- * idle ceiling ends a hold.
+ * service into every run's context, where the Claude and Codex runtimes call
+ * it when their idle ceiling ends a hold (Codex with `waitedFor: 'subagents'`).
  */
 export function postBackgroundWaitNotice(input: {
   sessionId: string;
   provider: LLMProvider;
   silentForMs: number;
+  waitedFor?: SessionBackgroundWaitNotice['waitedFor'];
   at: Date;
 }): NormalizedMessage | null {
-  const notice: SessionBackgroundWaitNotice = { silentForMs: input.silentForMs };
+  const notice: SessionBackgroundWaitNotice = {
+    silentForMs: input.silentForMs,
+    ...(input.waitedFor ? { waitedFor: input.waitedFor } : {}),
+  };
   try {
     const row = sessionNoticesDb.add({
       sessionId: input.sessionId,
@@ -106,10 +115,13 @@ export function readBackgroundWaitNoticeRow(
     return null;
   }
   try {
-    const parsed = JSON.parse(stored.detail) as { silentForMs?: unknown } | null;
+    const parsed = JSON.parse(stored.detail) as { silentForMs?: unknown; waitedFor?: unknown } | null;
     const silentForMs = parsed?.silentForMs;
     if (typeof silentForMs === 'number' && Number.isFinite(silentForMs) && silentForMs >= 0) {
-      return buildNoticeRow(stored.id, sessionId, provider, stored.created_at, { silentForMs });
+      return buildNoticeRow(stored.id, sessionId, provider, stored.created_at, {
+        silentForMs,
+        ...(parsed?.waitedFor === 'subagents' ? { waitedFor: 'subagents' } : {}),
+      });
     }
   } catch {
     // Unreadable: left out.

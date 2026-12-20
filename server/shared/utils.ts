@@ -2336,3 +2336,30 @@ export function buildAgentSessionEnv(
     [AGENT_PROVIDER_ENV_KEY]: provider,
   };
 }
+
+// ---------------------------
+//----------------- BACKGROUND WAIT CEILING UTILITIES ------------
+/**
+ * Parses a background-wait ceiling from the environment variable `envName`
+ * (milliseconds): how long a runtime that holds its agent process open past
+ * a turn waits, with nothing heard, before it lets the process go.
+ *
+ * Unset, blank or invalid values (not a number, negative) fall back to 6
+ * hours, with a warning naming the variable for an invalid one; `0` turns the
+ * ceiling off (hold until the work reports back); values past what
+ * `setTimeout` can hold are clamped to it. Used by the Claude runtime
+ * (`CLAUDE_BG_WAIT_CEILING_MS`) and the Codex runtime
+ * (`CODEX_BG_WAIT_CEILING_MS`), each read once as its module loads.
+ */
+export function readWaitCeilingMs(raw: string | undefined, envName: string): number {
+  const fallback = 6 * 60 * 60 * 1000;
+  if (raw === undefined || raw.trim() === '') {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    console.warn(`[CloudCLI] Ignoring ${envName}=${JSON.stringify(raw)}; using ${fallback} ms.`);
+    return fallback;
+  }
+  return Math.min(Math.floor(value), 2 ** 31 - 1);
+}

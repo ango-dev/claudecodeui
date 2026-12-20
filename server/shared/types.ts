@@ -779,11 +779,15 @@ export type BackgroundTaskSummary = {
  *   partway and so needs a process of its own;
  * - `cwd`: the turn runs in another working directory than the process;
  * - `effort`: the turn's reasoning effort, resolved for its model, differs
- *   from the one the process was started with;
+ *   from the one the process was started with (Claude; Codex switches effort
+ *   per turn);
+ * - `permissionMode`: the turn's permission mode needs another sandbox than
+ *   the one the held process's thread runs in (Codex: plan mode is read-only,
+ *   Bypass has none; approval policy and reviewer switch per turn);
  * - `unavailable`: no held process can take a turn right now (it is mid-turn,
  *   winding down, or was replaced).
  */
-export type BackgroundWorkStopReason = 'edit' | 'cwd' | 'effort' | 'unavailable';
+export type BackgroundWorkStopReason = 'edit' | 'cwd' | 'effort' | 'permissionMode' | 'unavailable';
 
 /**
  * What sending a turn with given options would do to the session's
@@ -1042,6 +1046,8 @@ export type ProviderRuntimeContext = {
     sessionId: string;
     provider: LLMProvider;
     silentForMs: number;
+    /** Set by the Codex runtime, whose holds wait for spawned agents (see SessionBackgroundWaitNotice). */
+    waitedFor?: SessionBackgroundWaitNotice['waitedFor'];
     at: Date;
   }) => NormalizedMessage | null;
 };
@@ -2395,16 +2401,21 @@ export type SessionRestartNotice =
 
 /**
  * What a session's background-wait notice says: CloudCLI stopped holding the
- * session's Claude process open for background work nothing reports on
- * (Monitor, ScheduleWakeup, CronCreate) after `silentForMs` milliseconds with
- * no activity (CLAUDE_BG_WAIT_CEILING_MS), so that work will not report back.
- * Written by the providers module's Claude runtime as a stored session notice
- * and sent live as the same row; read back by the sessions service into the
- * session's history as a row flagged `backgroundWaitNotice`, which the chat
- * draws as a notice instead of an agent reply.
+ * session's agent process open after `silentForMs` milliseconds with no
+ * activity, so the work it was held for will not report back.
+ *
+ * Without `waitedFor` it is the Claude runtime's: background work nothing
+ * reports on (Monitor, ScheduleWakeup, CronCreate), ceiling
+ * CLAUDE_BG_WAIT_CEILING_MS. With `waitedFor: 'subagents'` it is the Codex
+ * runtime's: spawned agents Codex no longer reported as running, ceiling
+ * CODEX_BG_WAIT_CEILING_MS. Written by those runtimes as a stored session
+ * notice and sent live as the same row; read back by the sessions service
+ * into the session's history as a row flagged `backgroundWaitNotice`, which
+ * the chat draws as a notice instead of an agent reply.
  */
 export type SessionBackgroundWaitNotice = {
   silentForMs: number;
+  waitedFor?: 'subagents';
 };
 
 // ---------------------------

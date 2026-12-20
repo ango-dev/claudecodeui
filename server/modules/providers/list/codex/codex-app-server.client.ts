@@ -87,7 +87,34 @@ type AppServerOptions = {
    * side questions and model listings leave it unset.
    */
   appSessionId?: string | null;
+  /**
+   * Waits, once `run` has returned, until the child has actually exited
+   * (SIGKILL after `EXIT_GRACE_MS`). Set by the chat runtime: a process let go
+   * so that a new one can take the same thread must be gone first, or both
+   * would write the thread's rollout. Others return as soon as it is signalled.
+   */
+  waitForExit?: boolean;
 };
+
+/** How long a child signalled to stop may take to exit before it is killed outright (`waitForExit`). */
+const EXIT_GRACE_MS = 3_000;
+
+/** Resolves once `child` has exited, sending SIGKILL if SIGTERM has not done it within `EXIT_GRACE_MS`. */
+async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const killTimer = setTimeout(() => child.kill('SIGKILL'), EXIT_GRACE_MS);
+    // A child that never exits even then is not waited for forever.
+    const giveUpTimer = setTimeout(resolve, EXIT_GRACE_MS * 2);
+    child.once('exit', () => {
+      clearTimeout(killTimer);
+      clearTimeout(giveUpTimer);
+      resolve();
+    });
+  });
+}
 
 /** What a connection opened by `codexAppServer.connect` hands its caller. */
 type AppServerConnection = {
@@ -121,7 +148,8 @@ export type CodexThreadFork = {
  * Runs one exchange against a freshly spawned `codex app-server`.
  *
  * A process per operation (a fork, a side question, a model listing, one chat
- * turn) rather than a pooled long-lived one: the handshake costs a fraction
+ * turn, or a turn and the agents it left running) rather than a pooled
+ * long-lived one: the handshake costs a fraction
  * of a second, and a shared child would need lifecycle handling — restarts,
  * back-pressure, a crash taking every session's turn with it — for no
  * measurable gain next to the model turn that follows. It is also what the
@@ -313,6 +341,9 @@ async function withAppServer<T>(
     signal?.removeEventListener('abort', killOnAbort);
     reader.close();
     child.kill();
+    if (options.waitForExit) {
+      await waitForChildExit(child);
+    }
   }
 }
 
@@ -353,7 +384,8 @@ export const codexAppServer = {
    * runs a whole chat turn on the connection: it starts or resumes the
    * thread, starts the turn, answers the approval requests the server sends
    * through `onServerRequest`, steers and interrupts the turn, and returns
-   * once `turn/completed` arrives.
+   * once `turn/completed` arrives — or, when the turn left agents running,
+   * once they have settled, taking the session's later turns meanwhile.
    */
   connect<T>(run: (connection: AppServerConnection) => Promise<T>, options: AppServerOptions = {}): Promise<T> {
     return withAppServer(run, options);

@@ -114,6 +114,10 @@ export const BackgroundTasksStrip = memo(({ messages, tasks, sessionId, sendMess
     messages.filter((message) => readBackgroundTaskStatus(message) !== undefined).map((message) => message.toolId),
   );
   const fromMap = ownBackgroundTasks(tasks ?? []).filter((task) => !settledToolIds.has(task.toolUseId));
+  // A running row loaded from history after a reload has no live event to
+  // name its task (a Codex agent's card); the server's list names it by the
+  // same call, which is what its ✕ then stops.
+  const mapTaskIdByToolUseId = new Map((tasks ?? []).map((task) => [task.toolUseId, task.taskId]));
 
   if (running.length === 0 && fromMap.length === 0) {
     return null;
@@ -130,7 +134,7 @@ export const BackgroundTasksStrip = memo(({ messages, tasks, sessionId, sendMess
     >
       {running.map((message) => {
         const { kind, name, progress } = describeTask(message, t);
-        const taskId = readBackgroundTaskId(message);
+        const taskId = readBackgroundTaskId(message) ?? mapTaskIdByToolUseId.get(message.toolId);
         const title = [kind, name, progress].filter(Boolean).join(' · ');
         return (
           <span key={message.toolId} className="flex min-w-0 max-w-full items-center">

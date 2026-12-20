@@ -599,7 +599,9 @@ export function notifyRunStopped({
  * than needing a new opt-in that would default to off. No explicit dedupeKey, so
  * the default composite key collapses repeats inside the dedupe window on Web
  * Push and desktop; Discord and the webhook collapse per run. Used by the
- * Claude runtime, the one runtime that holds background work past a turn.
+ * Claude runtime (background tasks reported back after the turn) and the
+ * Codex runtime (the last agent of a held app-server finished), the runtimes
+ * that hold background work past a turn.
  */
 export function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, sessionName = null, runId = null }: RunLifecycleReport): void {
   notifyUserIfEnabled({

@@ -277,3 +277,31 @@ test('a refused stop settles every running row of the task', () => {
     ['toolu_agent_1', 'toolu_agent_2'],
   );
 });
+
+test('a Codex turn that ends with a spawned agent still running leaves the session as background work until the agent ends', () => {
+  const { dispatch, log } = renderHandlers();
+  const codex = (fields: Record<string, unknown>) => event({ provider: 'codex', ...fields });
+
+  // What the Codex runtime sends for a `spawn_agent`: the card, and the agent
+  // as a background task named by the spawn call.
+  dispatch(codex({
+    kind: 'tool_use', id: 'spawn-a', toolId: 'spawn-a', toolName: 'Task', toolInput: { description: 'Scout' },
+    subagent: { id: 'thread-a', description: 'Scout', status: 'running' },
+  }));
+  dispatch(codex({ kind: 'task_status', event: 'started', taskId: 'spawn-a', toolUseId: 'spawn-a', taskType: 'local_agent', description: 'Scout' }));
+  dispatch(codex({ kind: 'complete', success: true }));
+
+  assert.deepEqual(log, [{
+    sessionId: 'viewed-session',
+    tasks: [{
+      taskId: 'spawn-a',
+      toolUseId: 'spawn-a',
+      taskType: 'local_agent',
+      description: 'Scout',
+      startedAt: Date.parse('2026-08-21T10:32:10.000Z'),
+    }],
+  }]);
+
+  dispatch(codex({ kind: 'task_status', event: 'notification', taskId: 'spawn-a', toolUseId: 'spawn-a', taskType: 'local_agent', status: 'completed' }));
+  assert.deepEqual(log[1], { sessionId: 'viewed-session', tasks: [] });
+});

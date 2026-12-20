@@ -1482,7 +1482,7 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
 
   const subagentsByCallId = new Map<string, CodexSubagentRecord>();
   const subagentsByPath = new Map<string, CodexSubagentRecord>();
-  /** This rollout's own thread, from its first session_meta, to ask whether its turn is live. */
+  /** This rollout's own thread, from its first session_meta, to ask whether its app-server is up. */
   let parentThreadId: string | undefined;
   const turns = createCodexTurnTracker();
   /** Each turn's plan card (`<turnId>-plan`), which every `update_plan` of the turn updates. */

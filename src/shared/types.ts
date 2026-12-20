@@ -386,13 +386,16 @@ export type SessionRestartNotice =
 
 /**
  * What a background-wait notice row says: CloudCLI stopped waiting for the
- * session's background work (monitors, scheduled wake-ups) after
- * `silentForMs` milliseconds with no activity, so that work will not report
- * back. Set by the server on the row, live and in history under one id; the
- * chat draws it as a notice.
+ * session's background work after `silentForMs` milliseconds with no
+ * activity, so that work will not report back. Without `waitedFor` the work
+ * was Claude's monitors and scheduled wake-ups (CLAUDE_BG_WAIT_CEILING_MS);
+ * with `waitedFor: 'subagents'` it was Codex's spawned agents
+ * (CODEX_BG_WAIT_CEILING_MS). Set by the server on the row, live and in
+ * history under one id; the chat draws it as a notice.
  */
 export type SessionBackgroundWaitNotice = {
   silentForMs: number;
+  waitedFor?: 'subagents';
 };
 
 /** Where a background task — a spawned agent, a workflow run or a backgrounded command — stands: `stopped` is one whose session process ended before it reported, so no outcome exists and none is coming. */
@@ -945,9 +948,11 @@ export type QueuedDraft = {
 /**
  * Why sending a message would stop a session's background work: it edits a
  * sent message, it runs in another folder, it asks for a different reasoning
- * effort than the process holding that work, or that process cannot take it.
+ * effort (Claude) or a permission mode needing another sandbox (Codex: plan
+ * mode, Bypass) than the process holding that work, or that process cannot
+ * take it.
  */
-export type BackgroundStopReason = 'edit' | 'cwd' | 'effort' | 'unavailable';
+export type BackgroundStopReason = 'edit' | 'cwd' | 'effort' | 'permissionMode' | 'unavailable';
 
 /**
  * A message sent into a running turn (steering) that the agent has not read

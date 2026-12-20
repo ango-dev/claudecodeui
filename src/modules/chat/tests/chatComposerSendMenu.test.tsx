@@ -316,6 +316,33 @@ test('a different effort that needs a new process says so by the effort chip, on
   assert.equal(screen.queryByTestId('composer-effort-queue-note'), null, 'nothing typed or queued yet');
 });
 
+test('a Codex permission mode that needs another sandbox says so, and the menu offers Queue or Send anyway', () => {
+  const onSendMenuChoice = vi.fn();
+  const { unmount } = render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, providerLabel: 'Codex', backgroundSendStopReason: 'permissionMode', supportsSideQuestions: true, onSendMenuChoice })} /></UiPreferencesProvider>);
+  assert.equal(
+    screen.getByTestId('composer-permission-mode-queue-note').textContent,
+    'The new permission mode needs a new session process, so Enter queues until the background work ends',
+  );
+  assert.equal(screen.queryByTestId('composer-effort-queue-note'), null);
+  assert.ok(screen.queryByRole('button', { name: 'Queue next message' }) !== null, 'Enter and the button queue');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
+  const labels = menuLabels();
+  assert.ok(labels[0]?.startsWith('Queue') && labels[0]?.includes('Send when the background work ends'));
+  const sendAnyway = labels.at(-1);
+  assert.ok(sendAnyway?.startsWith('Send anyway') && sendAnyway.includes('this stops the background work'));
+  const rows = Array.from(screen.getByRole('menu').querySelectorAll<HTMLElement>('[role^="menuitem"]'));
+  fireEvent.click(rows.at(-1) as HTMLElement);
+  assert.deepEqual(onSendMenuChoice.mock.calls, [['send']]);
+  unmount();
+
+  render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'permissionMode', input: '', queuedDrafts: [QUEUED] })} /></UiPreferencesProvider>);
+  assert.equal(
+    screen.getByTestId('composer-permission-mode-queue-note').textContent,
+    'Queued: the new permission mode needs a new session process; it will start when the background work ends',
+  );
+});
+
 test('editing over background work: no menu or queueing, and only the banner\'s red Save & stop sends the edit', () => {
   const onSendMenuChoice = vi.fn();
   render(<UiPreferencesProvider><ChatComposer {...props({ activity: BACKGROUND, backgroundSendStopReason: 'edit', isEditingSentMessage: true, onSendMenuChoice })} /></UiPreferencesProvider>);

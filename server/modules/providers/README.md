@@ -407,7 +407,7 @@ fields such as `turn/start.collaborationMode`).
 | --- | --- |
 | `codex-cli.ts` | Which Codex runs: the user's own install when at least as new as the bundled one, else the bundled package's native binary. |
 | `codex-app-server.client.ts` | The JSON-RPC client: one `codex app-server` per operation, `initialize`, request/response correlation, notifications, the server's own requests (`onServerRequest`), and `connect` / `listModels` / `forkThread` / `askSideQuestion`. |
-| `codex-runtime.provider.ts` | One app-server per chat turn: `thread/start` or `thread/resume`, `turn/start`, streamed items, approval requests, `turn/steer`, `turn/interrupt`, `/compact` (`thread/compact/start`). |
+| `codex-runtime.provider.ts` | One app-server per chat turn, held past it while agents the turn spawned still run: `thread/start` or `thread/resume`, `turn/start`, streamed items, approval requests, `turn/steer`, `turn/interrupt`, `/compact` (`thread/compact/start`). |
 | `codex-models.provider.ts` | The picker from `model/list` (cached 30 min, retried after 1 min on failure, re-read on refresh), else the built-in catalog; Bedrock as before. |
 | `codex-sessions.provider.ts` | Normalizes live items (as the runtime transforms them) and reads rollout history from `~/.codex/sessions`. |
 
@@ -465,8 +465,39 @@ Mappings:
   `CollabAgentToolCall` records and the agent's own rollout from its
   `subagent_history_start_ordinal` (before it is a copy of the parent's
   conversation), whose `task_complete` gives the answer or error. An agent
-  with no outcome is `running` while its parent's turn is, else `stopped`:
-  the app-server, and the agent, end with the turn.
+  with no outcome is `running` while its parent's app-server is up, else
+  `stopped`: the agent ends with the app-server. Each agent is also a
+  background task (`task_status`, task id = the spawn call id), so it gets a
+  chip and a ✕ in the background-tasks strip.
+- Agents that outlive their turn: Codex does not wait for spawned agents, so
+  a turn can end with some still running in its app-server. Measured against
+  0.177.4: their notifications keep coming on the same connection; at an
+  agent's end the parent gets a `subAgentActivity` `completed` item (success
+  only) and Codex queues the agent's result as mail for the parent's next
+  turn (`trigger_turn: false`, `core/src/agent/control/completion.rs`); no
+  parent turn starts by itself. That mail lives only in the app-server's
+  memory: a next turn in the same process records it (at that turn's end),
+  while one in a new process never sees it. The runtime therefore holds the
+  app-server open, as the Claude runtime holds its CLI:
+  - the turn reports `complete` at once; the session is background work
+    (`listBackgroundWork`, `listHeldProcesses`), the chat run stays
+    registered and the `in_flight_runs` row stays until the process ends;
+  - the process is let go once the last agent has settled (after a 250 ms
+    quiet spell for what Codex still sends about it), with
+    `notifyBackgroundWorkCompleted` when one finished on its own;
+  - the next message runs as a `turn/start` on the same thread and process
+    (`continueTurn`), with that turn's model, effort, approval policy,
+    reviewer and collaboration mode. A turn needing another sandbox (plan
+    mode, Bypass), another folder, or an edit (a rewound thread) cannot: the
+    send preview says it would stop the work (`permissionMode`, `cwd`,
+    `edit`), and sending it anyway interrupts the agents and waits for the
+    process to exit before a new one resumes the thread;
+  - Stop interrupts the turn and every running agent (`turn/interrupt` on
+    each agent's thread); the strip's ✕ interrupts one agent;
+  - the ceiling (`CODEX_BG_WAIT_CEILING_MS`, 6 h, 0 = none) measures silence:
+    when it runs out, agents Codex still reports `active` (`thread/read`)
+    are waited for again; the others settle as stopped, and with none left
+    the process is let go with a background-wait notice in the session.
 - Effort: the model's `supportedReasoningEfforts` (`low` … `ultra`, and
   `persistent` on GPT-6.3 Astra), passed as `turn/start.effort`.
 - Context clearing: the next turn starts a new thread; earlier threads are

@@ -197,7 +197,9 @@
       "placeholder": "Enter to queue until the background work ends",
       "placeholderShort": "Queues until background work ends",
       "effortQueues": "The new effort needs a new session process, so Enter queues until the background work ends",
-      "effortQueued": "Queued: the new effort needs a new session process; it will start when the background work ends"
+      "effortQueued": "Queued: the new effort needs a new session process; it will start when the background work ends",
+      "permissionModeQueues": "The new permission mode needs a new session process, so Enter queues until the background work ends",
+      "permissionModeQueued": "Queued: the new permission mode needs a new session process; it will start when the background work ends"
     },
     "clickToChangeMode": "Click to change permission mode (or press Tab in input)",
     "showAllCommands": "Show all commands",
@@ -587,6 +589,7 @@
     },
     "backgroundWaitNotice": {
       "stoppedWaiting": "This session stopped waiting for its background work after {{duration}} with no activity, so monitors or wake-ups it scheduled will not report back. To wait longer, set CLAUDE_BG_WAIT_CEILING_MS (in milliseconds, 0 for no limit) in CloudCLI's environment and restart CloudCLI.",
+      "stoppedWaitingSubagents": "This session stopped waiting for its subagents after {{duration}} with no activity, so any it was still waiting on will not report back. To wait longer, set CODEX_BG_WAIT_CEILING_MS (in milliseconds, 0 for no limit) in CloudCLI's environment and restart CloudCLI.",
       "minutes_one": "{{count}} minute",
       "minutes_other": "{{count}} minutes",
       "hours_one": "{{count}} hour",

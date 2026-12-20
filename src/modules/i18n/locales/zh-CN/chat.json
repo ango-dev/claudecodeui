@@ -155,7 +155,9 @@
       "placeholder": "按 Enter 排队，后台任务结束后发送",
       "placeholderShort": "后台任务结束前会排队",
       "effortQueues": "新的推理强度需要新的会话进程，因此按 Enter 会排队，直到后台任务结束",
-      "effortQueued": "已排队：新的推理强度需要新的会话进程，将在后台任务结束后开始"
+      "effortQueued": "已排队：新的推理强度需要新的会话进程，将在后台任务结束后开始",
+      "permissionModeQueues": "新的权限模式需要新的会话进程，因此按 Enter 会排队，直到后台任务结束",
+      "permissionModeQueued": "已排队：新的权限模式需要新的会话进程，将在后台任务结束后开始"
     },
     "clickToChangeMode": "点击更改权限模式（或在输入框中按 Tab）",
     "showAllCommands": "显示所有命令",
@@ -562,6 +564,7 @@
     },
     "backgroundWaitNotice": {
       "stoppedWaiting": "此会话已有 {{duration}} 没有任何活动，因此不再等待其后台工作，它安排的监控或唤醒将不会再回报结果。如需等待更久，请在 CloudCLI 的环境中设置 CLAUDE_BG_WAIT_CEILING_MS（单位为毫秒，0 表示不限制）并重启 CloudCLI。",
+      "stoppedWaitingSubagents": "此会话已有 {{duration}} 没有任何活动，因此不再等待其子代理，仍在等待的子代理将不会再回报结果。如需等待更久，请在 CloudCLI 的环境中设置 CODEX_BG_WAIT_CEILING_MS（单位为毫秒，0 表示不限制）并重启 CloudCLI。",
       "minutes_other": "{{count}} 分钟",
       "hours_other": "{{count}} 小时"
     },

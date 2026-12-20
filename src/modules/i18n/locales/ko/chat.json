@@ -495,6 +495,7 @@
     },
     "backgroundWaitNotice": {
       "stoppedWaiting": "이 세션은 {{duration}} 동안 활동이 없어 백그라운드 작업을 더 이상 기다리지 않습니다. 예약한 모니터나 웨이크업은 결과를 보고하지 않습니다. 더 오래 기다리려면 CloudCLI 환경에서 CLAUDE_BG_WAIT_CEILING_MS(밀리초 단위, 0은 제한 없음)를 설정하고 CloudCLI를 다시 시작하세요.",
+      "stoppedWaitingSubagents": "이 세션은 {{duration}} 동안 활동이 없어 하위 에이전트를 더 이상 기다리지 않습니다. 아직 기다리던 하위 에이전트는 결과를 보고하지 않습니다. 더 오래 기다리려면 CloudCLI 환경에서 CODEX_BG_WAIT_CEILING_MS(밀리초 단위, 0은 제한 없음)를 설정하고 CloudCLI를 다시 시작하세요.",
       "minutes_other": "{{count}}분",
       "hours_other": "{{count}}시간"
     },

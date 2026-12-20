@@ -4,9 +4,10 @@ import { fireEvent, render, screen } from '@testing-library/react';
 
 import '@/modules/i18n';
 import { BackgroundTasksStrip } from '@/modules/chat/transcript/BackgroundTasksStrip';
+import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import { visibleCountToReveal } from '@/modules/chat/hooks/useChatSessionState';
 import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
-import type { ChatMessage } from '@/shared/types';
+import type { ChatMessage, NormalizedMessage } from '@/shared/types';
 
 const toolRow = (overrides: Partial<ChatMessage>): ChatMessage => ({
   type: 'assistant',
@@ -435,6 +436,87 @@ describe('the background tasks strip, for tasks only the activity map has a word
     );
 
     expect(screen.getByRole('button').textContent).toBe('Workflowaudit· 0/1 agent · only');
+  });
+});
+
+describe('the background tasks strip, for Codex subagents', () => {
+  // The frames the Codex runtime sends for a spawned agent: its card, and the
+  // agent as a background task (task id = the spawn call id).
+  const frame = (fields: Partial<NormalizedMessage>): NormalizedMessage => ({
+    id: Math.random().toString(36).slice(2),
+    sessionId: 'session-codex',
+    timestamp: '2026-12-20T10:00:00.000Z',
+    provider: 'codex',
+    kind: 'text',
+    ...fields,
+  } as NormalizedMessage);
+  const card = (status: 'running' | 'completed') => frame({
+    id: 'spawn-a',
+    kind: 'tool_use',
+    toolName: 'Task',
+    toolId: 'spawn-a',
+    toolInput: { description: 'Scout' },
+    subagent: { id: 'thread-a', description: 'Scout', status },
+  });
+  const task = (event: 'started' | 'notification', status?: string) => frame({
+    id: `spawn-a_task_${status ?? 'running'}`,
+    kind: 'task_status',
+    event,
+    taskId: 'spawn-a',
+    toolUseId: 'spawn-a',
+    taskType: 'local_agent',
+    description: 'Scout',
+    ...(status ? { status } : {}),
+  });
+
+  it('lists a running Codex agent from its live frames, and its ✕ stops it by the spawn call', () => {
+    const sendMessage = vi.fn();
+    render(
+      <BackgroundTasksStrip
+        sessionId="session-codex"
+        sendMessage={sendMessage}
+        onReveal={() => {}}
+        onLoadAll={() => {}}
+        messages={normalizedToChatMessages([card('running'), task('started')])}
+      />,
+    );
+
+    expect(screen.getAllByRole('button')[0]?.textContent).toBe('AgentScout');
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(sendMessage).toHaveBeenCalledWith({ type: 'chat.stop-task', sessionId: 'session-codex', taskId: 'spawn-a' });
+  });
+
+  it('drops the chip once the agent has finished', () => {
+    const { container } = render(
+      <BackgroundTasksStrip
+        sessionId="session-codex"
+        sendMessage={() => {}}
+        onReveal={() => {}}
+        onLoadAll={() => {}}
+        messages={normalizedToChatMessages([card('running'), task('started'), card('completed'), task('notification', 'completed')])}
+      />,
+    );
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('after a reload, stops a running agent by the id the server\'s list gives its card', () => {
+    // History has the card as running (its app-server is still up) but no
+    // live frame named its task; the running-sessions poll does.
+    const sendMessage = vi.fn();
+    render(
+      <BackgroundTasksStrip
+        sessionId="session-codex"
+        sendMessage={sendMessage}
+        onReveal={() => {}}
+        onLoadAll={() => {}}
+        messages={normalizedToChatMessages([card('running')])}
+        tasks={[{ taskId: 'spawn-a', toolUseId: 'spawn-a', taskType: 'local_agent', description: 'Scout', startedAt: 1 }]}
+      />,
+    );
+
+    expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(sendMessage).toHaveBeenCalledWith({ type: 'chat.stop-task', sessionId: 'session-codex', taskId: 'spawn-a' });
   });
 });
 

@@ -78,8 +78,9 @@ function forgetLater(forget: () => void, graceMs: number): void {
  * Its row goes, unless the server is shutting down, a newer turn of the
  * session has written the row since, or the session still has background
  * work held open (a Claude process kept past its turn for agents, workflows or
- * backgrounded commands): that work is in flight too, and its end is what
- * forgets the row (forgetEndedBackgroundWork).
+ * backgrounded commands, or a Codex app-server kept for the agents it
+ * spawned): that work is in flight too, and its end is what forgets the row
+ * (forgetEndedBackgroundWork).
  */
 function forgetSettledTurn(runtime: TrackerRuntime, sessionId: string, runId: string): void {
   if (shuttingDown || runtime.hasBackgroundWork(sessionId)) {

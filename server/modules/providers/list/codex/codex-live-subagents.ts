@@ -1,7 +1,7 @@
 /**
  * What a Codex turn's spawned agents do, as the turn runs.
  *
- * A spawned agent runs on a thread of its own over the turn's app-server
+ * A spawned agent runs on a thread of its own over its parent's app-server
  * connection, and every connection with a client name is subscribed to it,
  * so its notifications arrive beside the parent's, told apart by `threadId`.
  * Recorded from `codex app-server` 0.177.4:
@@ -20,30 +20,40 @@
  *   (a failed run: `turn.status: "failed"` with `turn.error.message`) carry
  *   the child's `threadId`.
  *
+ * - an agent can outlive its parent's turn. Its notifications keep coming
+ *   over the same connection after the parent's `turn/completed`; when it
+ *   ends, the parent gets the `subAgentActivity` `completed` item (success
+ *   only) and Codex queues the agent's result for the parent's next turn
+ *   (`trigger_turn: false`). No parent turn starts on its own. The runtime
+ *   holds the app-server open while any agent runs (codex-runtime.provider.ts).
+ *
  * Each spawn becomes one `Task` card, keyed by the spawn call id the history
  * reader uses for the same card, so the end-of-turn re-read replaces it in
- * place. The child's rows are sent stamped with `parentToolUseId`, which the
+ * place. Each is also a background task (`task_status` frames, task id = the
+ * spawn call id), which is how the chat's background-tasks strip lists it
+ * with a ✕ that stops it. The child's rows are sent stamped with `parentToolUseId`, which the
  * chat folds into that card's timeline instead of showing at top level; their
  * ids are prefixed with the child's thread id so a child's `call_1` never
  * updates a parent row of the same id.
  */
-import type { AnyRecord, NormalizedMessage, SubagentInfo } from '@/shared/types.js';
+import type { AnyRecord, BackgroundTaskSummary, NormalizedMessage, SubagentInfo } from '@/shared/types.js';
 import { createNormalizedMessage, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 const PROVIDER = 'codex';
 
 /**
- * Parent threads with a turn running in this process right now. A spawned
- * agent only runs while its parent's app-server is up, which is the length of
- * the parent's turn, so the history reader uses this to tell an agent still
- * working from one whose run was cut off.
+ * Parent threads whose app-server is up in this process right now: for a
+ * turn, or held open after it for agents still running. A spawned agent only
+ * runs while its parent's app-server is up, so the history reader uses this
+ * to tell an agent still working from one whose run was cut off.
  */
 const liveParentThreads = new Set<string>();
 
 /**
- * Whether a turn of this Codex thread is running in this process. Used by the
- * Codex sessions provider to report a spawned agent with no outcome as
- * `running` (its turn is live) or `stopped` (it never will report).
+ * Whether this Codex thread's app-server is up in this process (a turn runs,
+ * or the process is held for its agents). Used by the Codex sessions provider
+ * to report a spawned agent with no outcome as `running` (its app-server is
+ * live) or `stopped` (it never will report).
  */
 export function isCodexThreadTurnLive(threadId: string): boolean {
   return liveParentThreads.has(threadId);
@@ -73,6 +83,10 @@ type LiveCodexSubagent = {
   spawnId: string;
   /** The agent's own thread, once known. Grandchildren map to the same agent. */
   agentThreadId?: string;
+  /** The agent's current turn on its own thread, from its `turn/started`; what `turn/interrupt` names. */
+  agentTurnId?: string;
+  /** When CloudCLI first heard of the agent (epoch ms), for the background-tasks list. */
+  startedAt: number;
   agentPath?: string;
   model?: string;
   prompt?: string;
@@ -82,6 +96,15 @@ type LiveCodexSubagent = {
   error?: string;
   /** What the card last said, so an unchanged card is not sent twice. */
   lastSent?: string;
+  /** The status last reported as a `task_status` frame, so each change is reported once. */
+  lastTaskStatus?: SubagentInfo['status'];
+};
+
+/** A running agent the runtime can interrupt: its card id and, once known, its thread and turn. */
+type CodexRunningSubagent = {
+  spawnId: string;
+  agentThreadId?: string;
+  agentTurnId?: string;
 };
 
 type CodexLiveSubagentsOptions = {
@@ -90,12 +113,19 @@ type CodexLiveSubagentsOptions = {
   /** One child `ThreadItem` as the rows the parent's would make (transform + normalize). */
   itemRows: (item: AnyRecord) => NormalizedMessage[];
   send: (message: NormalizedMessage) => void;
+  /**
+   * Called after an agent starts or settles. The runtime holds its app-server
+   * open past the parent's turn while any agent runs, and lets it go from here
+   * once the last one has settled.
+   */
+  onStatusChange?: (status: SubagentInfo['status']) => void;
 };
 
 /**
- * Follows one Codex turn's spawned agents and sends their cards and steps.
- * Created per turn by the Codex runtime, which hands it the parent thread's
- * spawn items and every notification of another thread.
+ * Follows the agents a Codex thread spawns and sends their cards and steps.
+ * Created per app-server process by the Codex runtime, which hands it the
+ * parent thread's spawn items and every notification of another thread, for
+ * the parent's turns and for any time the process is held after them.
  */
 export class CodexLiveSubagents {
   private parentThreadId: string | null = null;
@@ -112,10 +142,60 @@ export class CodexLiveSubagents {
     liveParentThreads.add(parentThreadId);
   }
 
-  /** The turn is over: its app-server, and every agent in it, is gone. */
+  /** The app-server is gone, and every agent in it. */
   dispose(): void {
     if (this.parentThreadId) {
       liveParentThreads.delete(this.parentThreadId);
+    }
+  }
+
+  /** Whether any agent is still running, by what its notifications last said. */
+  hasRunning(): boolean {
+    return [...this.bySpawnId.values()].some((agent) => agent.status === 'running');
+  }
+
+  /** The agents still running, with what interrupting each needs. */
+  listRunning(): CodexRunningSubagent[] {
+    return [...this.bySpawnId.values()]
+      .filter((agent) => agent.status === 'running')
+      .map(({ spawnId, agentThreadId, agentTurnId }) => ({ spawnId, agentThreadId, agentTurnId }));
+  }
+
+  /**
+   * The agents still running as background tasks (task id = spawn call id),
+   * the shape the running-sessions list and the plugin host API report.
+   */
+  listRunningTasks(): BackgroundTaskSummary[] {
+    return [...this.bySpawnId.values()]
+      .filter((agent) => agent.status === 'running')
+      .map((agent) => ({
+        taskId: agent.spawnId,
+        toolUseId: agent.spawnId,
+        taskType: 'local_agent',
+        description: this.describe(agent),
+        startedAt: agent.startedAt,
+      }));
+  }
+
+  /** The running agent a background-task id names, or undefined. */
+  findRunning(taskId: string): CodexRunningSubagent | undefined {
+    const agent = this.bySpawnId.get(taskId);
+    return agent?.status === 'running'
+      ? { spawnId: agent.spawnId, agentThreadId: agent.agentThreadId, agentTurnId: agent.agentTurnId }
+      : undefined;
+  }
+
+  /**
+   * Settles running agents as stopped (all of them when `spawnIds` is
+   * omitted): the process they ran in has ended, or Codex says their thread
+   * is no longer active, so they will never report an outcome of their own.
+   */
+  markStopped(spawnIds?: string[]): void {
+    for (const agent of this.bySpawnId.values()) {
+      if (agent.status === 'running' && (!spawnIds || spawnIds.includes(agent.spawnId))) {
+        agent.status = 'stopped';
+        this.sendCard(agent);
+      }
     }
   }
 
@@ -153,7 +233,11 @@ export class CodexLiveSubagents {
 
     switch (method) {
       case 'turn/started':
-        if (isOwnThread && agent.status !== 'running') {
+        if (!isOwnThread) {
+          return;
+        }
+        agent.agentTurnId = readOptionalString(readObjectRecord(params.turn)?.id) ?? agent.agentTurnId;
+        if (agent.status !== 'running') {
           // A follow-up task restarts a finished agent.
           agent.status = 'running';
           agent.error = undefined;
@@ -239,6 +323,7 @@ export class CodexLiveSubagents {
         agentPath: readOptionalString(item.agentPath),
         model: readOptionalString(item.model),
         status: 'running',
+        startedAt: Date.now(),
       };
       this.bySpawnId.set(spawnId, agent);
       if (agentThreadId) {
@@ -281,7 +366,7 @@ export class CodexLiveSubagents {
       }
       let agent = this.bySpawnId.get(spawnId);
       if (!agent) {
-        agent = { spawnId, status: 'running' };
+        agent = { spawnId, status: 'running', startedAt: Date.now() };
         this.bySpawnId.set(spawnId, agent);
       }
       agent.prompt = readOptionalString(item.prompt) ?? agent.prompt;
@@ -320,6 +405,36 @@ export class CodexLiveSubagents {
     }
   }
 
+  /** What the agent is called on its chip: its label, else the head of its prompt. */
+  private describe(agent: LiveCodexSubagent): string {
+    return readAgentLabel(agent.agentPath) ?? agent.prompt?.split('\n', 1)[0]?.slice(0, 80) ?? '';
+  }
+
+  /**
+   * Reports the agent's status as a background task when it changed: `started`
+   * while it runs, `notification` with the outcome once it settles. The chat
+   * folds these onto the card (its strip chip and ✕), as it does Claude's.
+   */
+  private sendTaskStatus(agent: LiveCodexSubagent): void {
+    if (agent.lastTaskStatus === agent.status) {
+      return;
+    }
+    agent.lastTaskStatus = agent.status;
+    const description = this.describe(agent);
+    this.options.send(createNormalizedMessage({
+      id: `${agent.spawnId}_task_${agent.status}`,
+      sessionId: this.options.sessionId(),
+      provider: PROVIDER,
+      kind: 'task_status',
+      event: agent.status === 'running' ? 'started' : 'notification',
+      taskId: agent.spawnId,
+      toolUseId: agent.spawnId,
+      taskType: 'local_agent',
+      ...(description ? { description } : {}),
+      ...(agent.status === 'running' ? {} : { status: agent.status }),
+    }));
+  }
+
   /** Sends the agent's card, and its result once it has one. */
   private sendCard(agent: LiveCodexSubagent): void {
     // The parent's `completed` and the agent's own `turn/completed` both
@@ -349,21 +464,26 @@ export class CodexLiveSubagents {
         ...(agent.model ? { model: agent.model } : {}),
       } satisfies SubagentInfo,
     }));
-    if (agent.status === 'running') {
-      return;
+    const statusChanged = agent.lastTaskStatus !== agent.status;
+    if (agent.status !== 'running') {
+      const content = agent.status === 'failed' ? agent.error : agent.lastMessage;
+      if (content) {
+        this.options.send(createNormalizedMessage({
+          id: `${agent.spawnId}_result`,
+          sessionId,
+          provider: PROVIDER,
+          kind: 'tool_result',
+          toolId: agent.spawnId,
+          content,
+          isError: agent.status === 'failed',
+        }));
+      }
     }
-    const content = agent.status === 'failed' ? agent.error : agent.lastMessage;
-    if (!content) {
-      return;
+    // After the result, so the chat has the card's answer when the task's
+    // end tells it to re-read the session.
+    this.sendTaskStatus(agent);
+    if (statusChanged) {
+      this.options.onStatusChange?.(agent.status);
     }
-    this.options.send(createNormalizedMessage({
-      id: `${agent.spawnId}_result`,
-      sessionId,
-      provider: PROVIDER,
-      kind: 'tool_result',
-      toolId: agent.spawnId,
-      content,
-      isError: agent.status === 'failed',
-    }));
   }
 }

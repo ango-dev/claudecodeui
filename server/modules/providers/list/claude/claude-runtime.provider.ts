@@ -59,6 +59,7 @@ import {
   createNormalizedMessage,
   createStreamDeltaRelay,
   errorMessage,
+  readWaitCeilingMs,
 } from '@/shared/utils.js';
 import type {
   AnyRecord,
@@ -228,21 +229,13 @@ const TOOL_APPROVAL_TIMEOUT_MS = parseInt(process.env.CLAUDE_TOOL_APPROVAL_TIMEO
 export const BG_WAIT_CEILING_MS = readBgWaitCeilingMs(process.env.CLAUDE_BG_WAIT_CEILING_MS);
 
 /**
- * Parses CLAUDE_BG_WAIT_CEILING_MS. Unset, blank or invalid values fall back to
- * 6 hours; 0 turns the ceiling off; values past what setTimeout can hold are
- * clamped to it. Exported for the provider's tests.
+ * Parses CLAUDE_BG_WAIT_CEILING_MS (see readWaitCeilingMs, shared with the
+ * Codex runtime's CODEX_BG_WAIT_CEILING_MS). Unset, blank or invalid values
+ * fall back to 6 hours; 0 turns the ceiling off; values past what setTimeout
+ * can hold are clamped to it. Exported for the provider's tests.
  */
 export function readBgWaitCeilingMs(raw: string | undefined): number {
-  const fallback = 6 * 60 * 60 * 1000;
-  if (raw === undefined || raw.trim() === '') {
-    return fallback;
-  }
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value < 0) {
-    console.warn(`[Claude SDK] Ignoring CLAUDE_BG_WAIT_CEILING_MS=${JSON.stringify(raw)}; using ${fallback} ms.`);
-    return fallback;
-  }
-  return Math.min(Math.floor(value), 2 ** 31 - 1);
+  return readWaitCeilingMs(raw, 'CLAUDE_BG_WAIT_CEILING_MS');
 }
 
 // How long a turn that ended with steered messages still unread waits for the

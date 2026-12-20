@@ -352,9 +352,11 @@ export default function ChatComposer({
   // Enter and the button itself keep queueing.
   const showsSendMenu = canQueueDraft && !isRecording && !isTranscribing;
   // Why Enter queues while the session looks idle is not obvious when the
-  // cause is the effort the user just picked, so a line by the effort chip
-  // says so, once there is something it applies to.
+  // cause is the effort (Claude) or permission mode (Codex: plan mode or
+  // Bypass need another sandbox) the user just picked, so a line by the
+  // chips says so, once there is something it applies to.
   const effortNeedsNewProcess = queuesBehindBackgroundWork && backgroundSendStopReason === 'effort';
+  const permissionModeNeedsNewProcess = queuesBehindBackgroundWork && backgroundSendStopReason === 'permissionMode';
   const effortQueueNote = !effortNeedsNewProcess
     ? null
     : queuedDrafts.length > 0
@@ -364,6 +366,17 @@ export default function ChatComposer({
       : hasAnyInput
         ? t('input.backgroundWork.effortQueues', {
           defaultValue: 'The new effort needs a new session process, so Enter queues until the background work ends',
+        })
+        : null;
+  const permissionModeQueueNote = !permissionModeNeedsNewProcess
+    ? null
+    : queuedDrafts.length > 0
+      ? t('input.backgroundWork.permissionModeQueued', {
+        defaultValue: 'Queued: the new permission mode needs a new session process; it will start when the background work ends',
+      })
+      : hasAnyInput
+        ? t('input.backgroundWork.permissionModeQueues', {
+          defaultValue: 'The new permission mode needs a new session process, so Enter queues until the background work ends',
         })
         : null;
   // Only while combining does Enter's queueing differ from Queue separately:
@@ -832,6 +845,14 @@ export default function ChatComposer({
               className="order-last basis-full px-2 text-right text-[11px] leading-4 text-muted-foreground"
             >
               {effortQueueNote}
+            </div>
+          )}
+          {permissionModeQueueNote && (
+            <div
+              data-testid="composer-permission-mode-queue-note"
+              className="order-last basis-full px-2 text-right text-[11px] leading-4 text-muted-foreground"
+            >
+              {permissionModeQueueNote}
             </div>
           )}
 

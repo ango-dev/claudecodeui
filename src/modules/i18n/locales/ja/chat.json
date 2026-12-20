@@ -492,6 +492,7 @@
     },
     "backgroundWaitNotice": {
       "stoppedWaiting": "このセッションは {{duration}}のあいだ動きがなかったため、バックグラウンド作業の待機を終了しました。スケジュールしたモニターやウェイクアップの結果は届きません。さらに長く待つには、CloudCLI の環境で CLAUDE_BG_WAIT_CEILING_MS（ミリ秒単位、0 で無制限）を設定し、CloudCLI を再起動してください。",
+      "stoppedWaitingSubagents": "このセッションは {{duration}}のあいだ動きがなかったため、サブエージェントの待機を終了しました。まだ待っていたサブエージェントの結果は届きません。さらに長く待つには、CloudCLI の環境で CODEX_BG_WAIT_CEILING_MS（ミリ秒単位、0 で無制限）を設定し、CloudCLI を再起動してください。",
       "minutes_other": "{{count}} 分",
       "hours_other": "{{count}} 時間"
     },

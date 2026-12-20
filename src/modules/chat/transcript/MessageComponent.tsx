@@ -42,15 +42,22 @@ function describeRestartNotice(t: TFunction, notice: SessionRestartNotice): stri
 
 /**
  * The background-wait notice's sentence: how long the session sat with no
- * activity before CloudCLI stopped waiting, what that means for its monitors
- * and wake-ups, and how to change the limit. The length is in minutes under
- * an hour, else in hours to one decimal, as the server logs it.
+ * activity before CloudCLI stopped waiting, what that means for what it
+ * waited for (Claude's monitors and wake-ups, or Codex's subagents), and how
+ * to change the limit. The length is in minutes under an hour, else in hours
+ * to one decimal, as the server logs it.
  */
 function describeBackgroundWaitNotice(t: TFunction, notice: SessionBackgroundWaitNotice): string {
   const minutes = Math.round(notice.silentForMs / 60000);
   const duration = minutes < 60
     ? t('chat:misc.backgroundWaitNotice.minutes', { count: minutes, defaultValue: '{{count}} minutes' })
     : t('chat:misc.backgroundWaitNotice.hours', { count: Math.round((minutes / 60) * 10) / 10, defaultValue: '{{count}} hours' });
+  if (notice.waitedFor === 'subagents') {
+    return t('chat:misc.backgroundWaitNotice.stoppedWaitingSubagents', {
+      duration,
+      defaultValue: 'This session stopped waiting for its subagents after {{duration}} with no activity, so any it was still waiting on will not report back. To wait longer, set CODEX_BG_WAIT_CEILING_MS (in milliseconds, 0 for no limit) in CloudCLI\'s environment and restart CloudCLI.',
+    });
+  }
   return t('chat:misc.backgroundWaitNotice.stoppedWaiting', {
     duration,
     defaultValue: 'This session stopped waiting for its background work after {{duration}} with no activity, so monitors or wake-ups it scheduled will not report back. To wait longer, set CLAUDE_BG_WAIT_CEILING_MS (in milliseconds, 0 for no limit) in CloudCLI\'s environment and restart CloudCLI.',

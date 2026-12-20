@@ -67,6 +67,22 @@ describe('background-wait notice row', () => {
     expect(container.querySelector('button')).toBeNull();
   });
 
+  it('says a Codex session stopped waiting for its subagents, and names Codex\'s own setting', () => {
+    const [converted] = normalizedToChatMessages([row({
+      id: 'session_notice_codex',
+      provider: 'codex',
+      content: 'This session stopped waiting for its subagents…',
+      backgroundWaitNotice: { silentForMs: SIX_HOURS, waitedFor: 'subagents' },
+    })]);
+    expect(converted.backgroundWaitNotice).toEqual({ silentForMs: SIX_HOURS, waitedFor: 'subagents' });
+
+    const { container } = renderMessage(converted);
+    expect(container.querySelector('[role="note"]')?.textContent).toBe(
+      'This session stopped waiting for its subagents after 6 hours with no activity, so any it was still waiting on will not report back. '
+      + 'To wait longer, set CODEX_BG_WAIT_CEILING_MS (in milliseconds, 0 for no limit) in CloudCLI\'s environment and restart CloudCLI.',
+    );
+  });
+
   it('names a short limit in minutes', () => {
     const [converted] = normalizedToChatMessages([notice(45 * 60 * 1000)]);
     const { container } = renderMessage(converted);
