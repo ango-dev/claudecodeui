@@ -1041,7 +1041,7 @@ export type ProviderRuntimeContext = {
     stopTask?(taskId: string): Promise<void>;
     /** Live switches a held process takes when the next turn changes model or permission mode. */
     setModel?(model?: string): Promise<void>;
-    setPermissionMode?(mode: string): Promise<void>;
+    setPermissionMode?(mode: string): Promise<unknown>;
   };
   /**
    * Stores the notice that a session stopped waiting for its background work

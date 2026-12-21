@@ -1758,6 +1758,10 @@ async function queryClaudeSDK(
     const mcpServers = await loadMcpConfig(options.cwd);
     if (mcpServers) {
       sdkOptions.mcpServers = mcpServers;
+      // The SDK's own default sends these over stdin, which needs Claude Code
+      // 2.1.326: an older install, and it is the user's install that runs
+      // here, would fail to start. The flag works with every version.
+      sdkOptions.mcpServersDelivery = 'argv';
     }
 
     // Makes the CLI echo each message it reads from stdin, at the moment it

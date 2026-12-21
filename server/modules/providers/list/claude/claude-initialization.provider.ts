@@ -1,4 +1,6 @@
+import { realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { ModelInfo, Options, SlashCommand } from '@anthropic-ai/claude-agent-sdk';
@@ -20,9 +22,6 @@ const CACHE_TTL_MS = 30 * 60_000;
 const FAILURE_RETRY_MS = 60_000;
 /** A CLI that has not initialised by now is treated as unavailable. */
 const INITIALIZE_TIMEOUT_MS = 30_000;
-
-let cached: { value: ClaudeCodeInitialization | null; expiresAt: number } | null = null;
-let inFlight: Promise<ClaudeCodeInitialization | null> | null = null;
 
 /**
  * A prompt stream that never sends a message. Claude Code initialises and
@@ -73,30 +72,93 @@ async function readInitialization(): Promise<ClaudeCodeInitialization | null> {
 }
 
 /**
+ * What tells one installed Claude Code from another: the real file behind the
+ * command and when it last changed. An update swaps that file (npm) or points
+ * the command at a new one (the native installer). Null when no file is found,
+ * which leaves the SDK's bundled copy, replaced only with CloudCLI itself.
+ */
+async function identifyInstalledClaudeCode(): Promise<string | null> {
+  const command = resolveClaudeCodeExecutablePath(process.env.CLAUDE_CLI_PATH);
+  if (!command) {
+    return null;
+  }
+  const candidates = /[\\/]/.test(command)
+    ? [command]
+    : (process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map((folder) => path.join(folder, command));
+  for (const candidate of candidates) {
+    try {
+      const file = await realpath(candidate);
+      const { ctimeMs, size } = await stat(file);
+      return `${file}:${ctimeMs}:${size}`;
+    } catch {
+      // Not in this folder of PATH.
+    }
+  }
+  return null;
+}
+
+type InitializationReaderDependencies = {
+  read: () => Promise<ClaudeCodeInitialization | null>;
+  identify: () => Promise<string | null>;
+  now: () => number;
+};
+
+/**
+ * Builds the cached reader behind `loadClaudeCodeInitialization`: one reading
+ * serves every caller until it expires, Claude Code is updated (a new release
+ * is how new models arrive, so they must not wait out the cache), or a caller
+ * asks for a fresh one. Exported for tests.
+ */
+export function createClaudeInitializationReader({ read, identify, now }: InitializationReaderDependencies) {
+  let cached: { value: ClaudeCodeInitialization | null; installed: string | null; expiresAt: number } | null = null;
+  // Kept with the install it is reading, so a caller that arrives after an
+  // update does not join a reading of the version before it.
+  let inFlight: { installed: string | null; reading: Promise<ClaudeCodeInitialization | null> } | null = null;
+
+  return async ({ refresh = false }: { refresh?: boolean } = {}): Promise<ClaudeCodeInitialization | null> => {
+    const installed = await identify();
+    if (!refresh && cached && cached.installed === installed && cached.expiresAt > now()) {
+      return cached.value;
+    }
+    if (inFlight?.installed === installed) {
+      return inFlight.reading;
+    }
+    // Settles to null rather than rejecting, and always clears `inFlight`: a
+    // rejection kept here would be served to every caller until a restart.
+    const started = {
+      installed,
+      reading: read().catch(() => null).then((value) => {
+        if (inFlight === started) {
+          cached = { value, installed, expiresAt: now() + (value ? CACHE_TTL_MS : FAILURE_RETRY_MS) };
+          inFlight = null;
+        }
+        return value;
+      }),
+    };
+    inFlight = started;
+    return started.reading;
+  };
+}
+
+const readClaudeInitialization = createClaudeInitializationReader({
+  read: readInitialization,
+  identify: identifyInstalledClaudeCode,
+  now: Date.now,
+});
+
+/**
  * Used by the Claude models provider and, through the providers barrel, the
  * Commands module: Claude Code's own model list and slash commands, read once
- * and cached. Resolves to null when Claude Code cannot be started, so callers
- * fall back to their static lists.
+ * and cached (`refresh` reads them again). Resolves to null when Claude Code
+ * cannot be started, so callers fall back to their static lists.
  */
-export function loadClaudeCodeInitialization(): Promise<ClaudeCodeInitialization | null> {
+export function loadClaudeCodeInitialization(options: { refresh?: boolean } = {}): Promise<ClaudeCodeInitialization | null> {
   // Under `node --test` a route test must not start the real CLI; the static
   // lists stand in, as they do on a machine without Claude Code.
   if (process.env.NODE_TEST_CONTEXT) {
     return Promise.resolve(null);
   }
-  if (cached && cached.expiresAt > Date.now()) {
-    return Promise.resolve(cached.value);
-  }
-  // Settles to null rather than rejecting, and always clears `inFlight`: a
-  // rejection kept here would be served to every caller until a restart.
-  inFlight ??= readInitialization()
-    .catch(() => null)
-    .then((value) => {
-      cached = { value, expiresAt: Date.now() + (value ? CACHE_TTL_MS : FAILURE_RETRY_MS) };
-      inFlight = null;
-      return value;
-    });
-  return inFlight;
+  return readClaudeInitialization(options);
 }
 
 /**

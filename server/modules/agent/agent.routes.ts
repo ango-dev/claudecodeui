@@ -691,7 +691,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    *                        which is the first custom model while "Use only my models" is on.
    *
    *                        Claude models: 'default', 'sonnet', 'opus', 'haiku', 'sonnet[1m]', 'opus[1m]', 'fable',
-   *                                       or a pinned version such as 'claude-opus-5-5', 'claude-sonnet-5-5',
+   *                                       or a pinned version such as 'claude-opus-5-6', 'claude-sonnet-5-6',
    *                                       'claude-fable-5-2', 'claude-haiku-5-5' (full list in the catalog)
    *                        Codex models: 'gpt-5.6-sol' (default), 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra',
    *                                      'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5'

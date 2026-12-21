@@ -22,11 +22,13 @@ const PINNED_MODELS: ReadonlyArray<[id: string, defaultEffort: string | null, xh
   ['claude-fable-5-2', 'medium', true],
   ['claude-fable-5-1', 'high', true],
   ['claude-fable-5', 'high', true],
+  ['claude-opus-5-6', 'medium', true],
   ['claude-opus-5-5', 'medium', true],
   ['claude-opus-5', 'high', true],
   ['claude-opus-4-8', 'high', true],
   ['claude-opus-4-7', 'xhigh', true],
   ['claude-opus-4-6', 'high', false],
+  ['claude-sonnet-5-6', 'medium', true],
   ['claude-sonnet-5-5', 'medium', true],
   ['claude-sonnet-5', 'high', true],
   ['claude-sonnet-4-6', 'high', false],
@@ -157,25 +159,25 @@ test('falls back to the message model when every content hit is a placeholder', 
 const CLAUDE_CODE_MODELS = [
   {
     value: 'default',
-    resolvedModel: 'claude-sonnet-5-5',
+    resolvedModel: 'claude-sonnet-5-6',
     displayName: 'Default (recommended)',
-    description: 'Sonnet 5.5 · Efficient for routine tasks',
+    description: 'Sonnet 5.6 · Efficient for routine tasks',
     supportsEffort: true,
     supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const,
   },
   {
     value: 'sonnet',
-    resolvedModel: 'claude-sonnet-5-5',
+    resolvedModel: 'claude-sonnet-5-6',
     displayName: 'Sonnet',
-    description: 'Sonnet 5.5 · Efficient for routine tasks',
+    description: 'Sonnet 5.6 · Efficient for routine tasks',
     supportsEffort: true,
     supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const,
   },
   {
     value: 'opus',
-    resolvedModel: 'claude-opus-5-5',
+    resolvedModel: 'claude-opus-5-6',
     displayName: 'Opus',
-    description: 'Opus 5.5 · Best for everyday, complex tasks',
+    description: 'Opus 5.6 · Best for everyday, complex tasks',
     supportsEffort: true,
     supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] as const,
   },
@@ -196,7 +198,7 @@ test('Claude Code\'s model list becomes the catalog, named after what each alias
 
   assert.equal(catalog.DEFAULT, 'default');
   // This Claude Code's haiku alias still runs Haiku 4.5: the newest Haiku takes its place.
-  assert.deepEqual(primary.map((option) => option.label), ['Default (Sonnet 5.5)', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5']);
+  assert.deepEqual(primary.map((option) => option.label), ['Default (Sonnet 5.6)', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5']);
   assert.equal(primary[3].value, 'claude-haiku-5-5');
   assert.equal(primary[1].description, 'Best for everyday, complex tasks');
   assert.equal(primary[1].effort?.default, 'high', 'Claude Code recommends high effort');
@@ -214,8 +216,8 @@ test('the quick list always offers each family\'s newest model, whatever its ali
   // A Claude Code whose fable alias runs an earlier Fable (an older release,
   // or a provider it maps to one), and which lists the newest by full id.
   const catalog = buildClaudeModelsDefinition([
-    { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks' },
-    { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5', description: 'Best for everyday, complex tasks', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { value: 'default', resolvedModel: 'claude-opus-5-6', displayName: 'Default (recommended)', description: 'Opus 5.6 · Best for everyday, complex tasks' },
+    { value: 'opus', resolvedModel: 'claude-opus-5-6', displayName: 'Opus 5.6', description: 'Best for everyday, complex tasks', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
     { value: 'fable', resolvedModel: 'claude-fable-5', displayName: 'Fable 5', description: 'Most capable for your hardest and longest-running tasks', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
     { value: 'claude-fable-5-2', displayName: 'Fable 5.2', description: 'Most capable for your hardest and longest-running tasks' },
     { value: 'claude-fable-5-1', displayName: 'Fable 5.1', description: 'Most capable for your hardest and longest-running tasks' },
@@ -223,7 +225,7 @@ test('the quick list always offers each family\'s newest model, whatever its ali
   const primary = catalog.OPTIONS.filter((option) => !option.group);
   const more = catalog.OPTIONS.filter((option) => option.group === 'more');
 
-  assert.deepEqual(primary.map((option) => option.label), ['Default (Opus 5.5)', 'Opus 5.5', 'Fable 5.2']);
+  assert.deepEqual(primary.map((option) => option.label), ['Default (Opus 5.6)', 'Opus 5.6', 'Fable 5.2']);
   assert.equal(primary[2].value, 'claude-fable-5-2');
   assert.equal(primary[2].effort?.default, 'medium', 'Fable 5.2\'s own effort default, from the pinned list');
   assert.ok(!more.some((option) => option.value === 'claude-fable-5-2'), 'not listed twice');
@@ -231,10 +233,10 @@ test('the quick list always offers each family\'s newest model, whatever its ali
 
   // An older Claude Code that does not know the newest Fable at all still offers it.
   const older = buildClaudeModelsDefinition([
-    { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)' },
+    { value: 'default', resolvedModel: 'claude-opus-5-6', displayName: 'Default (recommended)' },
     { value: 'fable', resolvedModel: 'claude-fable-5-1', displayName: 'Fable 5.1' },
   ] as never);
-  assert.deepEqual(older.OPTIONS.filter((option) => !option.group).map((option) => option.label), ['Default (Opus 5.5)', 'Fable 5.2']);
+  assert.deepEqual(older.OPTIONS.filter((option) => !option.group).map((option) => option.label), ['Default (Opus 5.6)', 'Fable 5.2']);
 
   // When the alias already runs the newest, nothing changes.
   const current = buildClaudeModelsDefinition([
@@ -251,27 +253,43 @@ test('the Claude catalog falls back to the static list when Claude Code cannot b
     loadInitialization: async () => ({ models: [CLAUDE_CODE_MODELS[2]] as never, commands: [] }),
     readBedrockTarget: async () => null,
   });
-  assert.equal((await available.getSupportedModels()).OPTIONS[0].label, 'Opus 5.5');
+  assert.equal((await available.getSupportedModels()).OPTIONS[0].label, 'Opus 5.6');
 });
 
 test('a Claude Code that names models in displayName and lists full ids still gives one clean entry per model', () => {
   const catalog = buildClaudeModelsDefinition([
-    { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'For complex work and everyday tasks' },
-    { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: 'Best for everyday, complex tasks' },
-    { value: 'opus[1m]', resolvedModel: 'claude-opus-5-5[1m]', displayName: 'Opus (1M context)', description: 'Best for everyday, complex tasks' },
+    { value: 'default', resolvedModel: 'claude-opus-5-6', displayName: 'Default (recommended)', description: 'For complex work and everyday tasks' },
+    { value: 'opus', resolvedModel: 'claude-opus-5-6', displayName: 'Opus', description: 'Best for everyday, complex tasks' },
+    { value: 'opus[1m]', resolvedModel: 'claude-opus-5-6[1m]', displayName: 'Opus (1M context)', description: 'Best for everyday, complex tasks' },
     { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', description: 'Fastest for quick answers' },
-    { value: 'claude-opus-5-5', displayName: 'Opus 5.5', description: 'Best for everyday, complex tasks' },
+    { value: 'claude-opus-5-6', displayName: 'Opus 5.6', description: 'Best for everyday, complex tasks' },
     { value: 'claude-opus-4-8', displayName: 'Opus 4.8', description: 'For complex work and everyday tasks' },
     { value: 'claude-haiku-4-5', displayName: 'Haiku 4.5', description: 'Fastest for quick answers' },
   ] as never);
 
   const primary = catalog.OPTIONS.filter((option) => !option.group).map((option) => option.label);
   const more = catalog.OPTIONS.filter((option) => option.group === 'more').map((option) => option.label);
-  assert.deepEqual(primary, ['Default (Opus 5.5)', 'Opus 5.5', 'Haiku 5.5'], 'names, not summaries, and one entry per model');
-  assert.deepEqual(more.slice(0, 4), ['Fable 5.2', 'Fable 5.1', 'Fable 5', 'Opus 5'], 'other versions by family, newest first, as Claude Code\'s picker lists them');
+  assert.deepEqual(primary, ['Default (Opus 5.6)', 'Opus 5.6', 'Haiku 5.5'], 'names, not summaries, and one entry per model');
+  assert.deepEqual(more.slice(0, 4), ['Fable 5.2', 'Fable 5.1', 'Fable 5', 'Opus 5.5'], 'other versions by family, newest first, as Claude Code\'s picker lists them');
   assert.ok(more.includes('Opus 4.8'));
   assert.equal(new Set(more).size, more.length, 'no model twice');
-  assert.ok(!more.includes('Opus 5.5'), 'what the main list offers is not repeated');
+  assert.ok(!more.includes('Opus 5.6'), 'what the main list offers is not repeated');
+});
+
+test('a Claude Code from before Opus and Sonnet 5.6 still offers both in the quick list', () => {
+  // Claude Code learned 5.6 in 2.1.354; an older install's aliases run 5.5.
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const catalog = buildClaudeModelsDefinition([
+    { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)' },
+    { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', supportsEffort: true, supportedEffortLevels: levels },
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', supportsEffort: true, supportedEffortLevels: levels },
+  ] as never);
+  const primary = catalog.OPTIONS.filter((option) => !option.group);
+
+  assert.deepEqual(primary.map((option) => option.value), ['default', 'claude-opus-5-6', 'claude-sonnet-5-6']);
+  assert.deepEqual(primary.map((option) => option.label), ['Default (Opus 5.5)', 'Opus 5.6', 'Sonnet 5.6']);
+  assert.equal(primary[1].effort?.default, 'medium');
+  assert.equal(catalog.OPTIONS.find((option) => option.value === 'opus')?.group, 'more', 'the alias stays available as Opus 5.5');
 });
 
 // A session's transcript is its own file, written under the provider's id,
@@ -306,4 +324,24 @@ test('the current model is read from a session whose app id differs from its pro
     }
     await rm(tempDirectory, { recursive: true, force: true });
   }
+});
+
+test('a model newer than this app knows appears from Claude Code\'s own list, without an app update', async () => {
+  const refreshes: Array<boolean | undefined> = [];
+  const models = new ClaudeProviderModels({
+    loadInitialization: async (options) => {
+      refreshes.push(options?.refresh);
+      return {
+        models: [
+          { value: 'default', resolvedModel: 'claude-opus-9-1', displayName: 'Default (recommended)' },
+          { value: 'opus', resolvedModel: 'claude-opus-9-1', displayName: 'Opus', supportsEffort: true, supportedEffortLevels: ['low', 'high'] },
+        ] as never,
+        commands: [],
+      };
+    },
+    readBedrockTarget: async () => null,
+  });
+  const labels = (await models.refreshSupportedModels()).OPTIONS.filter((option) => !option.group).map((option) => option.label);
+  assert.deepEqual(labels, ['Default (Opus 9.1)', 'Opus 9.1']);
+  assert.deepEqual(refreshes, [true], 'a refresh asks Claude Code again');
 });

@@ -64,7 +64,10 @@ const buildPinnedModelEffort = (
 /**
  * Exact model versions, listed after the aliases above. An alias such as `opus` follows
  * whichever release is newest; these stay on one release, which is what a user picks them for.
- * The set matches the versions Claude Code's own model picker offers.
+ *
+ * New models do not depend on this list: Claude Code reports its own, and
+ * `buildClaudeModelsDefinition` puts them first. This adds what it does not report: the earlier
+ * versions it still accepts, and the newest ones while the installed Claude Code predates them.
  */
 const CLAUDE_PINNED_MODEL_OPTIONS: ProviderModelOption[] = [
   {
@@ -86,9 +89,15 @@ const CLAUDE_PINNED_MODEL_OPTIONS: ProviderModelOption[] = [
     effort: buildPinnedModelEffort('high', EFFORT_LEVELS_WITH_XHIGH, { ultracode: true }),
   },
   {
+    value: 'claude-opus-5-6',
+    label: 'Opus 5.6',
+    description: 'Pinned to Opus 5.6, the current Opus release.',
+    effort: buildPinnedModelEffort('medium', EFFORT_LEVELS_WITH_XHIGH, { ultracode: true }),
+  },
+  {
     value: 'claude-opus-5-5',
     label: 'Opus 5.5',
-    description: 'Pinned to Opus 5.5, the current Opus release.',
+    description: 'Pinned to Opus 5.5.',
     effort: buildPinnedModelEffort('medium', EFFORT_LEVELS_WITH_XHIGH, { ultracode: true }),
   },
   {
@@ -116,9 +125,15 @@ const CLAUDE_PINNED_MODEL_OPTIONS: ProviderModelOption[] = [
     effort: buildPinnedModelEffort('high', EFFORT_LEVELS_WITHOUT_XHIGH, { ultracode: false }),
   },
   {
+    value: 'claude-sonnet-5-6',
+    label: 'Sonnet 5.6',
+    description: 'Pinned to Sonnet 5.6, the current Sonnet release.',
+    effort: buildPinnedModelEffort('medium', EFFORT_LEVELS_WITH_XHIGH, { ultracode: true }),
+  },
+  {
     value: 'claude-sonnet-5-5',
     label: 'Sonnet 5.5',
-    description: 'Pinned to Sonnet 5.5, the current Sonnet release.',
+    description: 'Pinned to Sonnet 5.5.',
     effort: buildPinnedModelEffort('medium', EFFORT_LEVELS_WITH_XHIGH, { ultracode: true }),
   },
   {
@@ -700,13 +715,13 @@ const buildClaudeBedrockModelOptions = (
 
 /** The neighbours this adapter reads Claude Code and Amazon Bedrock through, replaceable in tests. */
 type ClaudeProviderModelsDependencies = {
-  loadInitialization?: () => Promise<ClaudeCodeInitialization | null>;
+  loadInitialization?: (options?: { refresh?: boolean }) => Promise<ClaudeCodeInitialization | null>;
   readBedrockTarget?: () => Promise<BedrockTarget | null>;
   loadBedrockCatalog?: typeof bedrockModelsService.loadCatalog;
 };
 
 export class ClaudeProviderModels implements IProviderModels {
-  private readonly loadInitialization: () => Promise<ClaudeCodeInitialization | null>;
+  private readonly loadInitialization: (options?: { refresh?: boolean }) => Promise<ClaudeCodeInitialization | null>;
   private readonly readBedrockTarget: () => Promise<BedrockTarget | null>;
   private readonly loadBedrockCatalog: typeof bedrockModelsService.loadCatalog;
 
@@ -721,7 +736,7 @@ export class ClaudeProviderModels implements IProviderModels {
     return this.readCatalog(false);
   }
 
-  /** Lists Amazon Bedrock's Claude models again and returns the catalog built from them. */
+  /** Asks Claude Code, or Amazon Bedrock while it runs there, for its models again. */
   async refreshSupportedModels(): Promise<ProviderModelsDefinition> {
     return this.readCatalog(true);
   }
@@ -735,7 +750,7 @@ export class ClaudeProviderModels implements IProviderModels {
   private async readCatalog(refresh: boolean): Promise<ProviderModelsDefinition> {
     const target = await this.readBedrockTarget();
     if (!target) {
-      const initialization = await this.loadInitialization();
+      const initialization = await this.loadInitialization({ refresh });
       return initialization && initialization.models.length > 0
         ? buildClaudeModelsDefinition(initialization.models)
         : CLAUDE_PREDEFINED_MODELS;
