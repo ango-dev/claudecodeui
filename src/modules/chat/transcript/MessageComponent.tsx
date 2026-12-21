@@ -320,8 +320,9 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   <UserMessageText content={String(message.content ?? '')} onQuoteClick={handleQuoteClick} />
                 </div>
                 <div className="mt-1 flex items-center justify-end gap-1 text-xs text-muted-foreground">
-                  {/* With a mouse the right-click menu offers these; touch
-                      screens have no right click, so they keep the buttons. */}
+                  {/* With a mouse the right-click menu offers edit and fork;
+                      touch screens have no right click, so they keep the
+                      buttons. Copy, used far more, is always in sight. */}
                   <span className="hidden items-center gap-1 touch:flex">
                     {onEditMessage && message.transcriptAnchorId && (
                       <button
@@ -345,10 +346,10 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                         <GitBranchIcon className="h-3.5 w-3.5" />
                       </button>
                     )}
-                    {shouldShowUserCopyControl && (
-                      <MessageCopyControl content={userCopyContent} messageType="user" />
-                    )}
                   </span>
+                  {shouldShowUserCopyControl && (
+                    <MessageCopyControl content={userCopyContent} messageType="user" />
+                  )}
                   <MessageTime timestamp={message.timestamp} />
                 </div>
               </div>
@@ -654,9 +655,10 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 for what it has to say besides (a reply's copy, a model). */}
             {(shouldShowAssistantCopyControl || !isCardRow || (!isGrouped && Boolean(message.model))) && (
               <div className="mt-1 flex w-full items-center gap-2 text-[11px] text-gray-400 dark:text-gray-500">
-                {/* Copy is in the right-click menu where there is a mouse. */}
+                {/* The span keeps the control to its own width; on a narrow
+                    screen it would otherwise grow to fill the row. */}
                 {shouldShowAssistantCopyControl && (
-                  <span className="hidden touch:inline-flex">
+                  <span className="inline-flex">
                     <MessageCopyControl content={assistantCopyContent} messageType="assistant" />
                   </span>
                 )}
