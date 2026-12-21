@@ -619,7 +619,17 @@ export function notifyBackgroundWorkCompleted({ userId, provider, sessionId = nu
   });
 }
 
-/** Used by the provider runtimes to report a run that ended with an error. */
+/**
+ * Reports a failed agent run through every channel the user enabled.
+ *
+ * Nothing is sent without a `userId`. `error` is an error or its message text;
+ * repeats of the same text for one session are deduplicated. `sessionName` is
+ * looked up from the session when absent, and never leaves the user's own
+ * devices: Discord sends only a name the user typed.
+ *
+ * Used by the provider runtimes for a run that ended with an error, and by the
+ * WebSocket chat gateway for a turn it stops because its folder is missing.
+ */
 export function notifyRunFailed({
   userId,
   provider,

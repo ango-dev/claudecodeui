@@ -59,9 +59,9 @@ async function renderPage(initialViewed: string) {
   const { useChatRealtimeHandlers } = await import('@/modules/chat/hooks/useChatRealtimeHandlers');
   let listener: ((event: ServerEvent) => void) | null = null;
   const store = renderHook(() => useSessionStore());
-  // The page's own stream buffer, as ChatInterface owns it.
-  const streamTimerRef = { current: null as number | null };
-  const accumulatedStreamRef = { current: '' };
+  // The page's stream buffers, as ChatInterface owns them.
+  const streamTimersRef = { current: new Map<string, number>() };
+  const accumulatedStreamsRef = { current: new Map<string, string>() };
 
   const handlers = renderHook(({ viewed }: { viewed: string }) => useChatRealtimeHandlers({
     isActive: true,
@@ -75,8 +75,8 @@ async function renderPage(initialViewed: string) {
     setTokenBudget: () => {},
     pendingPermissionRequests: [],
     setPendingPermissionRequests: () => {},
-    streamTimerRef,
-    accumulatedStreamRef,
+    streamTimersRef,
+    accumulatedStreamsRef,
     lastSeqRef: { current: new Map() },
     statusCheckSentAtRef: { current: new Map() },
     onSessionProcessing: () => {},
@@ -92,13 +92,12 @@ async function renderPage(initialViewed: string) {
     listener?.({ sessionId: OTHER, provider: 'antigravity', timestamp: at(offset), ...fields } as unknown as ServerEvent);
   });
   const flushTimers = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
-  /** Opens another session, resetting the page's stream buffer as ChatInterface does. */
+  /** Opens another session, cancelling the pending stream writes as ChatInterface does. */
   const view = async (sessionId: string) => {
-    if (streamTimerRef.current) {
-      clearTimeout(streamTimerRef.current);
-      streamTimerRef.current = null;
+    for (const timer of streamTimersRef.current.values()) {
+      clearTimeout(timer);
     }
-    accumulatedStreamRef.current = '';
+    streamTimersRef.current.clear();
     store.result.current.setActiveSession(sessionId);
     await act(async () => { handlers.rerender({ viewed: sessionId }); });
   };

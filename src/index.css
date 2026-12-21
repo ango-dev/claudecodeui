@@ -1204,14 +1204,11 @@
   }
 
   /* Conversation text, as in the reference: assistant replies in the serif at
-     a fixed 16px on a 22px line; the user's own messages in the sans. */
+     a fixed 16px on a 22px line; the user's own messages in the sans (the
+     `font-chat` and `font-chat-own` utilities, unless Settings names a font). */
   .chat-message .prose {
     font-size: 16px;
     line-height: 22px;
-  }
-
-  .chat-message.user .font-serif {
-    font-family: Geist, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   }
 
   .chat-message.user .prose {

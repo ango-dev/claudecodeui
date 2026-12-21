@@ -91,7 +91,7 @@ export const ToolErrorDisplay: React.FC<ToolErrorDisplayProps> = ({ content, lab
         open={open && hasContent}
         className={cn('border-t px-3 py-2 text-sm', stopped ? 'border-border/60 text-foreground' : 'border-red-500/20 text-red-900 dark:text-red-100')}
       >
-        <Markdown className={cn('prose prose-sm max-w-none font-serif dark:prose-invert', !stopped && 'prose-red')}>
+        <Markdown className={cn('prose prose-sm max-w-none font-chat dark:prose-invert', !stopped && 'prose-red')}>
           {trimmedContent}
         </Markdown>
       </DisclosureBody>

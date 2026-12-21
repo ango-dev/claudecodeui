@@ -70,7 +70,7 @@ written from five places coordinated by refs and timers rather than by one owner
 | `src/modules/chat/utils/searchTargetLocator.ts` | `findSearchTargetIndex` resolves a sidebar hit against loaded data; `resolveSearchWindowSize` sizes the render window. |
 | `src/modules/chat/utils/messageKeys.ts` | `getIntrinsicMessageKey` — stable render keys, so a prepend does not remount the rows below it. |
 | `src/index.css` | `.chat-messages-pane` / `.chat-message` containment, mobile `touch-action`, document-level overscroll containment, `.search-highlight-flash`. |
-| `src/modules/project-workspace/hooks/useVisualViewportKeyboardOffset.ts` | Publishes `--keyboard-height` so the shell shrinks above the iOS keyboard. |
+| `src/modules/project-workspace/hooks/useVisualViewportKeyboardOffset.ts` | Publishes `--app-offset-top` and `--app-height` on the shell so it covers what is on screen above the iOS keyboard. |
 | `src/shared/ui/ScrollArea.tsx` | **Not used by chat.** `FileTree.tsx` and `SidebarContent.tsx` only. |
 | `src/modules/chat/tests/transcriptScrollOwnership.test.tsx` | Pins the two ownership bugs — the deferred scroll and the cross-session search jump. |
 | `src/modules/chat/tests/lazyMessageRow.test.tsx` | Pins placeholder height and the hidden-tab zero-rect case. |
@@ -483,7 +483,7 @@ expanding or a code block finishing highlighting.
 | `* { touch-action: manipulation; }` under `max-width: 768px` | `src/index.css` | Kills the 300 ms tap delay — and would kill scrolling, which is why the next two rules exist. |
 | `.overflow-y-auto { touch-action: pan-y; -webkit-overflow-scrolling: touch; }` | `src/index.css` | Re-asserts vertical panning and momentum for the pane. |
 | `.chat-message { touch-action: pan-y; }` | `src/index.css` | Same, for the rows themselves. |
-| `--keyboard-height` from `visualViewport.resize` | `useVisualViewportKeyboardOffset.ts` | `ProjectWorkspaceShell.tsx` applies it as `style={{ bottom: 'var(--keyboard-height, 0px)' }}`, so the fixed shell shrinks above the iOS keyboard instead of being covered by it. |
+| `--app-offset-top` and `--app-height` from the visual viewport | `useVisualViewportKeyboardOffset.ts` | `ProjectWorkspaceShell.tsx` applies them as its `top` and `height`, so the shell covers the area above the iOS keyboard. The keyboard counts as up only while a text field has focus, and is read again after focus changes, because iOS does not report every time it goes away. |
 | `@media (prefers-reduced-motion: reduce) { scroll-behavior: auto !important; }` | `src/index.css` | The only `scroll-behavior` declaration in the repo. Nothing sets `smooth` in CSS. |
 
 `scrollToBottom` is an instant `scrollTop = scrollHeight` assignment. The only smooth scroll

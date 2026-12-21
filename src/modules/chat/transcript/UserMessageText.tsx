@@ -72,8 +72,7 @@ type UserMessageTextProps = {
  */
 export function UserMessageText({ content, onQuoteClick }: UserMessageTextProps) {
   return (
-    // The typeface is the bubble's: the session's own turns are serif, a side
-    // question's sans.
+    // The typeface is the bubble's (`font-chat-own`).
     <div className="prose prose-sm max-w-none dark:prose-invert">
       {splitUserMessageQuotes(content).map((part, index) => (
         <Fragment key={index}>

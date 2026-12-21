@@ -22,6 +22,7 @@ import type {
   SessionNavigationOptions,
 } from '@/shared/types';
 import { appendQuoteToDraft, buildQuoteBlock, setPendingQuoteJump } from '@/modules/chat/utils/quoteReply';
+import { useChatFontFamily } from '@/modules/chat/hooks/useChatFontFamily';
 import { useChatProviderState } from '@/modules/chat/hooks/useChatProviderState';
 import { useScheduledMessages } from '@/modules/chat/composer/useScheduledMessages';
 import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
@@ -92,6 +93,7 @@ function ChatInterface({
 }: ChatInterfaceProps) {
   const { tasksEnabled, isTaskMasterInstalled } = useTasksSettings();
   const { subscribe, isConnected } = useWebSocket();
+  useChatFontFamily();
   const { t } = useTranslation('chat');
   const processingSessions = useProcessingSessions();
   const idleSessionIds = useIdleSessionIdSet();
@@ -103,8 +105,10 @@ function ChatInterface({
   } = useSessionProtectionActions();
 
   const sessionStore = useSessionStore();
-  const streamTimerRef = useRef<number | null>(null);
-  const accumulatedStreamRef = useRef('');
+  // Streamed text and its pending flush, keyed by session id: several
+  // sessions can be streaming at once and each writes its own transcript row.
+  const streamTimersRef = useRef(new Map<string, number>());
+  const accumulatedStreamsRef = useRef(new Map<string, string>());
   // When each session's `chat.subscribe` was last sent; idle acks older than
   // a later local request are discarded as stale.
   const statusCheckSentAtRef = useRef(new Map<string, number>());
@@ -113,12 +117,13 @@ function ChatInterface({
   // server replays only the events this client actually missed.
   const lastSeqRef = useRef(new Map<string, number>());
 
+  // Cancels the pending writes only. The text stays, because a session left
+  // mid-stream goes on streaming: its next delta, or its end, writes all of it.
   const resetStreamingState = useCallback(() => {
-    if (streamTimerRef.current) {
-      clearTimeout(streamTimerRef.current);
-      streamTimerRef.current = null;
+    for (const pendingFlush of streamTimersRef.current.values()) {
+      clearTimeout(pendingFlush);
     }
-    accumulatedStreamRef.current = '';
+    streamTimersRef.current.clear();
   }, []);
 
   const {
@@ -390,8 +395,8 @@ function ChatInterface({
     setTokenBudget,
     pendingPermissionRequests,
     setPendingPermissionRequests,
-    streamTimerRef,
-    accumulatedStreamRef,
+    streamTimersRef,
+    accumulatedStreamsRef,
     lastSeqRef,
     statusCheckSentAtRef,
     onSessionProcessing,

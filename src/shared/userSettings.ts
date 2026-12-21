@@ -34,6 +34,8 @@ export type UserPreferences = {
   messagesPerPage: number;
   /** Settings -> Agents -> Claude Code -> Sessions: lets the VS Code Claude Code panel list Claude sessions started here; the server reads it as each run starts. */
   showSessionsInVsCode: boolean;
+  /** The font names the user typed for chat messages; empty means the default. */
+  chatFontFamily: string;
 };
 
 export type UserPreferenceKey = keyof UserPreferences;
@@ -78,6 +80,8 @@ const LEGACY_STORAGE_KEYS: Record<UserPreferenceKey, string> = {
   // Newer than the move to auth.db; there is nothing to migrate.
   messagesPerPage: '',
   showSessionsInVsCode: '',
+  // Unused: this preference was never kept in localStorage.
+  chatFontFamily: '',
 };
 
 const PREFERENCE_KEYS = Object.keys(LEGACY_STORAGE_KEYS) as UserPreferenceKey[];

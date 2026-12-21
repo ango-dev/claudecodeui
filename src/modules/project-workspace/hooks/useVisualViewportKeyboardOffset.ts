@@ -58,6 +58,41 @@ const getStandaloneScreenHeight = (): number | null => {
 };
 
 /**
+ * How long after a focus change the keyboard is read again. Focus moves before
+ * the keyboard has finished sliding, so the first reading is of a viewport that
+ * is still changing; the last delay outlasts the animation on iOS and Android.
+ */
+const KEYBOARD_SETTLE_DELAYS_MS = [250, 600];
+
+/** How often a shell placed above the keyboard checks that it is still there. */
+const KEYBOARD_RECHECK_INTERVAL_MS = 500;
+
+/** Input types that take no typed text, so focusing them raises no keyboard. */
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit',
+]);
+
+/**
+ * Whether the focused element can have a virtual keyboard under it. A frame
+ * counts, because what holds focus inside it cannot be seen from here.
+ */
+function canHoldKeyboard(element: Element | null): boolean {
+  // Focus inside a shadow tree is reported as its host.
+  let focused = element;
+  while (focused?.shadowRoot?.activeElement) {
+    focused = focused.shadowRoot.activeElement;
+  }
+  if (!focused) return false;
+
+  if (focused instanceof HTMLIFrameElement) return true;
+  if (focused instanceof HTMLTextAreaElement) return !focused.disabled;
+  if (focused instanceof HTMLInputElement) {
+    return !focused.disabled && !NON_TEXT_INPUT_TYPES.has(focused.type);
+  }
+  return focused instanceof HTMLElement && focused.isContentEditable;
+}
+
+/**
  * Places the workspace shell over what is actually on screen, through
  * `--app-offset-top` (in page coordinates) and `--app-height` on the shell
  * element itself (see ProjectWorkspaceShell, which is absolutely positioned
@@ -67,7 +102,9 @@ const getStandaloneScreenHeight = (): number | null => {
  * scrolls the page to keep the focused input in view, so lifting the shell by
  * the keyboard height on top of that pushed the whole app off the top of the
  * screen. With the keyboard down it fills the window, or the whole screen in
- * an iOS home-screen app.
+ * an iOS home-screen app. The keyboard counts as up only while something that
+ * can hold it has focus, and is read again after every focus change, because
+ * iOS does not report every time it goes away.
  *
  * The variables used to be written on <html>. Custom properties inherit, so
  * every change restyled every element of the app, and they change on each
@@ -83,13 +120,19 @@ export function useVisualViewportKeyboardOffset(shellRef: RefObject<HTMLElement>
       return undefined;
     }
     let keyboardWasOpen = false;
+    let openRecheckTimer: number | null = null;
+    let focusSettleTimers: number[] = [];
 
     const update = () => {
       const viewportHeight = visualViewport?.height ?? window.innerHeight;
       // A pinch zoom also shrinks the visual viewport; only an unzoomed one
       // that has lost this much height has a keyboard over it.
       const isZoomed = (visualViewport?.scale ?? 1) > 1.01;
-      const keyboardOpen = !isZoomed && window.innerHeight - viewportHeight >= MIN_KEYBOARD_HEIGHT_PX;
+      // Without a focused text field there is no keyboard, whatever the
+      // viewport last reported, so the shell is never left short over nothing.
+      const keyboardOpen = !isZoomed
+        && window.innerHeight - viewportHeight >= MIN_KEYBOARD_HEIGHT_PX
+        && canHoldKeyboard(document.activeElement);
 
       if (keyboardOpen) {
         shell.style.setProperty('--app-offset-top', `${visualViewport?.pageTop ?? window.scrollY}px`);
@@ -106,6 +149,31 @@ export function useVisualViewportKeyboardOffset(shellRef: RefObject<HTMLElement>
         shell.style.setProperty('--app-height', `${getStandaloneScreenHeight() ?? window.innerHeight}px`);
       }
       keyboardWasOpen = keyboardOpen;
+
+      // iOS does not always report the keyboard going away: sending a message
+      // hides it without a visualViewport resize, and a field that is disabled
+      // or removed while focused fires no focus event either. The viewport's
+      // values stay right when its events go missing, so a shell placed above
+      // the keyboard reads them again until it is back down. Nothing runs
+      // while the keyboard is closed.
+      if (keyboardOpen && openRecheckTimer === null) {
+        openRecheckTimer = window.setInterval(update, KEYBOARD_RECHECK_INTERVAL_MS);
+      } else if (!keyboardOpen && openRecheckTimer !== null) {
+        window.clearInterval(openRecheckTimer);
+        openRecheckTimer = null;
+      }
+    };
+
+    const updateAfterFocusChange = (event: FocusEvent) => {
+      // Focus going straight to another field keeps the keyboard up, and the
+      // `focusin` that follows reads it. Nothing has focus in between, and
+      // taking that for a closed keyboard would scroll the page back.
+      if (event.type === 'focusout' && event.relatedTarget instanceof Element && canHoldKeyboard(event.relatedTarget)) {
+        return;
+      }
+      update();
+      focusSettleTimers.forEach((timer) => window.clearTimeout(timer));
+      focusSettleTimers = KEYBOARD_SETTLE_DELAYS_MS.map((delay) => window.setTimeout(update, delay));
     };
 
     update();
@@ -118,14 +186,22 @@ export function useVisualViewportKeyboardOffset(shellRef: RefObject<HTMLElement>
     window.addEventListener('scroll', update);
     window.addEventListener('orientationchange', update);
     window.addEventListener('pageshow', update);
+    document.addEventListener('focusin', updateAfterFocusChange);
+    document.addEventListener('focusout', updateAfterFocusChange);
     return () => {
       window.clearTimeout(settleTimer);
+      focusSettleTimers.forEach((timer) => window.clearTimeout(timer));
+      if (openRecheckTimer !== null) {
+        window.clearInterval(openRecheckTimer);
+      }
       visualViewport?.removeEventListener('resize', update);
       visualViewport?.removeEventListener('scroll', update);
       window.removeEventListener('resize', update);
       window.removeEventListener('scroll', update);
       window.removeEventListener('orientationchange', update);
       window.removeEventListener('pageshow', update);
+      document.removeEventListener('focusin', updateAfterFocusChange);
+      document.removeEventListener('focusout', updateAfterFocusChange);
     };
   }, [shellRef]);
 }

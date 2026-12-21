@@ -14,6 +14,7 @@ import type { LLMProvider, NormalizedMessage } from '@/shared/types';
 import { sideQuestionStore } from '@/modules/chat/hooks/useSideQuestions';
 import { matchOptimisticUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
 import { parseToolPayload } from '@/modules/chat/utils/messageTransforms';
+import { serverNowIso } from '@/shared/serverClock';
 import {
   hasReachedCachedTailTimeBoundary,
   mergeLatestServerPage,
@@ -754,7 +755,9 @@ async function refreshLatestSlotFromServer(
  * The echo is stamped by the browser and every reply by the server, so a
  * device whose clock runs ahead of the server's drew the first reply above
  * the prompt — and, far enough ahead, the echo could not be matched to its
- * persisted copy and stayed as a second prompt below the reply. The turn
+ * persisted copy and stayed as a second prompt below the reply. The estimate
+ * the echo is stamped with (see `serverClock`) is missing until a subscribe
+ * was acknowledged, and off by however long that took to arrive. The turn
  * prompt is stamped just before the provider is asked for anything, so it is
  * the server's own time for the start of the turn. The echo keeps its place
  * and everything else (its attachments' local previews included).
@@ -1122,8 +1125,8 @@ export function useSessionStore() {
     sessionId: string,
     accumulatedText: string,
     msgProvider: LLMProvider,
-    // The server's stamp on the stream's first delta. The browser's clock is
-    // only a fallback: it can be seconds off the server's, which stamps every
+    // The server's stamp on the stream's first delta. Without one the row
+    // takes the browser's estimate of the server's clock, which stamps every
     // row around this one.
     startedAt?: string,
   ) => {
@@ -1132,7 +1135,7 @@ export function useSessionStore() {
     const msg: NormalizedMessage = {
       id: streamId,
       sessionId,
-      timestamp: startedAt && Number.isFinite(Date.parse(startedAt)) ? startedAt : new Date().toISOString(),
+      timestamp: startedAt && Number.isFinite(Date.parse(startedAt)) ? startedAt : serverNowIso(),
       provider: msgProvider,
       kind: 'stream_delta',
       content: accumulatedText,

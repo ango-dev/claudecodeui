@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import type { WebSocket } from 'ws';
 
 import { sessionsDb } from '@/modules/database/index.js';
+import { notifyRunFailed } from '@/modules/notifications/index.js';
 import {
   MAX_CONCURRENT_SIDE_QUESTIONS_PER_SESSION,
   providerCapabilitiesService,
@@ -34,7 +36,13 @@ import type {
   SideQuestionEvent,
   SideQuestionRuntime,
 } from '@/shared/types.js';
-import { AppError, assertEnabledProvider, parseIncomingJsonObject, SIDE_QUESTION_ID_PATTERN } from '@/shared/utils.js';
+import {
+  AppError,
+  assertEnabledProvider,
+  createNormalizedMessage,
+  parseIncomingJsonObject,
+  SIDE_QUESTION_ID_PATTERN,
+} from '@/shared/utils.js';
 
 /**
  * Trust boundary for client-supplied image attachments: chat.send options come
@@ -400,6 +408,49 @@ function announceTurnPrompt(
 }
 
 /**
+ * Returns the error to show when a turn's working directory is not a folder on
+ * this machine, or null when the turn can start there.
+ *
+ * Every runtime runs its CLI in that directory (as the spawn cwd, or through
+ * `--cd` for Codex), and none of them names the folder when it is missing.
+ * Node reports a missing spawn cwd as ENOENT, the same code as a missing
+ * executable, so the Claude SDK says "Claude Code native binary not found" (or
+ * "exists but failed to launch"). OpenCode shows "spawn opencode ENOENT", Codex
+ * "No such file or directory", and Cursor exits with no message at all. Users
+ * then reinstall a CLI that is fine. The real cause is a session whose folder
+ * only exists somewhere else (created inside WSL or on another computer) or
+ * that was moved or deleted, so that is what the error says.
+ *
+ * Synchronous on purpose, like the Shell tab's own project-path check: the
+ * runtime still starts in the same tick as before, so nothing that races a
+ * send (an abort, a second frame) sees a new window.
+ */
+function describeMissingWorkingDirectory(workingDirectory: unknown): string | null {
+  // Without a directory the runtimes fall back to the server's own cwd. Only
+  // an empty value counts, because that is the runtimes' own truthiness test.
+  if (typeof workingDirectory !== 'string' || !workingDirectory) {
+    return null;
+  }
+
+  try {
+    if (fs.statSync(workingDirectory).isDirectory()) {
+      return null;
+    }
+  } catch (error) {
+    // Only "nothing there" is diagnosed here; anything else (e.g. EACCES) is
+    // left for the runtime to report as it always has.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      return null;
+    }
+  }
+
+  return `Project folder "${workingDirectory}" was not found on this machine. The session may have been `
+    + 'created in WSL or on another computer, or the folder was moved or deleted. Restore the folder, '
+    + 'or continue the session where the folder exists.';
+}
+
+/**
  * Registers the run, announces its prompt, and hands the turn to the provider
  * runtime.
  *
@@ -460,6 +511,15 @@ async function dispatchRun(
     files: uniqueAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
   };
 
+  const turnPrompt = {
+    provider,
+    sessionId,
+    content: command,
+    attachments: uniqueAttachments,
+    clientMessageId: data.clientMessageId,
+    queuedMessageIds,
+  };
+
   // Right before the try, so every turn that is announced as started is also
   // announced as settled by the finally below.
   notifyTurnLifecycle('turnStarted', {
@@ -474,6 +534,32 @@ async function dispatchRun(
 
   let failure: string | null = null;
   try {
+    // Checked before `beforeRun` so an edit does not truncate or rewind a
+    // conversation whose turn cannot start. Reported the way a runtime reports
+    // its own failure: an error in the chat, plus the "run failed"
+    // notification, because a queued or scheduled turn often fails while
+    // nobody is watching. The `finally` below emits the terminal `complete`.
+    // `cwd || projectPath` is the directory Codex, Cursor and OpenCode pick.
+    const missingDirectoryError = describeMissingWorkingDirectory(runtimeOptions.cwd || runtimeOptions.projectPath);
+    if (missingDirectoryError) {
+      console.warn('[Chat] Working directory is missing; not starting the provider', { sessionId, provider });
+      // The error answers this prompt, and nothing else shows it to the other
+      // viewers or, for a queued message, drops its queue card. An edit's
+      // prompt stays out: its message was not replaced, so it is still there.
+      if (!beforeRun) {
+        announceTurnPrompt(run, turnPrompt);
+      }
+      run.writer.send(createNormalizedMessage({ kind: 'error', content: missingDirectoryError, sessionId, provider }));
+      notifyRunFailed({
+        userId,
+        provider,
+        sessionId,
+        sessionName: clientOptions.sessionSummary,
+        error: missingDirectoryError,
+      });
+      return { started: true, error: missingDirectoryError };
+    }
+
     // Record what this turn runs with so reopening the session later restores the
     // same model, reasoning effort and permission mode, and so the resume path
     // has a session-scoped model answer to use. A failed write only costs that
@@ -490,14 +576,7 @@ async function dispatchRun(
     await beforeRun?.(run);
     // After `beforeRun`: an edit's `history_truncated` has to reach the other
     // tabs first, or their truncation would cut the replacement too.
-    announceTurnPrompt(run, {
-      provider,
-      sessionId,
-      content: command,
-      attachments: uniqueAttachments,
-      clientMessageId: data.clientMessageId,
-      queuedMessageIds,
-    });
+    announceTurnPrompt(run, turnPrompt);
     await dependencies.runtime.run(provider, command, runtimeOptions, run.writer);
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);

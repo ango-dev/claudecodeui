@@ -226,7 +226,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
               {isPendingAnswer ? (
                 <Shimmer>{t('sideQuestion.pending')}</Shimmer>
               ) : (
-                <Markdown className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert">
+                <Markdown className="prose prose-sm prose-gray max-w-none font-chat dark:prose-invert">
                   {formattedMessageContent}
                 </Markdown>
               )}
@@ -247,7 +247,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   serif of replies; opaque, unlike theirs, so the aside's tint does not show through. */}
               <div
                 dir="auto"
-                className="max-w-[85%] break-words rounded-2xl rounded-br-md border border-border bg-muted px-3 py-2 text-sm text-foreground shadow-sm dark:bg-gray-800"
+                className="max-w-[85%] break-words rounded-2xl rounded-br-md border border-border bg-muted px-3 py-2 font-chat-own text-sm text-foreground shadow-sm dark:bg-gray-800"
               >
                 <UserMessageText content={String(message.content ?? '')} />
               </div>
@@ -316,7 +316,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             )}
             {userCopyContent.trim().length > 0 || (!message.images?.length && !message.files?.length) ? (
               <div className="group max-w-full rounded-2xl rounded-br-md border border-border/60 bg-muted/60 px-3 py-2 text-foreground shadow-sm dark:bg-gray-800/60 sm:px-4">
-                <div dir="auto" className="break-words font-serif text-sm">
+                <div dir="auto" className="break-words font-chat-own text-sm">
                   <UserMessageText content={String(message.content ?? '')} onQuoteClick={handleQuoteClick} />
                 </div>
                 <div className="mt-1 flex items-center justify-end gap-1 text-xs text-muted-foreground">
@@ -415,7 +415,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
               summary={t('chat:misc.compactionSummary', 'full summary')}
             >
               <div className="mt-1">
-                <Markdown className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert">
+                <Markdown className="prose prose-sm prose-gray max-w-none font-chat dark:prose-invert">
                   {message.compactSummary}
                 </Markdown>
               </div>
@@ -503,7 +503,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
               <>
                 <div className="flex flex-col">
                   <div className="flex flex-col">
-                    <Markdown className="prose prose-sm max-w-none font-serif dark:prose-invert">
+                    <Markdown className="prose prose-sm max-w-none font-chat dark:prose-invert">
                       {String(message.displayText || '')}
                     </Markdown>
                   </div>
@@ -565,7 +565,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
               <Reasoning defaultOpen={isExporting}>
                 <ReasoningTrigger />
                 <ReasoningContent>
-                  <Markdown className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert">
+                  <Markdown className="prose prose-sm prose-gray max-w-none font-chat dark:prose-invert">
                     {message.content}
                   </Markdown>
                   {!isExporting && (
@@ -633,7 +633,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                       isStreaming={Boolean(message.isStreaming)}
                       // Live text is revealed as it arrives; a document render shows it whole.
                       arrivalStamp={isExporting ? undefined : message.timestamp}
-                      className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert"
+                      className="prose prose-sm prose-gray max-w-none font-chat dark:prose-invert"
                     />
                   ) : (
                     <div className="whitespace-pre-wrap">

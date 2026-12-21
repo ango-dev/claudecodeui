@@ -11,7 +11,8 @@ type SwitchProps = {
 
 /**
  * The app's on/off switch. Used by the settings module's appearance, agents,
- * browser-use, tasks and voice tabs for boolean settings, and by the chat
+ * browser-use, notifications (keep-awake card), tasks and voice tabs for
+ * boolean settings, and by the chat
  * module's prompt-preset editor for "Available in all projects".
  */
 export function Switch({ checked, onChange, ariaLabel, disabled, ariaDescribedBy }: SwitchProps) {

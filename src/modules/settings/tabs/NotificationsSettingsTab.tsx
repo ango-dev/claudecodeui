@@ -7,8 +7,9 @@ import NotificationWebhookCard from '@/modules/settings/tabs/NotificationWebhook
 import { Button } from '@/shared/ui';
 import { useSetUiPreference, useUiPreferences } from '@/shared/context/UiPreferencesContext';
 import { speakNotificationText } from '@/shared/spokenSessionNames';
-import { playChatCompletionSound } from '@/shared/utils';
+import { IS_PLATFORM, playChatCompletionSound } from '@/shared/utils';
 import type { NotificationPreferencesState } from '@/shared/types';
+import KeepAwakeSettingsCard from '@/modules/settings/tabs/KeepAwakeSettingsCard';
 
 type NotificationsSettingsTabProps = {
   notificationPreferences: NotificationPreferencesState;
@@ -30,7 +31,7 @@ type NotificationsSettingsTabProps = {
   onDisableDesktopNotifications?: () => void;
 };
 
-/** Rendered by Settings for the "notifications" tab, covering notification channels and events. */
+/** Rendered by Settings for the "notifications" tab, covering notification channels, events and keeping the computer awake during runs. */
 export default function NotificationsSettingsTab({
   notificationPreferences,
   onNotificationPreferencesChange,
@@ -297,6 +298,9 @@ export default function NotificationsSettingsTab({
       <NotificationDiscordCard />
 
       <MemoryWatchdogCard />
+
+      {/* Hosted instances run in the cloud: there is no computer of the user's to keep awake. */}
+      {!IS_PLATFORM && <KeepAwakeSettingsCard />}
     </div>
   );
 }

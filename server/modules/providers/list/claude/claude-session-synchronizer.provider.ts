@@ -79,18 +79,9 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
         continue;
       }
 
-      const timestamps = await readFileTimestamps(filePath);
-      const rowSessionId = sessionsDb.createSession(
-        parsed.sessionId,
-        this.provider,
-        parsed.projectPath,
-        parsed.sessionName,
-        timestamps.createdAt,
-        timestamps.updatedAt,
-        filePath
-      );
-      this.recordName(rowSessionId, parsed);
-      processed += 1;
+      if (await this.indexSession(parsed, filePath)) {
+        processed += 1;
+      }
     }
 
     return processed;
@@ -113,7 +104,27 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
       return null;
     }
 
+    return this.indexSession(parsed, filePath);
+  }
+
+  /**
+   * Upserts the row of a parsed transcript and returns its session id.
+   *
+   * The chat may have been cleared, or renamed by the user, while the
+   * transcript was being read, so both are asked once more, with nothing
+   * awaited between the answers and the write. Returns null, writing no
+   * session, when it was cleared; keeps the user's name when it was renamed.
+   */
+  private async indexSession(transcript: ParsedSession, filePath: string): Promise<string | null> {
     const timestamps = await readFileTimestamps(filePath);
+    if (this.skipRetiredTranscript(transcript.sessionId, filePath)) {
+      return null;
+    }
+
+    const typedName = this.readUsersOwnName(transcript.sessionId);
+    const parsed = typedName === null
+      ? transcript
+      : { ...transcript, sessionName: typedName, nameIsAutomatic: false };
     const rowSessionId = sessionsDb.createSession(
       parsed.sessionId,
       this.provider,
@@ -125,6 +136,37 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
     );
     this.recordName(rowSessionId, parsed);
     return rowSessionId;
+  }
+
+  /**
+   * The name on a transcript's row when the row says the user typed it, else
+   * null (an automatic name, one of unknown origin, or no row yet).
+   */
+  private readUsersOwnName(providerSessionId: string): string | null {
+    const row = sessionsDb.getSessionByProviderSessionId(providerSessionId)
+      ?? sessionsDb.getSessionById(providerSessionId);
+    return row?.custom_name && row.custom_name !== UNTITLED_SESSION_NAME && row.custom_name_auto === 0
+      ? row.custom_name
+      : null;
+  }
+
+  /**
+   * Whether a session's context was cleared off this transcript.
+   *
+   * Such a transcript stays on disk as an earlier part of that conversation.
+   * Re-indexing it would list it as a session of its own — and for a session
+   * discovered from disk, whose app id is that transcript's id, it would hand
+   * the row back to the context the user cleared.
+   */
+  private skipRetiredTranscript(providerSessionId: string, filePath: string): boolean {
+    if (!sessionsDb.isProviderSessionSuperseded(providerSessionId, this.provider)) {
+      return false;
+    }
+
+    // Cleared before this file was ever indexed: its path is not on record
+    // yet, and the history reader needs it to show that part.
+    sessionsDb.recordSupersededTranscriptPath(providerSessionId, this.provider, filePath);
+    return true;
   }
 
   /**
@@ -153,15 +195,7 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
       return null;
     }
 
-    // A transcript a session's context was cleared off stays on disk as an
-    // earlier part of that conversation. Re-indexing it would list it as a
-    // session of its own — and for a session discovered from disk, whose app
-    // id is that transcript's id, it would hand the row back to the context
-    // the user cleared.
-    if (sessionsDb.isProviderSessionSuperseded(parsed.sessionId, this.provider)) {
-      // Cleared before this file was ever indexed: its path is not on record
-      // yet, and the history reader needs it to show that part.
-      sessionsDb.recordSupersededTranscriptPath(parsed.sessionId, this.provider, filePath);
+    if (this.skipRetiredTranscript(parsed.sessionId, filePath)) {
       return null;
     }
 

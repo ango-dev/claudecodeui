@@ -58,6 +58,11 @@ export default {
         sans: ['Geist', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', '"Helvetica Neue"', 'Arial', 'sans-serif'],
         serif: ['"Source Serif 4"', 'Georgia', 'Cambria', '"Times New Roman"', 'serif'],
         mono: ['"Geist Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', '"Liberation Mono"', 'monospace'],
+        // Chat messages. The variable carries the font the user chose in
+        // Settings (src/shared/chatFont.ts). Without one, the agent's messages
+        // are the serif stack and the user's own the sans.
+        chat: ['var(--chat-font-family, "Source Serif 4")', 'Georgia', 'Cambria', '"Times New Roman"', 'serif'],
+        'chat-own': ['var(--chat-font-family, Geist)', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', '"Helvetica Neue"', 'Arial', 'sans-serif'],
       },
       colors: {
         blue: clay,

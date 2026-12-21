@@ -68,8 +68,8 @@ function renderChat() {
     settleStoppedTools: () => {},
   } as unknown as SessionStore;
   const refs = {
-    streamTimerRef: { current: null },
-    accumulatedStreamRef: { current: '' },
+    streamTimersRef: { current: new Map() },
+    accumulatedStreamsRef: { current: new Map() },
     lastSeqRef: { current: new Map<string, number>() },
     statusCheckSentAtRef: { current: new Map<string, number>() },
   };

@@ -14,6 +14,7 @@ import { isScrollAtRest, usesScrollAnchorFallback, waitForScrollRest } from '@/m
 import { findSearchTargetIndex, hasCertainQuoteSource, resolveSearchWindowSize } from '@/modules/chat/utils/searchTargetLocator';
 import { readSelectedProvider } from '@/shared/selectedProvider';
 import { createLocalMessageId } from '@/shared/utils';
+import { toServerTimeMs } from '@/shared/serverClock';
 import type { SearchTarget } from '@/modules/chat/utils/searchTargetLocator';
 import { takePendingQuoteJump } from '@/modules/chat/utils/quoteReply';
 import { sideQuestionStore, useSideQuestions } from '@/modules/chat/hooks/useSideQuestions';
@@ -162,6 +163,22 @@ function captureScrollRestoreState(container: HTMLDivElement): ScrollRestoreStat
   };
 }
 
+/**
+ * The scroll state a prepend should restore, taken once the older page is in
+ * hand. The scroll that triggered the load keeps going while the request is in
+ * flight (momentum on a phone, a slow link anywhere); restoring what was
+ * captured when the request went out undid that scrolling (#1574). The page
+ * renders after this synchronous continuation, so the layout read here is
+ * still the one the reader sees. A Chat tab hidden meanwhile has no layout to
+ * read, so the request-time state stands in.
+ */
+function latestScrollRestoreState(
+  container: HTMLDivElement,
+  requestState: ScrollRestoreState,
+): ScrollRestoreState {
+  return container.getClientRects().length > 0 ? captureScrollRestoreState(container) : requestState;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Helper: Convert a ChatMessage to a NormalizedMessage for the store */
 /* ------------------------------------------------------------------ */
@@ -174,10 +191,15 @@ function chatMessageToNormalized(
   // A sent message's echo was given its id up front, so the run's turn-prompt
   // row (which repeats it) is recognised as this echo; anything else gets one.
   const id = msg.clientMessageId ?? createLocalMessageId();
+  // The composer stamps its rows with the browser's clock. They are sorted and
+  // matched against saved rows, which carry the server's, so the time is moved
+  // onto the server's timeline here, the one place every composer row passes.
+  // An estimate: a sent message's row takes the server's own time for it once
+  // the run's turn prompt arrives (see adoptTurnPromptTime in the store).
   const ts = msg.timestamp instanceof Date
-    ? msg.timestamp.toISOString()
+    ? new Date(toServerTimeMs(msg.timestamp.getTime())).toISOString()
     : typeof msg.timestamp === 'number'
-      ? new Date(msg.timestamp).toISOString()
+      ? new Date(toServerTimeMs(msg.timestamp)).toISOString()
       : String(msg.timestamp);
   const base = { id, sessionId, timestamp: ts, provider };
 
@@ -646,6 +668,7 @@ export function useChatSessionState({
 
       isLoadingMoreRef.current = true;
       setIsLoadingMoreMessages(true);
+      const requestScrollState = captureScrollRestoreState(container);
       const holdsPagesUntilRest = usesScrollAnchorFallback();
       if (holdsPagesUntilRest) {
         // The window starts wider than the first page, so without this the
@@ -701,10 +724,8 @@ export function useChatSessionState({
             return false;
           }
         }
-        // Captured now, not when the fetch began: the reader may have kept
-        // scrolling while it was in flight, and restoring the older position
-        // snapped them back.
-        pendingScrollRestoreRef.current = captureScrollRestoreState(container);
+        // Captured now, not when the fetch began (see latestScrollRestoreState).
+        pendingScrollRestoreRef.current = latestScrollRestoreState(container, requestScrollState);
         setVisibleMessageCount((prev) => (
           holdsPagesUntilRest
             // Everything loaded so far, plus the usual headroom so new live
@@ -1416,7 +1437,7 @@ export function useChatSessionState({
     }
 
     const container = scrollContainerRef.current;
-    const scrollRestoreState = container ? captureScrollRestoreState(container) : null;
+    const requestScrollState = container ? captureScrollRestoreState(container) : null;
     if (usesScrollAnchorFallback()) {
       // The window runs ahead of what is loaded; without this the first of the
       // older messages would all appear at once when they arrive.
@@ -1436,8 +1457,8 @@ export function useChatSessionState({
       if (currentSessionId !== requestSessionId) return;
 
       if (slot) {
-        if (scrollRestoreState) {
-          pendingScrollRestoreRef.current = scrollRestoreState;
+        if (container && requestScrollState) {
+          pendingScrollRestoreRef.current = latestScrollRestoreState(container, requestScrollState);
         }
 
         setHasMoreMessages(false);

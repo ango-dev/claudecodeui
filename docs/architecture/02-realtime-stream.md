@@ -59,10 +59,9 @@ it.
    from them. `complete` triggers a REST refresh of the persisted tail; the live copy of
    the reply survives until the persisted copy demonstrably supersedes it. Details in
    [the message store](./04-message-store-and-lazy-loading.md).
-8. **The delta buffer belongs to the chat pane, not to a session.** There is one
-   `accumulatedStreamRef` and one `streamTimerRef` for the whole `ChatInterface`. Two
-   sessions streaming at once share them. This is a real limitation, not a subtlety —
-   see [Cross-session behaviour](#cross-session-behaviour).
+8. **The delta buffer is per session.** `accumulatedStreamsRef` and `streamTimersRef` are
+   maps keyed by session id, so sessions streaming at once never share text — see
+   [Cross-session behaviour](#cross-session-behaviour).
 
 ## The pieces
 
@@ -70,7 +69,7 @@ it.
 | --- | --- |
 | `src/shared/context/WebSocketContext.tsx` | The one socket. Parses each frame and calls every registered listener synchronously. Synthesises the client-only `websocket_reconnected` frame on a re-open, and retries a dropped socket after 3 s. |
 | `src/modules/chat/hooks/useChatRealtimeHandlers.ts` | The whole client-side protocol. One switch on `kind`; the streaming buffer; the `seq` bookkeeping. |
-| `src/modules/chat/ChatInterface.tsx` | Owns the four refs the handler mutates — `accumulatedStreamRef`, `streamTimerRef`, `lastSeqRef`, `statusCheckSentAtRef` — and clears the first two on unmount. |
+| `src/modules/chat/ChatInterface.tsx` | Owns the four refs the handler mutates — `accumulatedStreamsRef`, `streamTimersRef`, `lastSeqRef`, `statusCheckSentAtRef` — and cancels the pending timers on a session switch and on unmount. |
 | `src/modules/chat/hooks/useSessionStore.ts` | Per-session slots. `appendRealtime`, `updateStreaming`, `finalizeStreaming`, `truncateAt`, and the merge of live and persisted rows. |
 | `src/modules/chat/hooks/useChatMessages.ts` | `normalizedToChatMessages` — the projection from store records to UI objects. Pairs `tool_use` with `tool_result`, folds subagent rows into their container, and memoises through a `WeakMap`. |
 | `src/modules/chat/hooks/useChatSessionState.ts` | Sends `chat.subscribe` on session open and on reconnect, owns `requestLatestMessages` and `resetStreamingState`, and memoises `chatMessages`. |
@@ -170,10 +169,11 @@ SDK wraps partial events as `{ type: 'stream_event', event: … }`, a shape the 
 not match. What arrives live is one complete `text` row per assistant message, so a long
 Claude reply appears in whole paragraphs, not character by character.
 
-**Cursor emits `stream_delta` and never `stream_end`.** There is no `stream_end` anywhere
-under `list/cursor/`. On Cursor the streaming placeholder is only ever finalised by the
-defensive flush inside the `complete` branch. That is not a bug, but it means any change
-that makes finalisation depend on `stream_end` breaks Cursor silently.
+**Cursor emits `stream_end` only at a tool call.** It never says where a message ends, so
+its runtime closes the open message when a tool call arrives, and the last one is
+finalised by the flush inside the `complete` branch. The client also ends an open stream
+itself when a new main-thread tool call or thought arrives, for a provider that closes
+nothing.
 
 `task_notification` is in the kind union but has no live producer. It reaches the
 transcript two other ways: `codex-sessions.provider.ts` builds it when reading history,
@@ -237,7 +237,8 @@ emitted in buffer order.
 A provider that streams emits deltas far faster than a transcript can usefully re-render.
 The handler's answer is a leading-edge-armed, trailing-edge-fired timer:
 
-- The **first** delta appends to `accumulatedStreamRef` and arms a 100 ms `setTimeout`.
+- The **first** delta starts the session's entry in `accumulatedStreamsRef` and arms a
+  `setTimeout`: 100 ms for the open session, 500 ms for one that is not on screen.
 - Every delta inside that window only appends to the ref. The timer is not re-armed and
   not extended.
 - When it fires, it clears itself and calls `updateStreaming(sid, wholeAccumulatedText)`.
@@ -419,24 +420,13 @@ kinds are among the five that are never persisted as rows. The rules:
 
 ## Cross-session behaviour
 
-The store is session-keyed and correct for any number of sessions. The streaming buffer is
-not, and this is the sharpest edge in the subsystem.
+The store is session-keyed and correct for any number of sessions, and so is the streaming
+buffer. A delta is added to its own session's entry in `accumulatedStreamsRef`, whichever
+session is on screen, and flushed into that session's single `__streaming_<sid>` row.
 
-`accumulatedStreamRef` and `streamTimerRef` are single refs on `ChatInterface`. When a
-delta arrives:
-
-- It is appended to that one ref, **whatever session it belongs to.**
-- The timer, if not already armed, is armed with a closure over *that* frame's session id.
-  The flush writes the ref's entire contents to *that* session.
-- Additionally, if the frame's session is **not** the one on screen, the raw delta is
-  appended to that session's slot as its own row.
-
-So two sessions streaming at once share one buffer, and the background session's prose can
-be published into the foreground session's placeholder. Nothing repairs this except a
-session switch, which calls `resetStreamingState` and clears both refs. The background
-session, meanwhile, accumulates one store row per delta rather than one coalesced row;
-those rows only disappear on a server refresh whose persisted assistant text matches them
-exactly, and they count against the 500-row realtime cap.
+A session switch calls `resetStreamingState`, which cancels the pending timers but keeps
+the text: a session left mid-stream goes on streaming, and its next delta or its end writes
+the whole reply, so one opened or left halfway keeps its beginning.
 
 Everything else is per-session and behaves: `lastSeqRef` and `statusCheckSentAtRef` are
 `Map`s keyed by session id, the busy map is keyed by session id, the token counter is

@@ -39,7 +39,7 @@ import { taskmasterRoutes } from './modules/taskmaster/index.js';
 import { agentQuestionsMcpRoutes } from './modules/agent-questions/index.js';
 import { commandsRoutes } from './modules/commands/index.js';
 import { settingsRoutes } from './modules/settings/index.js';
-import { createSystemModule } from './modules/system/index.js';
+import { createSystemModule, keepAwakeService } from './modules/system/index.js';
 import { createAgentModule } from './modules/agent/index.js';
 import projectModuleRoutes from './modules/projects/projects.routes.js';
 import notificationRoutes from './modules/notifications/notifications.routes.js';
@@ -482,6 +482,10 @@ async function startServer() {
         const interruptedRuns = collectInterruptedRuns();
         initializeInFlightRunTracking(providerRuntimeService);
 
+        // Reads the saved "keep this computer awake while agents work" choice
+        // before any run can start.
+        keepAwakeService.initialize();
+
         // Configure Web Push (VAPID keys)
         configureWebPush();
 
@@ -558,6 +562,7 @@ async function startServer() {
             // A user's stop deletes its row; this must not look like one.
             markServerShuttingDown();
             closeMemoryWatchdog();
+            keepAwakeService.shutdown();
             try {
                 await browserUseService.stopAllSessions();
             } catch (err) {

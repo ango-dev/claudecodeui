@@ -11,6 +11,7 @@ import { LanguageSelector } from '@/modules/i18n';
 import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsRow from '@/modules/settings/SettingsRow';
 import SettingsSection from '@/modules/settings/SettingsSection';
+import ChatFontSettingsRow from '@/modules/settings/tabs/ChatFontSettingsRow';
 import { Switch } from '@/shared/ui';
 
 /** The display and input toggles that used to live in the Quick Settings drawer. */
@@ -110,6 +111,7 @@ export default function AppearanceSettingsTab({
 
       <SettingsSection title={t('appearanceSettings.chat.title')}>
         <SettingsCard divided>
+          <ChatFontSettingsRow />
           {CHAT_TOGGLES.map(({ key, labelKey, descriptionKey }) => (
             <SettingsRow
               key={key}
