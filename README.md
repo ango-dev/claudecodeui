@@ -305,6 +305,8 @@ If it was needrestart, stop it restarting CloudCLI automatically by creating `/e
 
 **3. A Claude session stopped waiting for its own background work.** After a turn ends, CloudCLI keeps the Claude process open while background work it started is still going. Background tasks Claude reports as running, such as subagents and backgrounded shell commands, are waited for however long they take. Work Claude does not report on (`Monitor`, `ScheduleWakeup`, `CronCreate`) is given up after 6 hours with no activity, and the chat says so when that happens. To change that limit, set `CLAUDE_BG_WAIT_CEILING_MS` in CloudCLI's environment, in milliseconds (`0` means no limit), and restart CloudCLI.
 
+After a restart, interrupted sessions resume by themselves (Settings → Appearance → Chat). They, and any queued or scheduled messages, first wait until the network is up, so a router or DNS server that boots more slowly than this machine after a power cut does not cost you the run.
+
 Use the unit name your service actually has in place of `cloudcli` above.
 
 </details>

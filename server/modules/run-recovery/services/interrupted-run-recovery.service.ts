@@ -38,6 +38,21 @@ const RESUME_STAGGER_MS = 10_000;
 /** The `session_notices.kind` of a restart notice; its `detail` is a SessionRestartNotice. */
 const RESTART_NOTICE_KIND = 'restart';
 
+/**
+ * Sessions still waiting for their resume turn: until the network is up, then
+ * for their place in the stagger. Kept so that a message queued in one of them
+ * goes after the resume, not in place of it.
+ */
+const sessionsAwaitingResume = new Set<string>();
+
+/**
+ * Whether a session's interrupted turn is still to be resumed. Used by the
+ * scheduled-message dispatcher, which leaves its queue alone until then.
+ */
+export function isAwaitingResume(sessionId: string): boolean {
+  return sessionsAwaitingResume.has(sessionId);
+}
+
 /** What happened to one interrupted session; returned for tests and logging. */
 type InterruptedRunOutcome = {
   sessionId: string;
@@ -54,6 +69,8 @@ type RecoveryOptions = {
   now?: () => Date;
   /** Stops what the previous process left running for these sessions; tests pass a recorder. */
   stopLeftovers?: (sessionIds: string[]) => Promise<unknown>;
+  /** Settles once a turn can reach its agent's service (see waitForAgentNetwork). */
+  networkReady?: Promise<void>;
 };
 
 const defaultWait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
@@ -246,8 +263,8 @@ export function collectInterruptedRuns(): InFlightRunRow[] {
  * Sessions that are not resumed — the setting is off, their agent is not
  * available, or they were resumed less than CRASH_LOOP_WINDOW_MS before this
  * restart — get their notice at once and lose their row. Resumes go one at a
- * time, `staggerMs` apart, and stop if the server starts shutting down (the
- * rest keep their rows for the next boot).
+ * time, `staggerMs` apart, once `networkReady` settles, and stop if the server
+ * starts shutting down (the rest keep their rows for the next boot).
  *
  * Used by the server composition root once the server is listening.
  */
@@ -259,6 +276,7 @@ export async function recoverInterruptedRuns(
     wait = defaultWait,
     now = () => new Date(),
     stopLeftovers = stopLeftoverSessionProcesses,
+    networkReady,
   }: RecoveryOptions,
 ): Promise<InterruptedRunOutcome[]> {
   if (interruptedRuns.length === 0) {
@@ -289,18 +307,31 @@ export async function recoverInterruptedRuns(
     }
   }
 
-  for (const [index, row] of toResume.entries()) {
-    if (index > 0) {
-      await wait(staggerMs);
+  for (const row of toResume) {
+    sessionsAwaitingResume.add(row.session_id);
+  }
+  try {
+    // With nothing to resume too: the notification below needs it as well.
+    await networkReady;
+    for (const [index, row] of toResume.entries()) {
+      if (index > 0) {
+        await wait(staggerMs);
+      }
+      if (isServerShuttingDown()) {
+        return outcomes;
+      }
+      try {
+        outcomes.push(await resumeInterruptedRun(row, runtime, now));
+      } catch (error) {
+        console.error(`[RunRecovery] Resuming session ${row.session_id} failed:`, error);
+        outcomes.push(leaveStopped(row, 'failed', now()));
+      } finally {
+        sessionsAwaitingResume.delete(row.session_id);
+      }
     }
-    if (isServerShuttingDown()) {
-      return outcomes;
-    }
-    try {
-      outcomes.push(await resumeInterruptedRun(row, runtime, now));
-    } catch (error) {
-      console.error(`[RunRecovery] Resuming session ${row.session_id} failed:`, error);
-      outcomes.push(leaveStopped(row, 'failed', now()));
+  } finally {
+    for (const row of toResume) {
+      sessionsAwaitingResume.delete(row.session_id);
     }
   }
 

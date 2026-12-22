@@ -1,6 +1,7 @@
 import { customCommandsService } from '@/modules/commands/index.js';
 import { scheduledMessagesDb, sessionDraftsDb, sessionsDb } from '@/modules/database/index.js';
 import type { QueuedSessionMessageRecord, ScheduledMessageRow } from '@/modules/database/index.js';
+import { isAwaitingResume } from '@/modules/run-recovery/index.js';
 import { announceScheduledMessagesChanged } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
 import { isQueuedMessageCombiningEnabled } from '@/modules/settings/index.js';
 import {
@@ -225,14 +226,15 @@ async function sendClaimedQueuedTurn(
  * It also waits while a scheduled send for the session is going (see
  * sessionsSending): that send can still be starting (aborting the run it
  * interrupts), or between the turns of its due backlog, and its next row would
- * interrupt a queued turn started in that gap.
+ * interrupt a queued turn started in that gap. And it waits for the resume of
+ * a turn a restart cut off (see isAwaitingResume), which it was queued behind.
  */
 async function isSessionBusy(
   sessionId: string,
   turn: QueuedChatMessage | null,
   runtime: ProviderRuntimeGateway,
 ): Promise<boolean> {
-  if (chatRunRegistry.isProcessing(sessionId) || sessionsSending.has(sessionId)) {
+  if (chatRunRegistry.isProcessing(sessionId) || sessionsSending.has(sessionId) || isAwaitingResume(sessionId)) {
     return true;
   }
   // Malformed entries are claimed only to be dropped; they send nothing.

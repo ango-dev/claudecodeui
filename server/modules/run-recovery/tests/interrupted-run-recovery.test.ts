@@ -9,6 +9,7 @@ import {
   inFlightRunsDb,
   initializeDatabase,
   notificationPreferencesDb,
+  sessionDraftsDb,
   sessionNoticesDb,
   sessionsDb,
   userDb,
@@ -18,6 +19,7 @@ import { registerDesktopNotificationClient, unregisterDesktopNotificationClient 
 import {
   collectInterruptedRuns,
   initializeInFlightRunTracking,
+  isAwaitingResume,
   markServerShuttingDown,
   recoverInterruptedRuns,
 } from '@/modules/run-recovery/index.js';
@@ -25,6 +27,7 @@ import {
   CRASH_LOOP_WINDOW_MS,
   RESUME_PROMPT,
 } from '@/modules/run-recovery/services/interrupted-run-recovery.service.js';
+import { closeScheduledMessageDispatcher, initializeScheduledMessageDispatcher } from '@/modules/scheduled-messages/index.js';
 import { chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
 
 /**
@@ -147,6 +150,14 @@ function noticesOf(sessionId: string): unknown[] {
 
 const noWait = async () => {};
 
+async function waitUntil(condition: () => boolean): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!condition() && Date.now() < deadline) {
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+  }
+  assert.ok(condition());
+}
+
 test('with the setting on, an interrupted session is told and resumed with its own settings', async () => {
   await withRecovery(async (harness) => {
     leaveInterrupted(harness, 'alpha', { name: 'Alpha' });
@@ -244,6 +255,46 @@ test('resumes go one at a time, a stagger apart, oldest first', async () => {
     assert.deepEqual(harness.runs.map((run) => run.options.sessionId), ['first', 'second', 'third']);
     // Never two at once: each wait comes after exactly one more resume started.
     assert.deepEqual(waits, [{ ms: 7_000, runsSoFar: 1 }, { ms: 7_000, runsSoFar: 2 }]);
+  });
+});
+
+test('resumes wait for the network, and a queued message in the session waits behind them', async () => {
+  await withRecovery(async (harness) => {
+    leaveInterrupted(harness, 'alpha');
+    sessionDraftsDb.appendQueuedMessage(harness.userId, 'alpha', { id: 'q1', content: 'then this', attachments: [] }, 10);
+    let networkUp = () => {};
+    const networkReady = new Promise<void>((resolve) => { networkUp = resolve; });
+
+    const recovery = recoverInterruptedRuns(collectInterruptedRuns(), { runtime: harness.runtime, wait: noWait, now: () => NOW, networkReady });
+    await waitUntil(() => isAwaitingResume('alpha'));
+    assert.equal(harness.runs.length, 0, 'no turn is started without a network');
+    assert.equal(inFlightRunsDb.get('alpha')?.run_id, 'old-run-alpha', 'a restart meanwhile still finds it interrupted');
+    // Its first pass sends what was queued when the server went down.
+    initializeScheduledMessageDispatcher(harness.runtime);
+    try {
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+      assert.equal(harness.runs.length, 0, 'the queued message does not take its place');
+
+      networkUp();
+      assert.deepEqual((await recovery).map((outcome) => outcome.notice), [{ outcome: 'resumed' }]);
+      assert.deepEqual(harness.runs.map((run) => run.command), [RESUME_PROMPT]);
+      assert.equal(isAwaitingResume('alpha'), false);
+    } finally {
+      closeScheduledMessageDispatcher();
+    }
+  });
+});
+
+test('a shutdown while waiting for the network keeps the session for the next boot', async () => {
+  await withRecovery(async (harness) => {
+    leaveInterrupted(harness, 'alpha');
+    const networkReady = Promise.resolve().then(() => markServerShuttingDown());
+
+    await recoverInterruptedRuns(collectInterruptedRuns(), { runtime: harness.runtime, wait: noWait, now: () => NOW, networkReady });
+
+    assert.equal(harness.runs.length, 0);
+    assert.equal(inFlightRunsDb.get('alpha')?.last_resumed_at, null);
+    assert.equal(isAwaitingResume('alpha'), false);
   });
 });
 

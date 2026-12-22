@@ -22,8 +22,10 @@ import { chatRunRegistry, createWebSocketServer } from '@/modules/websocket/inde
 import {
     collectInterruptedRuns,
     initializeInFlightRunTracking,
+    isServerShuttingDown,
     markServerShuttingDown,
     recoverInterruptedRuns,
+    waitForAgentNetwork,
 } from '@/modules/run-recovery/index.js';
 
 import { getConnectableHost } from '../shared/networkHosts.js';
@@ -533,15 +535,25 @@ async function startServer() {
 
             // Start watching the projects folder for changes
             await initializeSessionsWatcher();
+            // After a power cut this machine can be up before the network is,
+            // and a turn started too early fails for good. A person's own
+            // message is not held back: they see it fail and can try again.
+            const networkReady = waitForAgentNetwork().catch((error) => {
+                console.error('[RunRecovery] Could not check the network:', getErrorMessage(error));
+            });
             // Tells each session the restart cut off what happened and,
-            // unless the user turned it off, resumes it, one at a time. Before
-            // the dispatcher, so a queued message waits for the resumed turn.
-            void recoverInterruptedRuns(interruptedRuns, { runtime: providerRuntimeService }).catch((error) => {
+            // unless the user turned it off, resumes it, one at a time. A
+            // message queued in one of them waits for its resumed turn.
+            void recoverInterruptedRuns(interruptedRuns, { runtime: providerRuntimeService, networkReady }).catch((error) => {
                 console.error('[RunRecovery] Could not recover interrupted sessions:', getErrorMessage(error));
             });
             // Sends anything that came due while the server was not running,
             // then keeps polling.
-            initializeScheduledMessageDispatcher(providerRuntimeService);
+            void networkReady.then(() => {
+                if (!isServerShuttingDown()) {
+                    initializeScheduledMessageDispatcher(providerRuntimeService);
+                }
+            });
             // Warns, and at worst stops, the session process using the most
             // memory before the kernel's OOM killer picks a victim (Linux only).
             initializeMemoryWatchdog(providerRuntimeService);
