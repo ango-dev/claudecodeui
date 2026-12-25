@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import { pipeline } from 'node:stream';
 
 import express from 'express';
 
@@ -50,9 +51,16 @@ export function createPluginsRouter(service: ReturnType<typeof createPluginsServ
         hostname: '127.0.0.1', port, path: `/${wildcardPath(req)}${query}`, method: req.method, headers,
       }, (proxyResponse) => {
         res.writeHead(proxyResponse.statusCode ?? 502, proxyResponse.headers);
-        proxyResponse.pipe(res);
+        // Ends both sides when either does: a response the plugin breaks off
+        // must reach the client as broken, not leave it waiting.
+        pipeline(proxyResponse, res, () => {});
       });
-      proxyRequest.on('error', next);
+      // Tells the plugin when the client has gone (a cancelled download), also
+      // before it has answered, so it can stop the work and let go of its files.
+      res.on('close', () => proxyRequest.destroy());
+      proxyRequest.on('error', (error) => {
+        if (!res.headersSent && !res.destroyed) next(error);
+      });
       if (req.headers['content-length'] && req.body !== undefined) {
         const body = JSON.stringify(req.body);
         proxyRequest.setHeader('content-length', Buffer.byteLength(body));
