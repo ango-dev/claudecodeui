@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from "react";
-import { ChevronDown, Plus } from "lucide-react";
+import { CalendarClock, ChevronDown, Plus } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
 
 import type {
@@ -66,6 +66,8 @@ type ProviderSelectionEmptyStateProps = {
   isTaskMasterInstalled: boolean | null;
   onShowAllTasks?: (() => void) | null;
   setInput: React.Dispatch<React.SetStateAction<string>>;
+  /** Opens the schedule editor, to have the chat start later or again and again. */
+  onSchedule?: () => void;
 };
 
 function getModelConfig(
@@ -104,6 +106,7 @@ export default function ProviderSelectionEmptyState({
   isTaskMasterInstalled,
   onShowAllTasks,
   setInput,
+  onSchedule,
 }: ProviderSelectionEmptyStateProps) {
   const { t } = useTranslation("chat");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -346,6 +349,15 @@ export default function ProviderSelectionEmptyState({
               } as Partial<Record<LLMProvider, string>>
             )[provider]}
           </p>
+
+          {onSchedule && (
+            <div className="mt-3 flex justify-center">
+              <Button type="button" variant="ghost" size="sm" className="h-8 text-xs text-muted-foreground" onClick={onSchedule}>
+                <CalendarClock className="h-3.5 w-3.5" />
+                {t("chatSchedules.menu.start")}
+              </Button>
+            </div>
+          )}
 
           {/* A keyboard hint: left out on touch screens, which have no keyboard to press it on. */}
           <p className="mt-3 flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground/60 touch:hidden">

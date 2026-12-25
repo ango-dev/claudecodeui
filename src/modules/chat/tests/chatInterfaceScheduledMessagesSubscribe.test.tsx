@@ -4,6 +4,7 @@ import { act, render } from '@testing-library/react';
 import { test, vi } from 'vitest';
 
 import '@/modules/i18n';
+import { api } from '@/shared/api';
 import type { Project, ProjectSession, ServerEvent } from '@/shared/types';
 
 /**
@@ -16,7 +17,7 @@ import type { Project, ProjectSession, ServerEvent } from '@/shared/types';
  */
 
 const harness = vi.hoisted(() => ({
-  sessionId: 'session-a',
+  sessionId: 'session-a' as string | null,
   schedule: vi.fn(async () => true),
   onSchedule: undefined as ((date: Date) => Promise<void>) | undefined,
   // The websocket context's own function; ChatInterface must pass this one on, not a stand-in.
@@ -62,7 +63,7 @@ vi.mock('@/modules/chat/hooks/useChatSessionState', () => ({
 }));
 vi.mock('@/modules/chat/hooks/useChatRealtimeHandlers', () => ({ useChatRealtimeHandlers: () => {} }));
 vi.mock('@/modules/chat/hooks/useChatComposerState', () => ({
-  useChatComposerState: () => ({ input: 'for the routed chat', setInput: () => {}, textareaRef: { current: null },
+  useChatComposerState: () => ({ input: 'for the routed chat', setInput: () => {}, textareaRef: { current: null }, attachedFiles: [],
     submitDraftAction: (action: (text: string, details: { customCommand: string | null }) => Promise<boolean>) =>
       action('for the routed chat', { customCommand: null }),
   }),
@@ -80,7 +81,7 @@ vi.mock('@/modules/chat/modals/CommandResultModal', () => ({ default: () => null
 const { default: ChatInterface } = await import('@/modules/chat/ChatInterface');
 
 const project: Project = { projectId: 'p1', displayName: 'repo', fullPath: '/work/repo', path: '/work/repo' };
-const session: ProjectSession = { id: harness.sessionId, provider: 'claude' };
+const session: ProjectSession = { id: 'session-a', provider: 'claude' };
 
 test('ChatInterface gives useScheduledMessages the websocket subscribe, so the banner stays live', () => {
   render(
@@ -118,4 +119,20 @@ test('scheduling during a route switch cannot use the previous chat', async () =
   await act(async () => { await harness.onSchedule!(new Date('2030-01-01')); });
   assert.equal(harness.schedule.mock.calls.length, 1);
   assert.equal(harness.useScheduledMessages.mock.calls.at(-1)?.[0], 'session-b');
+});
+
+test('scheduling in a new chat has the server start that chat then', async () => {
+  harness.sessionId = null;
+  harness.schedule.mockClear();
+  const create = vi.spyOn(api.chatSchedules, 'create').mockResolvedValue(new Response('{"data":{}}', { status: 201 }));
+  vi.spyOn(api.chatSchedules, 'list').mockImplementation(async () => new Response('{"data":[]}'));
+  render(<ChatInterface isActive selectedProject={project} selectedSession={null} ws={null} sendMessage={() => {}} />);
+  await act(async () => { await harness.onSchedule!(new Date('2030-01-01')); });
+  assert.equal(harness.schedule.mock.calls.length, 0, 'there is no chat to send it to');
+  const body = create.mock.calls[0][0] as Record<string, unknown>;
+  assert.deepEqual(
+    [body.content, body.projectPath, body.sessionId, body.recurrence, body.startsAt],
+    ['for the routed chat', project.fullPath, null, null, '2030-01-01T00:00:00.000Z'],
+  );
+  vi.restoreAllMocks();
 });

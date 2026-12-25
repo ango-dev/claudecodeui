@@ -85,6 +85,47 @@ export type ProviderModelActions = {
 /** Identifies the workspace pane the user is looking at; plugin panes are namespaced by plugin id. */
 export type AppTab = 'chat' | 'files' | 'shell' | 'git' | 'tasks' | 'browser' | `plugin:${string}`;
 
+/**
+ * How a scheduled chat repeats. Times (`HH:MM`) are wall-clock times in the
+ * schedule's own time zone; days of the week count from Sunday (0).
+ */
+export type ChatScheduleRecurrence =
+  | { kind: 'hours'; every: number }
+  | { kind: 'week'; days: number[]; time: string }
+  | { kind: 'month'; day: number; time: string };
+
+/** A prompt the server runs later, once or again and again (`/api/chat-schedules`). */
+export type ChatSchedule = {
+  id: string;
+  /** What the user called it; empty shows the prompt instead. */
+  name: string;
+  content: string;
+  /** As on ScheduledMessage: the custom command `content` invokes. */
+  customCommand: string | null;
+  provider: LLMProvider;
+  projectPath: string;
+  /** The chat its runs continue; null when each run starts a new one. */
+  sessionId: string | null;
+  options: { model?: string; effort?: string; permissionMode?: string };
+  /** Null to run once. */
+  recurrence: ChatScheduleRecurrence | null;
+  timeZone: string;
+  /** ISO instant; null for a one-time schedule that has run. */
+  nextRunAt: string | null;
+  paused: boolean;
+  lastRunAt: string | null;
+  /** The chat the last run went to. */
+  lastSessionId: string | null;
+  /** Why the last run did not go; null when it did. */
+  lastError: string | null;
+};
+
+/** What creating or saving a schedule sends. `startsAt` (ISO) is the one run, or the first of an hourly rhythm. */
+export type ChatScheduleDraft = Pick<
+  ChatSchedule,
+  'name' | 'content' | 'customCommand' | 'provider' | 'projectPath' | 'sessionId' | 'options' | 'recurrence'
+> & { startsAt: string | null };
+
 /** A message queued to be sent to a session at a future time. */
 export type ScheduledMessage = {
   id: string;

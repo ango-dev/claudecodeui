@@ -18,7 +18,7 @@ const harness = vi.hoisted(() => ({
   onFork: undefined as ((message: ChatMessage) => void) | undefined,
 }));
 
-vi.mock('@/shared/api', () => ({ api: { forkSession: harness.forkSession } }));
+vi.mock('@/shared/api', () => ({ api: { forkSession: harness.forkSession, chatSchedules: { list: async () => new Response('{"data":[]}') } } }));
 vi.mock('@/modules/chat/composer/useScheduledMessages', () => ({
   useScheduledMessages: () => ({ scheduledMessages: [], schedule: async () => true, cancel: async () => false }),
 }));
@@ -53,7 +53,7 @@ vi.mock('@/modules/chat/hooks/useChatSessionState', () => ({
 }));
 vi.mock('@/modules/chat/hooks/useChatRealtimeHandlers', () => ({ useChatRealtimeHandlers: () => {} }));
 vi.mock('@/modules/chat/hooks/useChatComposerState', () => ({
-  useChatComposerState: () => ({ input: '', setInput: () => {}, textareaRef: { current: null } }),
+  useChatComposerState: () => ({ input: '', setInput: () => {}, textareaRef: { current: null }, attachedFiles: [] }),
 }));
 vi.mock('@/modules/chat/hooks/useSessionStore', () => ({ useSessionStore: () => ({}) }));
 vi.mock('@/modules/chat/transcript/ChatMessagesPane', () => ({

@@ -124,6 +124,42 @@ CREATE TABLE IF NOT EXISTS scheduled_messages (
 );
 `;
 
+export const CHAT_SCHEDULES_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS chat_schedules (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    -- What the user called it; '' shows the prompt instead.
+    name TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    -- As on scheduled_messages: expanded from its file at each run.
+    custom_command TEXT,
+    provider TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    -- The chat each run continues, or NULL to start a new chat each time.
+    -- A deleted chat takes its schedules along.
+    session_id TEXT,
+    -- Composer preferences (model, effort, permission mode) when it was saved.
+    options TEXT NOT NULL DEFAULT '{}',
+    -- JSON (see ChatScheduleRecurrence), or NULL to run once.
+    recurrence TEXT,
+    -- IANA zone the times of day in recurrence are in, so 09:00 stays 09:00
+    -- through daylight-saving changes, wherever the server is.
+    time_zone TEXT NOT NULL,
+    -- UTC instant of the next run; NULL once a one-time schedule has run.
+    next_run_at DATETIME,
+    paused INTEGER NOT NULL DEFAULT 0,
+    last_run_at DATETIME,
+    -- The chat the last run went to, to open it from the list.
+    last_session_id TEXT,
+    -- Why the last run did not go, or NULL when it did.
+    last_error TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+);
+`;
+
 export const SESSIONS_TABLE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT NOT NULL,

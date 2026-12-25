@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Clock } from 'lucide-react';
+import { CalendarClock, Clock, Repeat } from 'lucide-react';
 
 import { cn } from '@/shared/utils';
 import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
@@ -13,8 +13,16 @@ import {
 } from '@/modules/chat/composer/ComposerMenuPrimitives';
 
 type ScheduleMessagePopoverProps = {
-  disabled: boolean;
+  /** Whether there is a message to schedule; without one only the list is on offer. */
+  hasMessage: boolean;
+  /** A chat that has not started yet: what is scheduled is its start. */
+  isNewChat: boolean;
   onSchedule: (scheduledFor: Date) => void;
+  /** Opens the editor with the message, for a repeat or another chat. */
+  onScheduleRepeat: () => void;
+  onShowSchedules: () => void;
+  /** The user's scheduled chats, in every project. */
+  scheduleCount: number;
 };
 
 /** Offsets people actually mean when they say "later". */
@@ -39,9 +47,16 @@ function toLocalInputValue(date: Date): string {
 
 /**
  * Rendered by chat's ChatComposer beside the send button so the message in the
- * box can be sent later instead of now.
+ * box can be sent later instead of now, or again and again.
  */
-export function ScheduleMessagePopover({ disabled, onSchedule }: ScheduleMessagePopoverProps) {
+export function ScheduleMessagePopover({
+  hasMessage,
+  isNewChat,
+  onSchedule,
+  onScheduleRepeat,
+  onShowSchedules,
+  scheduleCount,
+}: ScheduleMessagePopoverProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
   const close = useCallback(() => setIsOpen(false), []);
@@ -58,14 +73,17 @@ export function ScheduleMessagePopover({ disabled, onSchedule }: ScheduleMessage
     setIsOpen(false);
   };
 
-  const ariaLabel = t('schedule.trigger');
+  const ariaLabel = t(hasMessage ? 'schedule.trigger' : 'chatSchedules.menu.trigger');
+  const leave = (action: () => void) => {
+    setIsOpen(false);
+    action();
+  };
 
   return (
     <>
       <button
         ref={triggerRef}
         type="button"
-        disabled={disabled}
         onClick={() => {
           updateAnchor();
           setIsOpen((current) => !current);
@@ -76,7 +94,7 @@ export function ScheduleMessagePopover({ disabled, onSchedule }: ScheduleMessage
         title={ariaLabel}
         className={cn(
           'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors',
-          disabled ? 'cursor-not-allowed opacity-40' : 'hover:bg-accent hover:text-foreground',
+          'hover:bg-accent hover:text-foreground',
           isOpen && 'text-foreground',
         )}
       >
@@ -85,8 +103,9 @@ export function ScheduleMessagePopover({ disabled, onSchedule }: ScheduleMessage
 
       {isOpen && anchor && createPortal(
         <ComposerMenuSurface anchor={anchor} menuRef={menuRef} ariaLabel={ariaLabel}>
-          <ComposerMenuHeading>{t('schedule.heading')}</ComposerMenuHeading>
-          {QUICK_OFFSETS_MINUTES.map((minutes) => (
+          <ComposerMenuHeading>{t(isNewChat ? 'chatSchedules.menu.newChatHeading' : 'chatSchedules.menu.heading')}</ComposerMenuHeading>
+          {!hasMessage && <p className="px-2.5 pb-1.5 text-xs text-muted-foreground">{t('chatSchedules.menu.needsText')}</p>}
+          {hasMessage && QUICK_OFFSETS_MINUTES.map((minutes) => (
             <ComposerMenuItem
               key={minutes}
               label={t(`schedule.in.${minutes}`)}
@@ -99,8 +118,8 @@ export function ScheduleMessagePopover({ disabled, onSchedule }: ScheduleMessage
             />
           ))}
 
-          <ComposerMenuSeparator />
-          <div className="px-2.5 pb-1.5">
+          {hasMessage && <ComposerMenuSeparator />}
+          {hasMessage && <div className="px-2.5 pb-1.5">
             <label className="block text-[11px] font-medium text-muted-foreground" htmlFor="schedule-at">
               {t('schedule.customLabel')}
             </label>
@@ -121,7 +140,25 @@ export function ScheduleMessagePopover({ disabled, onSchedule }: ScheduleMessage
             >
               {t('schedule.confirm')}
             </button>
-          </div>
+          </div>}
+
+          <ComposerMenuSeparator />
+          <ComposerMenuItem
+            role="menuitem"
+            icon={<Repeat className="h-4 w-4" />}
+            label={t('chatSchedules.menu.repeat')}
+            isSelected={false}
+            onSelect={() => leave(onScheduleRepeat)}
+          />
+          {scheduleCount > 0 && (
+            <ComposerMenuItem
+              role="menuitem"
+              icon={<CalendarClock className="h-4 w-4" />}
+              label={t('chatSchedules.menu.all', { count: scheduleCount })}
+              isSelected={false}
+              onSelect={() => leave(onShowSchedules)}
+            />
+          )}
         </ComposerMenuSurface>,
         document.body,
       )}

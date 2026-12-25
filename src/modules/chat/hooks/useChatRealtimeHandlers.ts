@@ -422,6 +422,8 @@ export function useChatRealtimeHandlers({
         // Owned by useScheduledMessages, which reads the composer banner's
         // list again. Not a transcript row.
         case 'scheduled_messages_changed':
+        // Owned by useChatSchedules.
+        case 'chat_schedules_changed':
           return;
 
         default:

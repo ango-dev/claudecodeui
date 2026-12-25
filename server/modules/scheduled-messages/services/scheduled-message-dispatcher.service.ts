@@ -2,6 +2,7 @@ import { customCommandsService } from '@/modules/commands/index.js';
 import { scheduledMessagesDb, sessionDraftsDb, sessionsDb } from '@/modules/database/index.js';
 import type { QueuedSessionMessageRecord, ScheduledMessageRow } from '@/modules/database/index.js';
 import { isAwaitingResume } from '@/modules/run-recovery/index.js';
+import { dispatchDueChatSchedules } from '@/modules/scheduled-messages/services/chat-schedules.service.js';
 import { announceScheduledMessagesChanged } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
 import { isQueuedMessageCombiningEnabled } from '@/modules/settings/index.js';
 import {
@@ -527,6 +528,10 @@ export function runDispatchPass(runtime: ProviderRuntimeGateway): Promise<void> 
     // the queued pass checks whether that session is busy.
     dispatchDueScheduledMessages(runtime).catch(logPassFailure),
     dispatchQueuedMessages(runtime).catch(logPassFailure),
+    dispatchDueChatSchedules(
+      runtime,
+      (sessionId) => { void dispatchQueuedMessages(runtime, sessionId).catch(logPassFailure); },
+    ).catch(logPassFailure),
   ]).then(() => undefined);
 }
 
@@ -587,6 +592,11 @@ export function initializeScheduledMessageDispatcher(runtime: ProviderRuntimeGat
 
   // Catch up on anything that came due while the server was not running.
   poll();
+}
+
+/** The runtime scheduled chats are started with, for "Run now"; null while the dispatcher is closed. Used by this module's chat-schedules routes. */
+export function getDispatcherRuntime(): ProviderRuntimeGateway | null {
+  return dispatcherRuntime;
 }
 
 /**

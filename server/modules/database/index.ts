@@ -40,3 +40,6 @@ export { userPreferencesDb } from '@/modules/database/repositories/user-preferen
 export { vapidKeysDb } from '@/modules/database/repositories/vapid-keys.js';
 export { scheduledMessagesDb } from './repositories/scheduled-messages.db.js';
 export type { ScheduledMessageRow, ScheduledMessageStatus } from './repositories/scheduled-messages.db.js';
+// chatSchedulesDb: used by Scheduled Messages to store repeating chats and one-time chats still to be started.
+export { chatSchedulesDb } from './repositories/chat-schedules.db.js';
+export type { ChatScheduleRow, ChatScheduleValues } from './repositories/chat-schedules.db.js';

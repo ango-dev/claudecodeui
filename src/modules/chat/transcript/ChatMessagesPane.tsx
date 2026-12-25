@@ -73,6 +73,8 @@ type ChatMessagesPaneProps = {
   isTaskMasterInstalled: boolean | null;
   onShowAllTasks?: (() => void) | null;
   setInput: Dispatch<SetStateAction<string>>;
+  /** Opens the schedule editor; offered on the new-chat screen. */
+  onSchedule?: () => void;
   isLoadingMoreMessages: boolean;
   hasMoreMessages: boolean;
   totalMessages: number;
@@ -196,6 +198,7 @@ function ChatMessagesPane({
   isTaskMasterInstalled,
   onShowAllTasks,
   setInput,
+  onSchedule,
   isLoadingMoreMessages,
   hasMoreMessages,
   totalMessages,
@@ -461,6 +464,7 @@ function ChatMessagesPane({
           isTaskMasterInstalled={isTaskMasterInstalled}
           onShowAllTasks={onShowAllTasks}
           setInput={setInput}
+          onSchedule={onSchedule}
         />
       ) : (
         <>

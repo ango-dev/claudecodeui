@@ -15,6 +15,7 @@ import {
   SESSION_DRAFTS_TABLE_SCHEMA_SQL,
   SESSION_NOTICES_TABLE_SCHEMA_SQL,
   SUPERSEDED_PROVIDER_SESSIONS_TABLE_SCHEMA_SQL,
+  CHAT_SCHEDULES_TABLE_SCHEMA_SQL,
   SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL,
   SESSIONS_TABLE_SCHEMA_SQL,
   SESSION_PINS_TABLE_SCHEMA_SQL,
@@ -649,6 +650,7 @@ export const runMigrations = (db: Database) => {
     db.exec(SESSION_PINS_TABLE_SCHEMA_SQL);
     ensureProjectsForSessionPaths(db);
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);
+    db.exec(CHAT_SCHEDULES_TABLE_SCHEMA_SQL);
     addScheduledMessageCustomCommandColumn(db);
     // Both reference sessions(session_id), so they follow the session-table repairs too.
     db.exec(IN_FLIGHT_RUNS_TABLE_SCHEMA_SQL);
@@ -663,6 +665,7 @@ export const runMigrations = (db: Database) => {
     db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_forked_from ON sessions(forked_from_session_id)');
     // The due-message poll runs on a timer; without this it table-scans.
     db.exec('CREATE INDEX IF NOT EXISTS idx_scheduled_messages_due ON scheduled_messages(status, scheduled_for)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_chat_schedules_due ON chat_schedules(paused, next_run_at)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_scheduled_messages_session ON scheduled_messages(session_id)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_is_archived ON sessions(isArchived)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_projects_is_starred ON projects(isStarred)');

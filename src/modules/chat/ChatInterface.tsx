@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownIcon } from 'lucide-react';
@@ -14,6 +14,7 @@ import { confirmDialog } from '@/shared/ui';
 import { readDraftText, writeDraftText } from '@/shared/chatDrafts';
 import type {
   ChatMessage,
+  ChatScheduleDraft,
   LLMProvider,
   Project,
   ProjectSession,
@@ -25,6 +26,10 @@ import { appendQuoteToDraft, buildQuoteBlock, setPendingQuoteJump } from '@/modu
 import { useChatFontFamily } from '@/modules/chat/hooks/useChatFontFamily';
 import { useChatProviderState } from '@/modules/chat/hooks/useChatProviderState';
 import { useScheduledMessages } from '@/modules/chat/composer/useScheduledMessages';
+import ChatScheduleDialog from '@/modules/chat/schedules/ChatScheduleDialog';
+import type { ChatScheduleView } from '@/modules/chat/schedules/ChatScheduleDialog';
+import ChatScheduleNotice from '@/modules/chat/schedules/ChatScheduleNotice';
+import { useChatSchedules } from '@/modules/chat/schedules/useChatSchedules';
 import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
 import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
@@ -567,24 +572,97 @@ function ChatInterface({
   const { scheduledMessages, schedule: scheduleMessage, cancel: cancelScheduledMessage } =
     useScheduledMessages(scheduledSessionId, subscribe);
 
+  // ── Scheduled chats ──
+  const chatSchedules = useChatSchedules(subscribe);
+  const [scheduleView, setScheduleView] = useState<ChatScheduleView | null>(null);
+  const isNewChat = !routeSessionId && !boundScheduleSessionId;
+  const scheduleProjectPath = selectedProject ? selectedProject.fullPath || selectedProject.path || '' : '';
+  // A schedule runs with what the composer is set to as it is written.
+  const createScheduleDraft = useCallback((): ChatScheduleDraft | null => (scheduleProjectPath ? {
+    name: '',
+    content: '',
+    customCommand: null,
+    provider,
+    projectPath: scheduleProjectPath,
+    sessionId: null,
+    options: { model: currentProviderModel, effort: currentProviderEffort, permissionMode },
+    recurrence: null,
+    startsAt: null,
+  } : null), [currentProviderEffort, currentProviderModel, permissionMode, provider, scheduleProjectPath]);
+  // Still to run in the open chat; in a new chat, those that start one in its project.
+  const schedulesHere = chatSchedules.schedules.filter(({ sessionId, projectPath, nextRunAt, paused }) => (
+    nextRunAt && !paused && (isNewChat ? !sessionId && projectPath === scheduleProjectPath : sessionId === scheduledSessionId)
+  ));
+  const describeScheduleSettings = ({ provider: scheduleProvider, options }: Pick<ChatScheduleDraft, 'provider' | 'options'>) => [
+    t(`messageTypes.${scheduleProvider}`, { defaultValue: 'Antigravity' }),
+    options.model && options.model !== 'default' ? options.model : null,
+    options.effort && options.effort !== 'default' ? options.effort : null,
+    options.permissionMode ? t(`codex.modes.${options.permissionMode}`, { defaultValue: options.permissionMode }) : null,
+  ].filter(Boolean).join(' · ');
+
   /**
    * Hands the composer's current text to the server to send later, and clears
-   * the box as a send would — the message has left the composer either way.
+   * the box as a send would — the message has left the composer either way. In
+   * a new chat the server starts the chat then: there is none to send to yet.
    */
+  const saveSchedule = chatSchedules.save;
   const handleScheduleMessage = useCallback(async (scheduledFor: Date) => {
-    if (!scheduledSessionId || (routeSessionId && routeSessionId !== scheduledSessionId)) return;
+    if (routeSessionId && routeSessionId !== scheduledSessionId) return;
     // A scheduled message is text only (attached files are not scheduled with
     // it, and the server stores and shows just its content), so the composer
     // hands over its pasted cards inline, ahead of the typed text. A custom
     // command is handed over as typed and named, for the server to expand
     // when it sends it.
-    await submitDraftAction(async (content, { customCommand }) => Boolean(await scheduleMessage({
-      content,
-      scheduledFor,
-      options: { model: currentProviderModel, effort: currentProviderEffort, permissionMode },
-      customCommand,
-    })));
-  }, [currentProviderEffort, currentProviderModel, permissionMode, routeSessionId, scheduledSessionId, scheduleMessage, submitDraftAction]);
+    await submitDraftAction(async (content, { customCommand }) => {
+      if (scheduledSessionId) {
+        return Boolean(await scheduleMessage({
+          content,
+          scheduledFor,
+          options: { model: currentProviderModel, effort: currentProviderEffort, permissionMode },
+          customCommand,
+        }));
+      }
+      const draft = createScheduleDraft();
+      if (!draft) return false;
+      try {
+        await saveSchedule({ ...draft, content, customCommand, startsAt: scheduledFor.toISOString() }, null);
+        return true;
+      } catch (error) {
+        addMessage({
+          type: 'error',
+          content: t('chatSchedules.form.failed', { reason: error instanceof Error ? error.message : String(error) }),
+          timestamp: new Date(),
+        });
+        return false;
+      }
+    });
+  }, [addMessage, createScheduleDraft, currentProviderEffort, currentProviderModel, permissionMode, routeSessionId, saveSchedule, scheduledSessionId, scheduleMessage, submitDraftAction, t]);
+
+  // Settles the message taken from the composer for the editor: true clears it there.
+  const settleScheduledDraftRef = useRef<((isSaved: boolean) => void) | null>(null);
+  const changeScheduleView = useCallback((view: ChatScheduleView | null) => {
+    if (view?.kind !== 'edit') {
+      settleScheduledDraftRef.current?.(false);
+      settleScheduledDraftRef.current = null;
+    }
+    setScheduleView(view);
+  }, []);
+  /** Opens the schedule editor with the composer's message, which stays in the composer until it is saved. */
+  const handleScheduleRepeat = useCallback(() => {
+    const draft = createScheduleDraft();
+    if (!draft) return;
+    const open = (content: string, customCommand: string | null, onSaved?: () => void) => setScheduleView({
+      kind: 'edit',
+      id: null,
+      draft: { ...draft, content, customCommand, recurrence: { kind: 'week', days: [0, 1, 2, 3, 4, 5, 6], time: '09:00' } },
+      onSaved,
+    });
+    open('', null);
+    void submitDraftAction((content, { customCommand }) => new Promise<boolean>((resolve) => {
+      settleScheduledDraftRef.current = resolve;
+      open(content, customCommand, () => resolve(true));
+    }));
+  }, [createScheduleDraft, submitDraftAction]);
 
   // A plan whose request is gone is answered with a new message. Leaving plan
   // mode first takes a render, so the message is sent once the mode reads right.
@@ -756,6 +834,7 @@ function ChatInterface({
               isTaskMasterInstalled={isTaskMasterInstalled}
               onShowAllTasks={onShowAllTasks}
               setInput={setInput}
+              onSchedule={handleScheduleRepeat}
               isLoadingMoreMessages={isLoadingMoreMessages}
               hasMoreMessages={hasMoreMessages}
               totalMessages={totalMessages}
@@ -837,6 +916,13 @@ function ChatInterface({
           scheduledMessages={scheduledMessages}
           onScheduleMessage={handleScheduleMessage}
           onCancelScheduledMessage={cancelScheduledMessage}
+          scheduleCount={chatSchedules.schedules.length}
+          scheduleNotice={schedulesHere.length > 0
+            ? <ChatScheduleNotice schedules={schedulesHere} onManage={() => changeScheduleView({ kind: 'list' })} />
+            : null}
+          isNewChat={isNewChat}
+          onScheduleRepeat={handleScheduleRepeat}
+          onShowSchedules={() => changeScheduleView({ kind: 'list' })}
           slashCommandsCount={slashCommandsCount}
           onSubmit={handleSubmit}
           isDragActive={isDragActive}
@@ -925,6 +1011,19 @@ function ChatInterface({
         activeProviderModel={currentProviderModel}
         savesPickOnSession={savesPickOnSession}
         onSelectProviderModel={selectProviderModel}
+      />
+      <ChatScheduleDialog
+        view={scheduleView}
+        onChangeView={changeScheduleView}
+        createDraft={createScheduleDraft}
+        actions={chatSchedules}
+        currentSessionId={scheduledSessionId}
+        hasAttachments={attachedFiles.length > 0}
+        describeSettings={describeScheduleSettings}
+        onOpenChat={(sessionId) => {
+          changeScheduleView(null);
+          onNavigateToSession?.(sessionId);
+        }}
       />
     </PermissionContext.Provider>
   );

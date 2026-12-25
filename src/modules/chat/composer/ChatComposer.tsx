@@ -104,6 +104,12 @@ type ChatComposerProps = {
   scheduledMessages: ScheduledMessage[];
   onScheduleMessage: (scheduledFor: Date) => void;
   onCancelScheduledMessage: (id: string) => void;
+  /** The scheduled chats of the user, for the clock menu; and what is still to run here, shown above the box. */
+  scheduleCount?: number;
+  scheduleNotice?: ReactNode;
+  isNewChat?: boolean;
+  onScheduleRepeat?: () => void;
+  onShowSchedules?: () => void;
   onEditQueuedDraft: (id: string) => void;
   onDeleteQueuedDraft: (id: string) => void;
   /** Queued follow-ups are sent together as one message, shown as one card, rather than one turn each. */
@@ -212,6 +218,11 @@ export default function ChatComposer({
   scheduledMessages,
   onScheduleMessage,
   onCancelScheduledMessage,
+  scheduleCount = 0,
+  scheduleNotice = null,
+  isNewChat = false,
+  onScheduleRepeat = () => undefined,
+  onShowSchedules = () => undefined,
   onEditQueuedDraft,
   onDeleteQueuedDraft,
   combineQueuedMessages,
@@ -339,7 +350,7 @@ export default function ChatComposer({
   const hasAttachedQueue = combineQueuedMessages && queuedDrafts.length > 0;
   const hasAttachedStack = pendingSteers.length > 0 || hasAttachedQueue;
   const hasQueuedStrip = !combineQueuedMessages && queuedDrafts.length > 0;
-  const stackTouchesActivityTab = hasActivityIndicator && scheduledMessages.length === 0 && !isEditingSentMessage && !hasQueuedStrip;
+  const stackTouchesActivityTab = hasActivityIndicator && scheduledMessages.length === 0 && !scheduleNotice && !isEditingSentMessage && !hasQueuedStrip;
 
   // Enter while a reply is running always adds another message to the queue;
   // combined, it joins the message already waiting there. It queues the same
@@ -491,6 +502,7 @@ export default function ChatComposer({
         scheduledMessages={scheduledMessages}
         onCancel={onCancelScheduledMessage}
       />
+      {scheduleNotice}
 
       {isEditingSentMessage && (
         <div
@@ -844,8 +856,12 @@ export default function ChatComposer({
             {exportControl}
 
             <ScheduleMessagePopover
-              disabled={!input.trim() && pastedTexts.length === 0}
+              hasMessage={Boolean(input.trim()) || pastedTexts.length > 0}
+              isNewChat={isNewChat}
               onSchedule={onScheduleMessage}
+              onScheduleRepeat={onScheduleRepeat}
+              onShowSchedules={onShowSchedules}
+              scheduleCount={scheduleCount}
             />
 
             <ComposerModelMenu

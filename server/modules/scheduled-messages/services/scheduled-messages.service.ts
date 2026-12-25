@@ -65,6 +65,28 @@ function refuseBuiltInCommand(content: string): void {
   }
 }
 
+/**
+ * Checks the text of something to be sent later, and the custom command it is
+ * marked with. Used here and by chat-schedules.service, so both refuse the same.
+ */
+export function readScheduledText(rawContent: unknown, rawCommand: unknown): { content: string; customCommand: string | null } {
+  const content = typeof rawContent === 'string' ? rawContent.trim() : '';
+  if (!content) {
+    throw new AppError('A scheduled message needs some text.', {
+      code: 'CONTENT_REQUIRED',
+      statusCode: 400,
+    });
+  }
+  if (content.length > MAX_CONTENT_LENGTH) {
+    throw new AppError('That message is too long to schedule.', {
+      code: 'CONTENT_TOO_LONG',
+      statusCode: 400,
+    });
+  }
+  refuseBuiltInCommand(content);
+  return { content, customCommand: readCustomCommand(typeof rawCommand === 'string' ? rawCommand : null, content) };
+}
+
 function readOptions(raw: string): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -148,22 +170,7 @@ export const scheduledMessagesService = {
     scheduledFor: string;
     customCommand?: string | null;
   }): ScheduledMessage {
-    const content = input.content.trim();
-    if (!content) {
-      throw new AppError('A scheduled message needs some text.', {
-        code: 'CONTENT_REQUIRED',
-        statusCode: 400,
-      });
-    }
-    if (content.length > MAX_CONTENT_LENGTH) {
-      throw new AppError('That message is too long to schedule.', {
-        code: 'CONTENT_TOO_LONG',
-        statusCode: 400,
-      });
-    }
-
-    refuseBuiltInCommand(content);
-    const customCommand = readCustomCommand(input.customCommand, content);
+    const { content, customCommand } = readScheduledText(input.content, input.customCommand);
 
     const scheduledFor = new Date(input.scheduledFor);
     if (Number.isNaN(scheduledFor.getTime())) {

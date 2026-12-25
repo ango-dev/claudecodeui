@@ -423,6 +423,17 @@ export const api = {
     cancel: (id: string) => del(`/api/scheduled-messages/${encodeURIComponent(id)}`),
   },
 
+  // Scheduled chats: prompts the server runs later, once or repeatedly, each
+  // in a new chat or in an existing one.
+  chatSchedules: {
+    list: () => get('/api/chat-schedules'),
+    create: (body: unknown) => post('/api/chat-schedules', body),
+    update: (id: string, body: unknown) => put(`/api/chat-schedules/${encodeURIComponent(id)}`, body),
+    setPaused: (id: string, paused: boolean) => put(`/api/chat-schedules/${encodeURIComponent(id)}/paused`, { paused }),
+    run: (id: string) => post(`/api/chat-schedules/${encodeURIComponent(id)}/run`),
+    remove: (id: string) => del(`/api/chat-schedules/${encodeURIComponent(id)}`),
+  },
+
   // Prompt presets: saved prompts per project, or global across all projects.
   // `list` returns the project's presets plus the global ones, most recently
   // used first; `markUsed` moves a preset to the top of that order.

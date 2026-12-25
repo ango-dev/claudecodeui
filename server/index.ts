@@ -56,6 +56,7 @@ import providerRoutes from './modules/providers/provider.routes.js';
 import { voiceRoutes } from './modules/voice/index.js';
 import { promptPresetsRoutes } from './modules/prompt-presets/index.js';
 import {
+    chatSchedulesRoutes,
     closeScheduledMessageDispatcher,
     initializeScheduledMessageDispatcher,
     scheduledMessagesRoutes,
@@ -262,6 +263,7 @@ app.use('/api/browser-use', authenticateToken, parseAuthenticatedBody, browserUs
 // Unified provider MCP routes (protected)
 app.use('/api/providers', authenticateToken, parseAuthenticatedBody, providerRoutes);
 app.use('/api/scheduled-messages', authenticateToken, parseAuthenticatedBody, scheduledMessagesRoutes);
+app.use('/api/chat-schedules', authenticateToken, parseAuthenticatedBody, chatSchedulesRoutes);
 
 // Saved composer prompts, per user and per project (protected)
 app.use('/api/prompt-presets', authenticateToken, parseAuthenticatedBody, promptPresetsRoutes);
