@@ -26,12 +26,13 @@
 > - **Mostly English.** Text added or changed in this fork is in English and Simplified Chinese; other languages show it in English.
 > - **Made with AI.** Most of this fork's changes were written with an AI coding assistant (Claude Code). They are tested, but may still contain mistakes. Report problems with them to this fork, not to CloudCLI.
 >
-> **Companion plugins:** forks of existing CloudCLI plugins, restyled to match this fork's theme and kept up to date with it. Credit for each goes to its original author; see each repo.
+> **Companion plugins:** made to match this fork's theme and kept up to date with it. All but SFTP are forks of existing CloudCLI plugins; credit for each goes to its original author, see each repo.
 >
 > - [cloudcli-plugin-prism](https://github.com/ango-dev/cloudcli-plugin-prism): session health scores for Claude Code and Codex sessions.
 > - [cloudcli-plugin-claude-usage](https://github.com/ango-dev/cloudcli-plugin-claude-usage): plan limits and token history for Claude Code, Codex and Antigravity.
 > - [cloudcli-plugin-agent-monitor](https://github.com/ango-dev/cloudcli-plugin-agent-monitor): see and stop running agent work.
 > - [cloudcli-plugin-terminal](https://github.com/ango-dev/cloudcli-plugin-terminal): a multi-tab terminal.
+> - [cloudcli-plugin-sftp](https://github.com/ango-dev/cloudcli-plugin-sftp): browse servers over SFTP and copy files between them, your project and your device.
 
 ## Screenshots
 
