@@ -32,7 +32,7 @@
 > - [cloudcli-plugin-claude-usage](https://github.com/ango-dev/cloudcli-plugin-claude-usage): plan limits and token history for Claude Code, Codex and Antigravity.
 > - [cloudcli-plugin-agent-monitor](https://github.com/ango-dev/cloudcli-plugin-agent-monitor): see and stop running agent work.
 > - [cloudcli-plugin-terminal](https://github.com/ango-dev/cloudcli-plugin-terminal): a multi-tab terminal.
-> - [cloudcli-plugin-sftp](https://github.com/ango-dev/cloudcli-plugin-sftp): browse servers over SFTP and copy files between them, your project and your device.
+> - [cloudcli-plugin-sftp](https://github.com/ango-dev/cloudcli-plugin-sftp): upload to and edit any file on the CloudCLI machine (also what `.gitignore` hides), and copy files to and from servers over SFTP.
 
 ## Screenshots
 
