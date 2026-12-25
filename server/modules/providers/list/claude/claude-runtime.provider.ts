@@ -141,6 +141,12 @@ type ActiveSession = {
    * it; the caller then falls back to an ordinary next turn.
    */
   steerInput: SteerInput | null;
+  /** Takes back a steered message the CLI has not read yet (see cancelClaudeSDKSteer). */
+  cancelSteer: CancelSteer | null;
+  /** Takes back every unread message, so none runs as a turn after a Stop. */
+  dropUnreadMessages: DropUnreadMessages | null;
+  /** Stops the turn but not the background work beside it (see abortClaudeSDKSession). */
+  interruptTurn: InterruptTurn | null;
 };
 
 /** What a steered message carries: its text, attachments, and the id it is tracked by. */
@@ -152,6 +158,23 @@ type SteerRequest = {
 };
 
 type SteerInput = (request: SteerRequest) => Promise<boolean>;
+
+/** Takes back a steered message by its id; false once the CLI has read it. */
+type CancelSteer = (messageId: string) => Promise<boolean>;
+
+/** Takes back everything sent into the turn that the CLI has not read, before a Stop. */
+type DropUnreadMessages = () => Promise<void>;
+
+/** Ends the running turn and spares the process; false when that did not work out. */
+type InterruptTurn = () => Promise<boolean>;
+
+/** How a run's turn is written to and stopped while it goes, as one unit for addSession. */
+type TurnInput = {
+  steerInput: SteerInput;
+  cancelSteer: CancelSteer;
+  dropUnreadMessages: DropUnreadMessages;
+  interruptTurn: InterruptTurn;
+};
 
 type ToolApprovalDecision = AnyRecord | null;
 
@@ -196,6 +219,10 @@ const supersededInstances = new WeakSet<ClaudeQuery>();
 // Told the session id when a process held open for background work ends; see
 // onClaudeSDKBackgroundWorkEnded.
 const backgroundWorkEndedListeners = new Set<(sessionId: string) => void>();
+
+// How long Stop waits for the CLI to end an interrupted turn before it ends
+// the whole process instead.
+const INTERRUPT_CONFIRM_MS = 5_000;
 
 const TOOL_APPROVAL_TIMEOUT_MS = parseInt(process.env.CLAUDE_TOOL_APPROVAL_TIMEOUT_MS ?? '', 10) || 55000;
 
@@ -665,7 +692,8 @@ export function mapCliOptionsToSDK(options: AnyRecord = {}) {
  * @param {{ continueTurn: Function, canContinueWith: Function }|null} turnHandoff - How this
  *   process takes a new turn while it is held (`continueTurn`), and the check
  *   that decides whether it can (`canContinueWith`); see queryClaudeSDK
- * @param {Function} steerInput - Pushes a user message into the running turn
+ * @param {Object} turnInput - How the running turn is written to and stopped
+ *   (`steerInput`, `cancelSteer`, `dropUnreadMessages`, `interruptTurn`)
  */
 function addSession(
   sessionId: string,
@@ -673,7 +701,7 @@ function addSession(
   writer: ClaudeRuntimeWriter | null = null,
   releaseInput: (() => void) | null = null,
   turnHandoff: TurnHandoff | null = null,
-  steerInput: SteerInput | null = null,
+  turnInput: TurnInput | null = null,
 ) {
   const existing = activeSessions.get(sessionId);
   // A different live instance under the same key means an earlier run was
@@ -724,7 +752,10 @@ function addSession(
     continueTurn: turnHandoff?.continueTurn || carried?.continueTurn || null,
     canContinueWith: turnHandoff?.canContinueWith || carried?.canContinueWith || null,
     heldSince: turnHandoff?.heldSince || carried?.heldSince || null,
-    steerInput: steerInput || carried?.steerInput || null,
+    steerInput: turnInput?.steerInput || carried?.steerInput || null,
+    cancelSteer: turnInput?.cancelSteer || carried?.cancelSteer || null,
+    dropUnreadMessages: turnInput?.dropUnreadMessages || carried?.dropUnreadMessages || null,
+    interruptTurn: turnInput?.interruptTurn || carried?.interruptTurn || null,
   };
   // Re-registered mid-run once the provider session id lands; keep the closer.
   const effectiveReleaseInput = releaseInput || carried?.releaseInput || null;
@@ -1442,6 +1473,8 @@ async function queryClaudeSDK(
   // pushes through the stream itself). Replaced once the stream exists;
   // refuses until then and after the release.
   let pushPromptMessages: (next: unknown[]) => boolean = () => false;
+  // Whether that stream has been closed (or does not exist yet).
+  let inputClosed: () => boolean = () => true;
   // Every message steered into this run, by the uuid it was sent with. The CLI
   // echoes a message written to its stdin when it reads it, and only these
   // echoes are shown — the turn's own prompt is already on screen.
@@ -1487,12 +1520,20 @@ async function queryClaudeSDK(
   // is idling in its hold (it relays a finished background task: `init`, the
   // model's reply, then a `result`) until that turn's `result`.
   let cliTurnInFlight = false;
+  // True while such a turn is a run of its own (openAgentTurn): Stop, messages
+  // sent into it and its `complete` then work as in a turn the user started.
+  let agentTurn = false;
   // `result`s still due from such CLI-initiated turns that a turn handed over
-  // by continueTurn was queued behind. The CLI reads that message only after
-  // the relay turn ends (it is pushed without `priority: 'next'`, so it is
-  // not injected at a tool boundary the way a steer is), so the relay's
-  // `result` is not its answer and must not settle it.
+  // by continueTurn was queued behind. When the relay ends before it reads
+  // that message, the relay's `result` is not its answer and must not settle it.
   let cliTurnResultsOwed = 0;
+  // The id of the message handed over that way until the CLI echoes it. The
+  // CLI also reads it at the relay's next tool call, and then the two are one
+  // turn with one `result`, which does settle it.
+  let unreadHandoverId: string | null = null;
+  // Set when Stop interrupts the turn and spares the background work, until
+  // that turn's `result`: work that ended with it did not finish.
+  let turnInterrupted = false;
   // Set the first time this process is held, so its end can be announced to
   // whatever waited for that work (see onClaudeSDKBackgroundWorkEnded).
   let wasHeldForBackgroundWork = false;
@@ -1730,8 +1771,88 @@ async function queryClaudeSDK(
     if (!pushed) {
       pendingSteerIds.delete(messageId);
       steeredMessageIds.delete(messageId);
+      return false;
     }
-    return pushed;
+    // The user is waiting on this turn now, so its end is announced like one
+    // they started.
+    agentTurn = false;
+    return true;
+  };
+
+  // Takes back a steered message the CLI has not read. False once it has, or
+  // when the CLI cannot say it let go of it: the message then stands.
+  const cancelSteer: CancelSteer = async (messageId) => {
+    if (!pendingSteerIds.has(messageId)) {
+      return false;
+    }
+    try {
+      if (!await queryInstance?.cancelAsyncMessage?.(messageId)) {
+        return false;
+      }
+    } catch (error) {
+      console.warn('[Claude SDK] Could not take back a message:', (error as Error)?.message || error);
+      return false;
+    }
+    pendingSteerIds.delete(messageId);
+    steeredMessageIds.delete(messageId);
+    return true;
+  };
+
+  // The CLI would run an unread message as a turn of its own after an
+  // interrupt. A steered one is the client's again: it queues it as the next
+  // turn. One handed over by continueTurn is what the Stop was for.
+  const dropUnreadMessages: DropUnreadMessages = async () => {
+    const unread = [...pendingSteerIds];
+    await Promise.all(unread.map(cancelSteer));
+    pendingSteerIds.clear();
+    if (unreadHandoverId) {
+      await queryInstance?.cancelAsyncMessage?.(unreadHandoverId).catch(() => false);
+      unreadHandoverId = null;
+      cliTurnResultsOwed = 0;
+    }
+  };
+
+  // Stop for a turn that has background work beside it: ends the turn and
+  // leaves the process, and with it the work that outlives an interrupt
+  // (commands and monitors; Claude Code ends its background agents with the
+  // turn). False when the turn is already over or the CLI does not confirm in
+  // time, and the caller then ends the process as before.
+  const interruptTurn: InterruptTurn = async () => {
+    if (turnCompleteSent || !queryInstance || inputClosed()) {
+      return false;
+    }
+    await dropUnreadMessages();
+    // The turn may have ended while those were taken back.
+    if (turnCompleteSent) {
+      return false;
+    }
+    // The caller reports the run's end, so its `result` must not again.
+    turnCompleteSent = true;
+    turnInterrupted = true;
+    let deadline: ReturnType<typeof setTimeout> | null = null;
+    const settled = new Promise<boolean>((resolve) => {
+      turnWaiters.push(() => resolve(true));
+      deadline = setTimeout(() => resolve(false), INTERRUPT_CONFIRM_MS);
+    });
+    try {
+      await queryInstance.interrupt();
+      if (!await settled) {
+        return false;
+      }
+    } catch (error) {
+      console.warn('[Claude SDK] Could not interrupt only the turn; ending the process:', (error as Error)?.message || error);
+      return false;
+    } finally {
+      clearTimeout(deadline ?? undefined);
+    }
+    notifyRunStopped({
+      userId: ws?.userId || null,
+      provider: 'claude',
+      sessionId: sessionId || capturedSessionId || null,
+      sessionName: sessionSummary,
+      stopReason: 'aborted'
+    });
+    return true;
   };
 
   try {
@@ -1977,6 +2098,8 @@ async function queryClaudeSDK(
     let heldPrompt = createHeldPromptStream(promptMessages);
     releasePromptStream = heldPrompt.release;
     pushPromptMessages = heldPrompt.push;
+    // Reads the variable: the retry below replaces the stream.
+    inputClosed = () => !heldPrompt.isOpen();
     try {
       queryInstance = createQuery({
         prompt: heldPrompt.stream as AsyncIterable<SDKUserMessage>,
@@ -2134,11 +2257,15 @@ async function queryClaudeSDK(
         mainThreadModel = null;
       }
 
-      // The CLI is still relaying a finished task; this message waits behind
-      // that turn, whose `result` comes first.
+      // The CLI is still relaying a finished task; this message is read in
+      // that turn or, when it ends first, after its `result`.
       if (cliTurnInFlight) {
         cliTurnResultsOwed += 1;
         cliTurnInFlight = false;
+        unreadHandoverId = crypto.randomUUID();
+        nextPrompt = nextPrompt.map((message, index, all) => (
+          index === all.length - 1 ? { ...(message as AnyRecord), uuid: unreadHandoverId } : message
+        ));
       }
 
       const done = new Promise<void>((resolve) => { turnWaiters.push(resolve); });
@@ -2156,10 +2283,11 @@ async function queryClaudeSDK(
     );
 
     const turnHandoff: TurnHandoff = { continueTurn, canContinueWith, heldSince };
+    const turnInput: TurnInput = { steerInput: steerIntoTurn, cancelSteer, dropUnreadMessages, interruptTurn };
 
     // Track the query instance for abort capability
     if (sessionKey()) {
-      addSession(sessionKey()!, queryInstance, ws, releasePromptStream, turnHandoff, steerIntoTurn);
+      addSession(sessionKey()!, queryInstance, ws, releasePromptStream, turnHandoff, turnInput);
     }
 
     // Settles a turn whose `result` has arrived: tells the client the turn is
@@ -2171,9 +2299,21 @@ async function queryClaudeSDK(
       // The turn is done as far as the client is concerned.
       const abortPending = sessionKey() ? abortedSessionIds.has(sessionKey()) : false;
       const stillOutstanding = backgroundWork.hasOutstanding(sessionKey()!);
-      if (!turnCompleteSent && !abortPending) {
+      const wasAgentTurn = agentTurn;
+      const wasInterrupted = turnInterrupted;
+      agentTurn = false;
+      turnInterrupted = false;
+      const completesTurn = !turnCompleteSent && !abortPending;
+      if (completesTurn) {
         turnCompleteSent = true;
-        ws.send(createCompleteMessage({ provider: 'claude', sessionId: capturedSessionId || sessionId || null, exitCode: 0 }));
+        ws.send({
+          ...createCompleteMessage({ provider: 'claude', sessionId: capturedSessionId || sessionId || null, exitCode: 0 }),
+          // A watcher can wake Claude every few minutes; the page does not
+          // ding for those, and only the last of the work is announced (below).
+          ...(wasAgentTurn ? { startedByAgent: true } : {}),
+        });
+      }
+      if (completesTurn && !wasAgentTurn) {
         notifyRunStopped({
           userId: ws?.userId || null,
           provider: 'claude',
@@ -2182,7 +2322,7 @@ async function queryClaudeSDK(
           stopReason: 'completed',
           durationMs: lastTurnDurationMs
         });
-      } else if (heldForBackgroundWork && !abortPending && !stillOutstanding) {
+      } else if (heldForBackgroundWork && !abortPending && !wasInterrupted && !stillOutstanding) {
         // A result after the turn already reported complete means the work we
         // held the process open for has finished and pushed a follow-up turn
         // — the last of it, when nothing else is still running.
@@ -2258,7 +2398,7 @@ async function queryClaudeSDK(
       if (message.session_id && !capturedSessionId) {
 
         capturedSessionId = message.session_id;
-        addSession(sessionKey()!, queryInstance, ws, releasePromptStream, turnHandoff, steerIntoTurn);
+        addSession(sessionKey()!, queryInstance, ws, releasePromptStream, turnHandoff, turnInput);
 
         // Set session ID on writer
         if (ws.setSessionId && typeof ws.setSessionId === 'function') {
@@ -2303,7 +2443,31 @@ async function queryClaudeSDK(
           || (message.type === 'assistant' && !message.parent_tool_use_id)
         )
       ) {
-        cliTurnInFlight = true;
+        const agentWriter = typeof sessionId === 'string' && sessionId
+          ? context.openAgentTurn?.({ sessionId, providerSessionId: capturedSessionId ?? null, userId: ws?.userId ?? null }) ?? null
+          : null;
+        if (agentWriter) {
+          // From here this process streams to that run. The hold itself goes
+          // on: what else it waits for is decided at the turn's `result`.
+          ws = agentWriter;
+          const entry = getSession(sessionKey()!);
+          if (entry && entry.instance === queryInstance) {
+            entry.writer = agentWriter;
+          }
+          agentTurn = true;
+          turnCompleteSent = false;
+          assistantBudgetSent = false;
+          ws.send(createNormalizedMessage({
+            kind: 'status',
+            text: 'Following up on background work',
+            canInterrupt: true,
+            sessionId: capturedSessionId || sessionId,
+            provider: 'claude',
+          }));
+        } else {
+          // A run of the user's is starting, or nobody tracks runs here.
+          cliTurnInFlight = true;
+        }
       }
 
       // The follow-up turn for unread steered messages has started; its own
@@ -2317,6 +2481,11 @@ async function queryClaudeSDK(
       if (message.type === 'user' && message.isReplay === true) {
         const echoedId = typeof message.uuid === 'string' ? message.uuid : '';
         pendingSteerIds.delete(echoedId);
+        if (echoedId && echoedId === unreadHandoverId) {
+          unreadHandoverId = null;
+          // Read inside the relay's turn: no `result` of its own to wait past.
+          cliTurnResultsOwed = 0;
+        }
         if (steeredMessageIds.has(echoedId)) {
           if (steerFollowUpTimer && pendingSteerIds.size === 0) {
             clearTimeout(steerFollowUpTimer);
@@ -2445,9 +2614,14 @@ async function queryClaudeSDK(
       // nothing will ever push the `result` the release below waits for, and
       // the process would sit until the idle ceiling. Release it here. A
       // completed task is different: the CLI relays its result in a turn of
-      // its own, which closing stdin now would cut short.
+      // its own, which closing stdin now would cut short. So would it during a
+      // turn: Claude often stops a watcher to start a new one, and the process
+      // it was started in must still be open for it. That turn's `result`
+      // decides then.
       if (
         heldForBackgroundWork
+        && turnCompleteSent
+        && !cliTurnInFlight
         && message.type === 'system'
         && message.subtype === 'task_notification'
         && message.status === 'stopped'
@@ -2633,12 +2807,24 @@ async function abortClaudeSDKSession(sessionId: string) {
     return false;
   }
 
+  // With background work beside the turn, only the turn is stopped, as Esc
+  // does in Claude Code; ending the process would take the work down too.
+  const hasWorkToSpare = backgroundWork.hasOutstanding(sessionId) || (session.heldSince?.() ?? null) !== null;
+  if (!starting && hasWorkToSpare && await session.interruptTurn?.()) {
+    return true;
+  }
+  if (getSession(sessionId) !== session) {
+    // The process went away while it was asked.
+    return true;
+  }
+
   try {
     console.log(`Aborting SDK session: ${sessionId}`);
 
     // Mark before interrupting so the run loop knows not to emit its own
     // terminal complete (the abort handler sends the aborted one).
     abortedSessionIds.add(sessionId);
+    await session.dropUnreadMessages?.();
 
     // Call interrupt() on the query instance
     await session.instance.interrupt();
@@ -2686,6 +2872,17 @@ async function steerClaudeSDKSession(sessionId: string, command: string, options
     ? options.messageId
     : crypto.randomUUID();
   return session.steerInput({ command, images: options.images, files: options.files, messageId });
+}
+
+/**
+ * Takes back a message sent into the running turn that Claude has not read
+ * yet, so the chat can offer to edit or delete it like a queued one.
+ * @param {string} sessionId - App session identifier
+ * @param {string} messageId - The id it was steered with
+ * @returns {Promise<boolean>} False once Claude has read it (or no turn runs)
+ */
+async function cancelClaudeSDKSteer(sessionId: string, messageId: string): Promise<boolean> {
+  return Boolean(await getSession(sessionId)?.cancelSteer?.(messageId));
 }
 
 /**
@@ -3043,6 +3240,7 @@ export const claudeRuntime = {
   releaseHeldProcess: releaseHeldSession,
   askSideQuestion,
   steer: steerClaudeSDKSession,
+  cancelSteer: cancelClaudeSDKSteer,
 };
 
 // Export public API

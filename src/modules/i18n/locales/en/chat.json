@@ -191,7 +191,8 @@
       "enter": "Enter to send • {{newLine}} for new line • Tab to change modes • / for slash commands",
       "queue": "Enter to queue your next message",
       "appendQueued": "Enter to add to the queued message",
-      "queueSeparately": "Enter to queue it again as its own message"
+      "queueSeparately": "Enter to queue it again as its own message",
+      "queueIntoTurn": "Enter to queue; {{provider}} reads it at its next step"
     },
     "backgroundWork": {
       "placeholder": "Enter to queue until the background work ends",
@@ -229,9 +230,8 @@
       "append": "Add to queued message"
     },
     "steer": {
-      "label": "Steering",
       "sending": "Sending…",
-      "willRead": "{{provider}} reads it at its next tool call",
+      "willRead": "{{provider}} reads it at its next step",
       "attachments_one": "{{count}} file attached",
       "attachments_other": "{{count}} files attached"
     },
@@ -385,16 +385,13 @@
     "queue": {
       "label": "Queue",
       "descriptionResponding": "Send when this turn ends",
-      "descriptionBackground": "Send when the background work ends"
+      "descriptionBackground": "Send when the background work ends",
+      "descriptionIntoTurn": "{{provider}} reads it at its next step"
     },
     "queueSeparately": {
       "label": "Queue separately",
       "description": "Send as its own message when this turn ends",
       "descriptionBackground": "Send as its own message when the background work ends"
-    },
-    "steer": {
-      "label": "Steer",
-      "description": "Send into this turn; read at the next tool call"
     },
     "sideQuestion": {
       "label": "Side question",
@@ -407,6 +404,9 @@
     "sendAnyway": {
       "label": "Send anyway",
       "description": "Send now; this stops the background work"
+    },
+    "afterTurn": {
+      "label": "After this turn"
     }
   },
   "shell": {
@@ -472,7 +472,8 @@
     },
     "providers": {
       "assistant": "Assistant"
-    }
+    },
+    "stopBackground": "Stop background work"
   },
   "projectSelection": {
     "startChatWithProvider": "Select a project to start chatting with {{provider}}"

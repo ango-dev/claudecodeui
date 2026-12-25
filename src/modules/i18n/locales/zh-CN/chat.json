@@ -149,7 +149,8 @@
       "enter": "Enter 发送 • {{newLine}} 换行 • Tab 切换模式 • / 斜杠命令",
       "queue": "Enter 排队发送下一条消息",
       "appendQueued": "Enter 添加到排队消息",
-      "queueSeparately": "Enter 将其重新作为单独消息排队"
+      "queueSeparately": "Enter 将其重新作为单独消息排队",
+      "queueIntoTurn": "Enter 排队；{{provider}} 将在下一步读取"
     },
     "backgroundWork": {
       "placeholder": "按 Enter 排队，后台任务结束后发送",
@@ -191,9 +192,8 @@
       "dismiss": "关闭"
     },
     "steer": {
-      "label": "追加指令",
       "sending": "发送中…",
-      "willRead": "{{provider}} 将在下次调用工具时读取",
+      "willRead": "{{provider}} 将在下一步读取",
       "attachments_one": "已附加 {{count}} 个文件",
       "attachments_other": "已附加 {{count}} 个文件"
     },
@@ -315,7 +315,8 @@
       "agent": "智能体 {{description}}",
       "command": "命令 {{description}}",
       "count": "{{count}} 个任务"
-    }
+    },
+    "stopBackground": "停止后台任务"
   },
   "projectSelection": {
     "startChatWithProvider": "选择一个项目以开始与 {{provider}} 聊天"
@@ -480,16 +481,13 @@
     "queue": {
       "label": "排队发送",
       "descriptionResponding": "本轮回复结束后发送",
-      "descriptionBackground": "后台任务结束后发送"
+      "descriptionBackground": "后台任务结束后发送",
+      "descriptionIntoTurn": "{{provider}} 将在下一步读取"
     },
     "queueSeparately": {
       "label": "单独排队",
       "description": "本轮回复结束后作为单独消息发送",
       "descriptionBackground": "后台任务结束后作为单独消息发送"
-    },
-    "steer": {
-      "label": "追加指令",
-      "description": "追加到本轮，在下次调用工具时读取"
     },
     "sideQuestion": {
       "label": "临时提问",
@@ -502,6 +500,9 @@
     "sendAnyway": {
       "label": "仍然发送",
       "description": "立即发送，并停止后台任务"
+    },
+    "afterTurn": {
+      "label": "本轮结束后"
     }
   },
   "misc": {

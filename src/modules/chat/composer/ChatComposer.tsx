@@ -65,6 +65,8 @@ type ChatComposerProps = {
   activity: SessionActivity | null;
   isLoading: boolean;
   onAbortSession: () => void;
+  /** Ends the session's background work, from the activity tab shown while only that runs. */
+  onStopBackgroundWork?: () => void;
   /** Whether the viewed session can currently be interrupted; threaded to the send menu's Stop row, which otherwise looks actionable while `onAbortSession` already no-ops. Defaults to true so existing callers and tests, which never had a non-interruptible turn, keep working. */
   canAbortSession?: boolean;
   permissionMode: PermissionMode;
@@ -118,6 +120,8 @@ type ChatComposerProps = {
   supportsSteering?: boolean;
   /** Messages sent into the running turn that the agent has not read yet, each shown on top of the message box until its echo lands in the transcript. */
   pendingSteers?: PendingSteer[];
+  /** Takes such a message back before the agent reads it; left out when the provider cannot. */
+  onTakeBackSteer?: (messageId: string, intent: 'edit' | 'delete') => void;
   attachedFiles: File[];
   onRemoveAttachment: (index: number) => void;
   /** Long pastes shown as cards; sent ahead of the typed text. */
@@ -180,6 +184,7 @@ export default function ChatComposer({
   activity,
   isLoading,
   onAbortSession,
+  onStopBackgroundWork,
   canAbortSession = true,
   permissionMode,
   availablePermissionModes,
@@ -217,6 +222,7 @@ export default function ChatComposer({
   supportsSideQuestions,
   supportsSteering = false,
   pendingSteers = NO_PENDING_STEERS,
+  onTakeBackSteer,
   attachedFiles,
   pastedTexts,
   onChangePastedText,
@@ -393,16 +399,28 @@ export default function ChatComposer({
   // Only while combining does Enter's queueing differ from Queue separately:
   // with combining off every queued message is already its own turn.
   const enterQueuesSeparately = combineQueuedMessages && requeuesSeparately;
+  // Enter hands the message to the running turn (see `steersIntoTurn` in
+  // useChatComposerState, which decides the same way) unless it is a slash
+  // command, which waits for the turn's end.
+  const enterReachesRunningTurn = isLoading
+    && supportsSteering
+    && canAbortSession
+    && !isEditingSentMessage
+    && !requeuesSeparately
+    && !input.trimStart().startsWith('/');
   // Enter joins the queued message only when the newest queued message is one
   // that merges: nothing can join a command or a separately queued message.
   const lastQueuedDraft = queuedDrafts.length > 0 ? queuedDrafts[queuedDrafts.length - 1] : null;
   const addsToQueuedMessage = combineQueuedMessages
+    && !enterReachesRunningTurn
     && !enterQueuesSeparately
     && lastQueuedDraft !== null
     && !isQueuedDraftSentAlone(lastQueuedDraft);
   const submitHint = canQueueDraft
     ? enterQueuesSeparately
       ? t('input.hintText.queueSeparately', { defaultValue: 'Enter to queue it again as its own message' })
+      : enterReachesRunningTurn
+        ? t('input.hintText.queueIntoTurn', { provider: providerLabel, defaultValue: 'Enter to queue; {{provider}} reads it at its next step' })
       : addsToQueuedMessage
         ? t('input.hintText.appendQueued', { defaultValue: 'Enter to add to the queued message' })
         : t('input.hintText.queue', { defaultValue: 'Enter to queue your next message' })
@@ -454,7 +472,7 @@ export default function ChatComposer({
         // Positioned against the shell's padding box, the whole pane width, so
         // it takes the transcript's width class rather than the composer's.
         <div className="chat-content-width pointer-events-none absolute bottom-full left-1/2 z-10 w-[calc(100%-2*var(--chat-shell-gutter))] -translate-x-1/2 translate-y-px bg-transparent">
-          <ActivityIndicator activity={activity} onAbort={onAbortSession} isInputFocused={isInputFocused} />
+          <ActivityIndicator activity={activity} onAbort={onAbortSession} onStopBackground={onStopBackgroundWork} isInputFocused={isInputFocused} />
         </div>
       )}
 
@@ -554,7 +572,7 @@ export default function ChatComposer({
           className={`chat-composer-width settings-content-enter mx-auto divide-y divide-primary/15 border border-b-0 ${stackTouchesActivityTab ? 'rounded-t-[0.5px]' : 'rounded-t-lg'}`}
         >
           {pendingSteers.map((steer) => (
-            <SteeredMessageCard key={steer.messageId} steer={steer} providerLabel={providerLabel} />
+            <SteeredMessageCard key={steer.messageId} steer={steer} providerLabel={providerLabel} onTakeBack={onTakeBackSteer} />
           ))}
           {combineQueuedMessages && queuedMessages}
         </div>
@@ -726,6 +744,8 @@ export default function ChatComposer({
                 stopUnavailableLabel={stopUnavailableLabel}
                 supportsSideQuestions={supportsSideQuestions}
                 supportsSteering={supportsSteering}
+                enterReachesRunningTurn={enterReachesRunningTurn}
+                providerLabel={providerLabel}
                 // With combining off, Queue already sends each message as its own turn.
                 offersQueueSeparately={combineQueuedMessages}
                 enterQueuesSeparately={enterQueuesSeparately}

@@ -197,6 +197,39 @@ const isEchoOfSteer = (echoId: string, messageId: string): boolean => (
   echoId === messageId || echoId.startsWith(`${messageId}_`)
 );
 
+/** A user message of a saved conversation, as far as matching a steered message needs. */
+type SavedUserMessage = { id: string; content: string; timestamp: number };
+
+/** The user messages at the end of a session's saved conversation; none when it cannot be read. */
+const readSavedUserMessages = async (sessionKey: string): Promise<SavedUserMessage[]> => {
+  try {
+    const response = await api.providers.sessionMessages(sessionKey, { limit: 100, offset: 0 });
+    const body = response.ok ? await response.json() : null;
+    const rows: unknown = body?.data?.messages ?? body?.messages;
+    return (Array.isArray(rows) ? rows as Array<Record<string, unknown>> : [])
+      .filter((row) => row.kind === 'text' && row.role === 'user')
+      .map((row) => ({
+        id: String(row.id ?? ''),
+        content: String(row.content ?? ''),
+        timestamp: Date.parse(String(row.timestamp ?? '')) || 0,
+      }));
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Whether a saved user message is this steered one. Claude keeps the id it was
+ * sent with; for the others it is the same text, saved since it was sent (the
+ * minute allows for the browser's clock being off).
+ */
+const isSavedCopyOfSteer = (saved: SavedUserMessage, steer: PendingSteer): boolean => (
+  isEchoOfSteer(saved.id, steer.messageId)
+  || (steer.content.trim() !== ''
+    && saved.content.trim() === steer.content.trim()
+    && saved.timestamp >= steer.sentAt - 60_000)
+);
+
 /**
  * Whether a slash command is one of this app's built-ins (`/help`, `/clear`,
  * …), which it runs itself, rather than a custom command it expands.
@@ -1489,6 +1522,7 @@ export function useChatComposerState({
         uploadedAttachments: message.uploadedAttachments,
         // Kept for a refusal, which may be settled with another session open.
         sendOptions: buildSendOptions(message.content),
+        sentAt: Date.now(),
         status: 'sending',
       }]);
       sendMessage({
@@ -1522,12 +1556,59 @@ export function useChatComposerState({
     [buildSendOptions, recordSentMessage, resetCommandMenuState, sendMessage, setInput, settleSubmittedDraft, updatePendingSteers],
   );
 
+  // What the user asked for each steered message being taken back, until the
+  // server answers: put it back in the message box, or drop it.
+  const steerCancelIntentsRef = useRef(new Map<string, 'edit' | 'delete'>());
+
+  // Cards belong to the session they were sent into and are kept, hidden,
+  // while another session is open: a refusal or a stop can still arrive for
+  // them, and settles them there.
+  //
+  // The files of steered messages put back into the draft of a session that
+  // was not open when its run stopped, by session. Browser files cannot be
+  // stored with the draft, so they wait here for that session's composer.
+  const restoredSteerFilesRef = useRef(new Map<string, File[]>());
+
+  // Puts steered messages nothing will deliver any more back into their
+  // session's composer, ahead of what it holds: the box when it is open, its
+  // stored draft (and its files once it opens) when it is not.
+  const restoreSteersToComposer = useCallback((steerSessionKey: string, steers: PendingSteer[]) => {
+    const isOpen = sessionKeyRef.current === steerSessionKey;
+    const restored = [...steers.map((steer) => steer.content), isOpen ? inputValueRef.current : readDraftText(steerSessionKey)]
+      .filter((part) => part.trim())
+      .join('\n\n');
+    writeDraftText(steerSessionKey, restored);
+    if (isOpen) {
+      setInput(restored);
+      inputValueRef.current = restored;
+      setAttachedFiles((current) => [...steers.flatMap((steer) => steer.attachments), ...current]);
+      return;
+    }
+    restoredSteerFilesRef.current.set(steerSessionKey, [
+      ...steers.flatMap((steer) => steer.attachments),
+      ...(restoredSteerFilesRef.current.get(steerSessionKey) ?? []),
+    ]);
+  }, [setInput]);
+
   /**
    * Settles a steered message as the realtime handler reports on it. Used by
    * ChatInterface, which hands it to the realtime handler.
    */
   const handleSteerOutcome = useCallback(
     (_sessionId: string, messageId: string, outcome: SteerOutcome) => {
+      if (outcome === 'canceled' || outcome === 'cancelRefused') {
+        const intent = steerCancelIntentsRef.current.get(messageId);
+        steerCancelIntentsRef.current.delete(messageId);
+        const takenBack = pendingSteersRef.current.find((candidate) => candidate.messageId === messageId);
+        // Refused: the agent has it, and its echo takes the card away.
+        if (outcome === 'canceled' && takenBack) {
+          updatePendingSteers((current) => current.filter((candidate) => candidate.messageId !== messageId));
+          if (intent !== 'delete') {
+            restoreSteersToComposer(takenBack.sessionKey, [takenBack]);
+          }
+        }
+        return;
+      }
       if (outcome === 'delivered') {
         if (pendingSteersRef.current.some((steer) => isEchoOfSteer(messageId, steer.messageId))) {
           updatePendingSteers((current) => current.filter((steer) => !isEchoOfSteer(messageId, steer.messageId)));
@@ -1560,76 +1641,94 @@ export function useChatComposerState({
         files: steer.attachments,
       }, null);
     },
-    [queueMessage, updatePendingSteers],
+    [queueMessage, restoreSteersToComposer, updatePendingSteers],
   );
 
-  // The run ended with a steered message the server took but the agent never
-  // read — the user stopped the run, or it failed. Nothing will send it now,
-  // so it goes back into the composer (ahead of anything typed since) rather
-  // than vanishing or being sent behind the user's back after a stop.
-  const wasLoadingRef = useRef(isLoading);
-  useEffect(() => {
-    const wasLoading = wasLoadingRef.current;
-    wasLoadingRef.current = isLoading;
-    if (!wasLoading || isLoading || !sessionKey) {
-      return;
-    }
+  /**
+   * The session's run ended in front of this page (its `complete` arrived), so
+   * a steered message still unread stays unread: the user stopped the turn, or
+   * it failed. It waited its turn like a queued message, so it now goes out as
+   * the next one, as the queued messages do after a Stop. Used by
+   * ChatInterface, which hands it to the realtime handler.
+   */
+  const handleRunEndedWithSteers = useCallback((endedSessionKey: string) => {
     const unread = pendingSteersRef.current.filter(
-      (steer) => steer.sessionKey === sessionKey && steer.status === 'accepted',
+      (steer) => steer.sessionKey === endedSessionKey && steer.status === 'accepted',
     );
     if (unread.length === 0) {
       return;
     }
     updatePendingSteers((current) => current.filter((steer) => !unread.includes(steer)));
-    const restored = [...unread.map((steer) => steer.content), inputValueRef.current]
-      .filter((part) => part.trim())
-      .join('\n\n');
-    setInput(restored);
-    inputValueRef.current = restored;
-    setAttachedFiles((current) => [...unread.flatMap((steer) => steer.attachments), ...current]);
-    writeDraftText(sessionKey, restored);
-  }, [isLoading, sessionKey, setInput, updatePendingSteers]);
+    const intents = steerCancelIntentsRef.current;
+    const takenBack = unread.filter((steer) => intents.get(steer.messageId) === 'edit');
+    if (takenBack.length > 0) {
+      restoreSteersToComposer(endedSessionKey, takenBack);
+    }
+    for (const steer of unread) {
+      if (!intents.has(steer.messageId)) {
+        queueMessage(steer.sessionKey, {
+          content: steer.content,
+          options: steer.sendOptions,
+          uploadedAttachments: steer.uploadedAttachments,
+          files: steer.attachments,
+        }, null);
+      }
+      intents.delete(steer.messageId);
+    }
+  }, [queueMessage, restoreSteersToComposer, updatePendingSteers]);
 
-  // Cards belong to the session they were sent into and are kept, hidden,
-  // while another session is open: a refusal or a stop can still arrive for
-  // them, and settles them there (the refusal through `handleSteerOutcome`,
-  // which queues the message for its own session; a stop below).
-  //
-  // The files of steered messages put back into the draft of a session that
-  // was not open when its run stopped, by session. Browser files cannot be
-  // stored with the draft, so they wait here for that session's composer.
-  const restoredSteerFilesRef = useRef(new Map<string, File[]>());
-
-  // A run stopped in a session that is not open, with messages steered into it
-  // accepted but unread: they go back into that session's own composer — its
-  // stored draft, ahead of what it holds, and its files once it is open —
-  // never into the composer on screen, and never sent behind the user's back.
-  // (The open session's own run is handled by the effect above.)
+  // A session found idle without its run's `complete` (the page slept, or the
+  // socket was down) says nothing about whether the agent read a steered
+  // message first. The saved conversation does: one that is in it is done, and
+  // the rest go back into the composer rather than being sent a second time.
+  const steerChecksRef = useRef(new Set<string>());
   useEffect(() => {
-    if (!processingSessions) {
+    const settled = new Set(pendingSteers
+      .filter((steer) => steer.status === 'accepted')
+      .map((steer) => steer.sessionKey)
+      .filter((steerSessionKey) => {
+        if (steerSessionKey === sessionKey) {
+          return !isLoading;
+        }
+        const activity = processingSessions?.get(steerSessionKey);
+        return processingSessions !== undefined && !(activity && !activity.background);
+      }));
+    for (const steerSessionKey of settled) {
+      if (steerChecksRef.current.has(steerSessionKey)) {
+        continue;
+      }
+      steerChecksRef.current.add(steerSessionKey);
+      void readSavedUserMessages(steerSessionKey).then((saved) => {
+        steerChecksRef.current.delete(steerSessionKey);
+        const steers = pendingSteersRef.current.filter(
+          (steer) => steer.sessionKey === steerSessionKey && steer.status === 'accepted',
+        );
+        if (steers.length === 0) {
+          return;
+        }
+        updatePendingSteers((current) => current.filter((steer) => !steers.includes(steer)));
+        const unread = steers.filter((steer) => (
+          !saved.some((message) => isSavedCopyOfSteer(message, steer))
+          && steerCancelIntentsRef.current.get(steer.messageId) !== 'delete'
+        ));
+        if (unread.length > 0) {
+          restoreSteersToComposer(steerSessionKey, unread);
+        }
+      });
+    }
+  }, [isLoading, pendingSteers, processingSessions, restoreSteersToComposer, sessionKey, updatePendingSteers]);
+
+  // Asks the server to take a steered message back before the agent reads it:
+  // `edit` returns it to the message box, `delete` drops it. The card stays
+  // until the answer, since the agent may have read it a moment ago.
+  const takeBackSteer = useCallback((messageId: string, intent: 'edit' | 'delete') => {
+    const steer = pendingSteersRef.current.find((candidate) => candidate.messageId === messageId);
+    if (!steer || steer.status !== 'accepted') {
       return;
     }
-    const unread = pendingSteersRef.current.filter((steer) => {
-      const activity = processingSessions.get(steer.sessionKey);
-      return steer.sessionKey !== sessionKey && steer.status === 'accepted' && !(activity && !activity.background);
-    });
-    if (unread.length === 0) {
-      return;
-    }
-    updatePendingSteers((current) => current.filter((steer) => !unread.includes(steer)));
-    for (const steerSessionKey of new Set(unread.map((steer) => steer.sessionKey))) {
-      const steers = unread.filter((steer) => steer.sessionKey === steerSessionKey);
-      const restored = [...steers.map((steer) => steer.content), readDraftText(steerSessionKey)]
-        .filter((part) => part.trim())
-        .join('\n\n');
-      writeDraftText(steerSessionKey, restored);
-      restoredSteerFilesRef.current.set(steerSessionKey, [
-        ...steers.flatMap((steer) => steer.attachments),
-        ...(restoredSteerFilesRef.current.get(steerSessionKey) ?? []),
-      ]);
-    }
-    // `pendingSteers`: an acceptance can arrive after the run is already over.
-  }, [pendingSteers, processingSessions, sessionKey, updatePendingSteers]);
+    steerCancelIntentsRef.current.set(messageId, intent);
+    sendMessage({ type: 'chat.steer-cancel', sessionId: steer.sessionKey, messageId });
+  }, [sendMessage]);
 
   // Opening a session gives back the files of its steered messages restored
   // into its draft while it was not open.
@@ -1792,10 +1891,19 @@ export function useChatComposerState({
           return;
         }
 
-        // Steering sends the message into the running turn instead of after
-        // it, when the send menu asked for that and the provider can take it.
-        // A slash command is a turn of its own, so it always waits in the queue.
-        const steersIntoTurn = submitOptions?.steerIntoTurn === true
+        // Enter hands the message to the running turn when the provider can
+        // take it: the agent reads it at its next step, as in Claude Code,
+        // instead of after everything it is doing. The send menu's other rows
+        // say outright that it waits for the turn's end. A slash command is a
+        // turn of its own, so it always waits, and so does a message that was
+        // queued separately before it was pulled back for an edit.
+        const asksToWait = submitOptions?.presetBackgroundChoice === 'queue'
+          || submitOptions?.queueSeparately === true
+          || submitOptions?.skipCommandInterception === true
+          || requeuesSeparately
+          || editingAnchorId !== null
+          || !canAbortSession;
+        const steersIntoTurn = (submitOptions?.steerIntoTurn === true || !asksToWait)
           && supportsSteering
           && !queuedSubmission
           && !typedInput.trimStart().startsWith('/');
@@ -2074,6 +2182,7 @@ export function useChatComposerState({
       attachedFiles,
       pastedTexts,
       buildSendOptions,
+      canAbortSession,
       currentSessionId,
       editingAnchorId,
       executeCommand,
@@ -2511,6 +2620,16 @@ export function useChatComposerState({
     });
   }, [canAbortSession, currentSessionId, selectedSession?.id, sendMessage]);
 
+  // Ends the work a session still has going after its turn: its agents,
+  // commands and watchers. Its own frame, so a Stop that arrives just as a
+  // turn ends never takes that work down.
+  const handleStopBackgroundWork = useCallback(() => {
+    const targetSessionId = selectedSession?.id || currentSessionId || null;
+    if (targetSessionId) {
+      sendMessage({ type: 'chat.stop-background', sessionId: targetSessionId });
+    }
+  }, [currentSessionId, selectedSession?.id, sendMessage]);
+
   const handleGrantToolPermission = useCallback(
     (suggestion: { entry: string; toolName: string }) => {
       if (!suggestion || provider !== 'claude') {
@@ -2634,6 +2753,8 @@ export function useChatComposerState({
     requeuesSeparately,
     pendingSteers: visiblePendingSteers,
     handleSteerOutcome,
+    handleRunEndedWithSteers,
+    takeBackSteer,
     handleVoiceTranscript,
     insertTextAtCaret,
     handleInputChange,
@@ -2643,6 +2764,7 @@ export function useChatComposerState({
     handleTextareaInput,
     syncInputOverlayScroll,
     handleAbortSession,
+    handleStopBackgroundWork,
     handlePermissionDecision,
     handleGrantToolPermission,
     handleInputFocusChange,

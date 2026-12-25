@@ -59,6 +59,11 @@ type ProviderCapabilities = {
    */
   supportsSteering: boolean;
   /**
+   * Whether a steered message can be taken back until the model reads it
+   * (`chat.steer-cancel`), which is what lets its card offer edit and delete.
+   */
+  supportsSteerCancel: boolean;
+  /**
    * Whether a session's context can be cleared: the next message starts a new
    * provider session while the earlier conversation stays readable as history.
    * Requires a history reader that can read a transcript the session row no
@@ -219,6 +224,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     // Streaming input stays open for the whole run, and a user message written
     // to it with priority `next` joins the running turn.
     supportsSteering: true,
+    supportsSteerCancel: true,
     supportsContextClearing: true,
     settings: CLAUDE_SETTINGS,
   },
@@ -237,6 +243,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     supportsSessionForking: false,
     supportsSideQuestions: false,
     supportsSteering: false,
+    supportsSteerCancel: false,
     supportsContextClearing: false,
   },
   codex: {
@@ -269,6 +276,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     supportsSideQuestions: true,
     // `turn/steer` adds input to the running turn.
     supportsSteering: true,
+    supportsSteerCancel: false,
     // The next message starts a new thread; the history reader reads each
     // earlier thread from its own rollout file.
     supportsContextClearing: true,
@@ -296,6 +304,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     supportsSessionForking: false,
     supportsSideQuestions: true,
     supportsSteering: false,
+    supportsSteerCancel: false,
     supportsContextClearing: false,
   },
   antigravity: {
@@ -324,6 +333,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     // A second session/prompt during a turn is steered into it (verified
     // against agy 1.5.19).
     supportsSteering: true,
+    supportsSteerCancel: false,
     supportsContextClearing: false,
     settings: ANTIGRAVITY_SETTINGS,
   },

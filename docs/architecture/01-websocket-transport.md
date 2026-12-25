@@ -188,7 +188,9 @@ throws is answered with `INTERNAL_ERROR`.**
 | `chat.send` | `sessionId`, `content`, `options`, `clientMessageId?` | Resolves the session row, registers the run, opens it with the turn's prompt (a user `text` row flagged `isTurnPrompt`, under `clientMessageId` when it is a plain token, so the sender recognises its own echo), dispatches to the provider runtime (`:146-158`). On a session whose previous turn left background work running, the new turn's CLI process supersedes the one that work runs under, so the work is stopped or finishes unheard; the composer asks the user before sending such a turn |
 | `chat.edit-send` | as above plus `anchorId` | Announces `history_truncated`, rewinds or resumes the provider transcript at the anchor, announces the replacement prompt, then dispatches (`:314-408`) |
 | `chat.steer` | `sessionId`, `messageId` (a UUID), `content`, `options?` | Delivers the message into the session's running turn instead of starting one: the provider writes it to the CLI's still-open stdin with priority `next`, the model reads it at its next tool-call boundary, and the provider echoes it on the run's stream at that moment (so every tab sees where it was read). The sender gets `chat_steer_accepted` once the provider has taken it. A turn that ends before reading it is held open for the follow-up turn the CLI runs it in |
-| `chat.abort` | `sessionId` | Aborts the runtime and emits the terminal `complete` on its behalf (`:415-438`) |
+| `chat.steer-cancel` | `sessionId`, `messageId` | Takes a steered message back before the model reads it (Claude only: `supportsSteerCancel`). Always answered with `chat_steer_canceled`; `canceled: false` means the model already has it |
+| `chat.abort` | `sessionId` | Stops the running turn and emits the terminal `complete` on its behalf (`:415-438`). Claude's background commands and watchers beside the turn go on, and `complete` then says `keepsBackgroundWork: true`; with none, the process ends too |
+| `chat.stop-background` | `sessionId` | Ends everything a session still has going after its turn, and the process held for it. Refused (`BACKGROUND_STOP_REFUSED`) while a turn runs, so a Stop that arrives as a turn ends cannot take that work down |
 | `chat.stop-task` | `sessionId`, `taskId` | Stops one background task (agent, workflow or backgrounded command) through the provider runtime; the runtime reports the stop on the session's stream |
 | `chat.subscribe` | `sessions: [{ sessionId, lastSeq }]` | Records these as the sessions this socket has open (replacing the previous frame's; `[]` leaves them all), so every run that later starts in one of them streams here too; acks with `chat_subscribed`, attaches this socket to a running run — or to a completed one whose session still has background work — and replays what was missed for running runs (`:448-504`) |
 | `chat.permission-response` | `requestId`, `allow`, `updatedInput?`, `message?`, `rememberEntry?` | Resolves one pending tool approval (`:511-522`) |
@@ -261,6 +263,7 @@ Every code that exists, with the line that emits it:
 | `TASK_ID_REQUIRED` | | `chat.stop-task` without a task id |
 | `NO_SUCH_TASK` | | `chat.stop-task` for a task the runtime is not tracking (already settled, or never this session's) |
 | `TASK_STOP_FAILED` | | `chat.stop-task` that the runtime could not carry out: the CLI acknowledged the stop but the task kept running, or the process could not be reached. Carries the `taskId` |
+| `BACKGROUND_STOP_REFUSED` | | `chat.stop-background` while a turn runs, or with no background work left. The client ignores it |
 | `UNKNOWN_MESSAGE_TYPE` | `:620` | Unrecognised `type` |
 | `INTERNAL_ERROR` | `:626` | Anything thrown out of a handler |
 
@@ -283,7 +286,7 @@ in `server/shared/types.ts`.**
 `history_truncated`, `task_notification`.
 
 **`GatewayEventKind` (`:204-208`) — produced by the gateway, no provider involved:**
-`chat_subscribed`, `chat_steer_accepted`, `session_upserted`, `loading_progress`, `protocol_error`,
+`chat_subscribed`, `chat_steer_accepted`, `chat_steer_canceled`, `session_upserted`, `loading_progress`, `protocol_error`,
 `scheduled_messages_changed`.
 
 `ServerEventKind` (`:217`) is their union, and its doc comment claims every server-to-client
@@ -305,12 +308,13 @@ Two kinds in those unions never appear where you would look for them:
 | `stream_delta`, `stream_end` | Provider runtime | `useChatRealtimeHandlers`, flushed on a 100 ms timer (`:189-221`) |
 | `status` | Provider runtime | Activity indicator; `text === 'token_budget'` updates the context counter, and only for the viewed session (`:329-343`) |
 | `error` | Provider runtime | A message row. **Not** terminal |
-| `complete` | Runtime, or synthesised by the registry | Terminal: clears processing state and triggers a REST tail refresh (`:237-279`). Carries the run's `runId`; the client ignores a `complete` whose `runId` it has already handled. Exactly one socket of the run's audience gets `playSound: true` and plays the completion sound; the others get `false` and show only the title indicator |
+| `complete` | Runtime, or synthesised by the registry | Terminal: clears processing state and triggers a REST tail refresh (`:237-279`). Carries the run's `runId`; the client ignores a `complete` whose `runId` it has already handled. Exactly one socket of the run's audience gets `playSound: true` and plays the completion sound; the others get `false` and show only the title indicator. `startedByAgent: true` marks a turn Claude started itself when background work woke it (it is a run like any other, opened by the runtime through `openAgentTurn`): neither happens for it |
 | `permission_request`, `permission_resolved`, `permission_cancelled` | Provider runtime | The permission banner and its pending list (`:285-328`) |
 | `history_truncated` | `chat-websocket.service.ts:388-393` | `sessionStore.truncateAt` (`:116-124`) |
 | `chat_subscribed` | `chat-websocket.service.ts:485-492` | Authoritative processing state plus pending permissions (`:126-155`) |
 | `protocol_error` | `chat-websocket.service.ts:127` | Error row, spinner cleared — except `STEER_UNAVAILABLE`, which only hands the named message back to the composer to queue, and the stop-task codes (`NO_SUCH_TASK`, `TASK_ID_REQUIRED`, `TASK_STOP_FAILED`), which leave the spinner alone since they are not about the run |
 | `chat_steer_accepted` | `chat-websocket.service.ts` (`handleChatSteer`) | Sent to the asking socket only: the steered message is in the turn; its card waits for the echo |
+| `chat_steer_canceled` | `chat-websocket.service.ts` (`handleChatSteerCancel`) | Sent to the asking socket only: whether the steered message was taken back (its card goes, and an edited one returns to the message box) |
 | `session_upserted` | `session-upsert-broadcast.service.ts:81-105` | `useProjectsState` — sidebar rows and alias folding |
 | `loading_progress` | `projects-with-sessions-fetch.service.ts:164-175` | `useProjectsState` — project scan progress (`:720-736`) |
 | `scheduled_messages_changed` | `scheduled-messages.service.ts` (`announceScheduledMessagesChanged`), on schedule, cancel, claim and failure | `useScheduledMessages` — reads the open session's scheduled list again |

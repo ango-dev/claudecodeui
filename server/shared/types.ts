@@ -1039,6 +1039,8 @@ export type ProviderRuntimeContext = {
   createQuery?: (input: { prompt: AsyncIterable<unknown>; options: AnyRecord }) => AsyncIterable<unknown> & {
     interrupt(): Promise<unknown>;
     stopTask?(taskId: string): Promise<void>;
+    /** Takes a message written to stdin back out of the CLI's queue; true when it had not been read. */
+    cancelAsyncMessage?(messageId: string): Promise<boolean>;
     /** Live switches a held process takes when the next turn changes model or permission mode. */
     setModel?(model?: string): Promise<void>;
     setPermissionMode?(mode: string): Promise<unknown>;
@@ -1059,6 +1061,19 @@ export type ProviderRuntimeContext = {
     waitedFor?: SessionBackgroundWaitNotice['waitedFor'];
     at: Date;
   }) => NormalizedMessage | null;
+  /**
+   * Opens a run for a turn the agent starts by itself while its process is
+   * held for background work (a finished command or a watcher wakes it), and
+   * returns the writer to stream it to. As a run it can be stopped, written
+   * into and rejoined like any other. Null when the session already has a run
+   * going. Production wires it to the chat run registry; unset (tests, no app
+   * session), the turn streams on after its predecessor's `complete`.
+   */
+  openAgentTurn?: (input: {
+    sessionId: string;
+    providerSessionId: string | null;
+    userId: string | number | null;
+  }) => ProviderRuntimeWriter | null;
 };
 
 export type ProviderRunFunction = (

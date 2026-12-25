@@ -976,6 +976,8 @@ export type PendingSteer = {
    * with options of its own, is open.
    */
   sendOptions: QueuedSendOptions;
+  /** When it was sent (epoch ms), to recognise its saved copy by where the agent keeps no id. */
+  sentAt: number;
   status: 'sending' | 'accepted';
 };
 
@@ -986,7 +988,7 @@ export type PendingSteer = {
  * agent read it; its echo is in the transcript). `delivered` is reported for
  * every live user message, so the composer matches it against its own ids.
  */
-export type SteerOutcome = 'accepted' | 'refused' | 'delivered';
+export type SteerOutcome = 'accepted' | 'refused' | 'delivered' | 'canceled' | 'cancelRefused';
 
 /** A long paste the chat composer shows as a card instead of in the message box; it is sent as a `.txt` file attachment (inline only after a typed slash command or in a scheduled message). */
 export type PastedText = {

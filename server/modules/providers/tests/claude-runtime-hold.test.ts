@@ -817,6 +817,30 @@ test('a message sent while the CLI relays a finished task settles on its own res
   });
 });
 
+// The CLI reads a waiting message at the relay turn's next tool call when there
+// is one, and then ends both with a single `result`.
+test('a message the CLI reads inside the relay turn settles with that turn\'s result', async () => {
+  await withTwoRuns(async ({ first, firstSent, secondSent, startFirst, startSecond }) => {
+    const firstRun = startFirst();
+    await holdForAgent(first, firstSent);
+    first.script.emit(taskNotification('a1', 'toolu_agent', 'completed'));
+    first.script.emit(init());
+    await settle();
+
+    const secondRun = startSecond();
+    await waitFor(() => first.script.prompts.length === 2);
+    const handedOver = first.script.prompts[1] as { uuid: string; message: unknown };
+    first.script.emit({ type: 'user', session_id: NATIVE_ID, parent_tool_use_id: null, isReplay: true, uuid: handedOver.uuid, message: handedOver.message });
+    first.script.emit(result());
+
+    await secondRun;
+    assert.equal(secondSent.filter((message) => message.kind === 'complete').length, 1);
+    await waitFor(() => first.script.released());
+    first.script.end();
+    await firstRun;
+  });
+});
+
 // Monitor, ScheduleWakeup and CronCreate report no task, so the process is held
 // on the static rule with an empty tracker. That hold is still background work:
 // a send the held process cannot take would drop the pending wake-up, so the

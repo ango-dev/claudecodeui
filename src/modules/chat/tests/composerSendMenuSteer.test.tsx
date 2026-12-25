@@ -7,10 +7,10 @@ import '@/modules/i18n';
 import ComposerSendMenu from '@/modules/chat/composer/ComposerSendMenu';
 
 /**
- * The send menu's Steer row: while a turn is written, a provider that can take
- * a message into the running turn gets a row for it right under Queue. It is
- * gated by the capability like the side-question row, and only a turn being
- * written has anything to steer — background-only work does not.
+ * The send menu while a turn is written: for a provider that can take a
+ * message into the running turn, Queue hands it over (choice `steer`) and
+ * "After this turn" is the row that waits for the turn's end (choice `queue`).
+ * Without that capability, and over background-only work, Queue waits.
  */
 
 const renderMenu = (
@@ -36,7 +36,7 @@ const open = () => {
 };
 
 const labels = (menu: HTMLElement) => Array.from(menu.querySelectorAll<HTMLElement>('[role^="menuitem"]'))
-  .map((row) => (row.textContent ?? '').replace(/(Queue|Steer|Side question|Stop|Send anyway).*/s, '$1'));
+  .map((row) => (row.textContent ?? '').replace(/(Queue|After this turn|Side question|Stop|Send anyway).*/s, '$1'));
 
 const row = (menu: HTMLElement, label: string) => {
   const found = Array.from(menu.querySelectorAll<HTMLElement>('[role^="menuitem"]'))
@@ -49,34 +49,35 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test('while a turn is written, Steer sits right under Queue and reports its choice', () => {
+test('while a turn is written, Queue goes into it and After this turn waits for its end', () => {
   const { onSelect } = renderMenu('responding');
   const menu = open();
 
-  assert.deepEqual(labels(menu), ['Queue', 'Steer', 'Side question', 'Stop']);
-  assert.match(row(menu, 'Steer').textContent ?? '', /Send into this turn; read at the next tool call/);
+  assert.deepEqual(labels(menu), ['Queue', 'After this turn', 'Side question', 'Stop']);
+  assert.match(row(menu, 'Queue').textContent ?? '', /reads it at its next step/);
 
-  fireEvent.click(row(menu, 'Steer'));
-  assert.deepEqual(onSelect.mock.calls, [['steer']]);
+  fireEvent.click(row(menu, 'Queue'));
+  fireEvent.click(row(open(), 'After this turn'));
+  assert.deepEqual(onSelect.mock.calls, [['steer'], ['queue']]);
 });
 
-test('a provider that cannot steer gets no Steer row', () => {
+test('a provider that cannot steer has one Queue row, which waits', () => {
   renderMenu('responding', { supportsSteering: false });
 
   assert.deepEqual(labels(open()), ['Queue', 'Side question', 'Stop']);
 });
 
-test('background-only work has no turn to steer, so the row is left out', () => {
+test('background-only work has no turn to read it, so Queue waits', () => {
   renderMenu('background');
 
   assert.deepEqual(labels(open()), ['Queue', 'Side question', 'Send anyway']);
 });
 
-test('without input, Steer is disabled like Queue', () => {
+test('without input, Queue is disabled', () => {
   const { onSelect } = renderMenu('responding', { hasInput: false });
   const menu = open();
 
-  const steer = row(menu, 'Steer') as HTMLButtonElement;
+  const steer = row(menu, 'Queue') as HTMLButtonElement;
   assert.ok(steer.disabled || steer.getAttribute('aria-disabled') === 'true');
   fireEvent.click(steer);
   assert.equal(onSelect.mock.calls.length, 0);

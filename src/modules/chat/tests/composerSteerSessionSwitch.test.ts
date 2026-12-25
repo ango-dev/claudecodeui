@@ -19,7 +19,8 @@ import type { PermissionMode, Project, SessionActivityMap } from '@/shared/types
  * before the agent read an accepted message gave it back only if that
  * session was open at the time. The cards are now kept per session (hidden
  * while another is open), a refusal queues the message for its own session,
- * and a stop puts it back in that session's composer.
+ * and so does the run's end; found idle without having seen that end, the
+ * saved conversation decides whether it goes back in that session's composer.
  */
 
 const PROJECT: Project = { projectId: 'project-1', displayName: 'Project One', fullPath: '/tmp/project-one' };
@@ -141,7 +142,7 @@ test('a steer refused after the user switched sessions is queued for its own ses
   assert.deepEqual(view.result.current.pendingSteers, [], 'the card is settled');
 });
 
-test('an accepted steer whose run stops while another session is open goes back into its own composer', async () => {
+test('an accepted steer whose run was found over while another session is open goes back into its own composer', async () => {
   const { view, sent } = render();
   const notes = new File(['x'], 'notes.txt', { type: 'text/plain' });
   const messageId = await steer(view, sent, 'stop after this file', [notes]);
@@ -149,13 +150,13 @@ test('an accepted steer whose run stops while another session is open goes back 
 
   view.rerender({ sessionId: S2, processingSessions: running(S1) });
   await act(async () => { view.result.current.setInput('typed in session two'); });
-  // The user stops session one from the sidebar; its run ends unread.
+  // Session one is idle at the next poll, without its `complete` seen here.
   view.rerender({ sessionId: S2, processingSessions: new Map() });
+  await vi.waitFor(() => assert.equal(readDraftText(S1), 'stop after this file', 'kept as session one\'s draft'));
 
   assert.equal(view.result.current.input, 'typed in session two', 'the open composer is not touched');
   assert.deepEqual(view.result.current.attachedFiles, []);
-  assert.equal(readDraftText(S1), 'stop after this file', 'kept as session one\'s draft');
-  assert.equal(queued.size, 0, 'not sent behind the user\'s back after a stop');
+  assert.equal(queued.size, 0, 'not sent twice on a guess');
 
   view.rerender({ sessionId: S1, processingSessions: new Map() });
   assert.equal(view.result.current.input, 'stop after this file');

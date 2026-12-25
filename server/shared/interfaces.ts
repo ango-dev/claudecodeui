@@ -145,6 +145,12 @@ export interface IProviderRuntime {
    * a runtime that keeps its CLI's input open during a turn implements this.
    */
   steer?(sessionId: string, command: string, options: AnyRecord): Promise<boolean>;
+  /**
+   * Takes back a message delivered by `steer` that the model has not read yet,
+   * by its `messageId`. Resolves false once it has been read, or when no turn
+   * is running. Only a runtime whose CLI can drop a pending message has it.
+   */
+  cancelSteer?(sessionId: string, messageId: string): Promise<boolean>;
 }
 
 /**

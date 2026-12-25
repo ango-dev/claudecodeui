@@ -34,7 +34,7 @@ type SteerCall = { provider: string; sessionId: string; command: string; options
  */
 async function withGateway(
   { accepts, running }: { accepts: boolean; running: boolean },
-  runTest: (context: { socket: ReturnType<typeof createFakeSocket>; steers: SteerCall[] }) => Promise<void>,
+  runTest: (context: { socket: ReturnType<typeof createFakeSocket>; steers: SteerCall[]; calls: string[] }) => Promise<void>,
 ): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
   const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'chat-steer-'));
@@ -44,6 +44,7 @@ async function withGateway(
   await initializeDatabase();
 
   const steers: SteerCall[] = [];
+  const calls: string[] = [];
   const socket = createFakeSocket();
 
   try {
@@ -68,11 +69,18 @@ async function withGateway(
             steers.push({ provider, sessionId, command, options });
             return accepts;
           },
+          cancelSteer: async (_provider: string, _sessionId: string, messageId: string) => {
+            calls.push(`cancel ${messageId}`);
+            return accepts;
+          },
+          stopBackgroundWork: () => { calls.push('stop background'); return accepts; },
+          abort: async () => { calls.push('abort'); return true; },
+          hasBackgroundWork: () => accepts,
         } as never,
       },
     );
 
-    await runTest({ socket, steers });
+    await runTest({ socket, steers, calls });
   } finally {
     connectedClients.clear();
     chatRunRegistry.clearAll();
@@ -156,4 +164,47 @@ test('an empty steer is refused before it reaches the runtime', async () => {
     assert.equal(steers.length, 0);
     assert.equal(socket.frames.at(-1)?.code, 'MESSAGE_REQUIRED');
   });
+});
+
+test('chat.steer-cancel says whether the message was taken back in time', async () => {
+  for (const accepts of [true, false]) {
+    await withGateway({ accepts, running: true }, async ({ socket, calls }) => {
+      socket.emit('message', JSON.stringify({ type: 'chat.steer-cancel', sessionId: SESSION_ID, messageId: MESSAGE_ID }));
+      await settle();
+
+      assert.deepEqual(calls, [`cancel ${MESSAGE_ID}`]);
+      assert.equal(socket.frames.at(-1)?.kind, 'chat_steer_canceled');
+      assert.equal(socket.frames.at(-1)?.messageId, MESSAGE_ID);
+      assert.equal(socket.frames.at(-1)?.canceled, accepts);
+    });
+  }
+});
+
+test('chat.stop-background ends background work, but never while a turn runs', async () => {
+  await withGateway({ accepts: true, running: false }, async ({ socket, calls }) => {
+    socket.emit('message', JSON.stringify({ type: 'chat.stop-background', sessionId: SESSION_ID }));
+    await settle();
+    assert.deepEqual(calls, ['stop background']);
+    assert.equal(socket.frames.length, 0, 'the stopped tasks report themselves');
+  });
+  await withGateway({ accepts: true, running: true }, async ({ socket, calls }) => {
+    socket.emit('message', JSON.stringify({ type: 'chat.stop-background', sessionId: SESSION_ID }));
+    await settle();
+    assert.deepEqual(calls, [], 'a turn that has just begun is for Stop to end');
+    assert.equal(socket.frames.at(-1)?.code, 'BACKGROUND_STOP_REFUSED');
+  });
+});
+
+test('a stopped turn says whether its background work goes on', async () => {
+  for (const accepts of [true, false]) {
+    await withGateway({ accepts, running: true }, async ({ socket }) => {
+      chatRunRegistry.attachConnection(SESSION_ID, socket as never);
+      socket.emit('message', JSON.stringify({ type: 'chat.abort', sessionId: SESSION_ID }));
+      await settle();
+
+      const complete = socket.frames.find((frame) => frame.kind === 'complete');
+      assert.equal(complete?.aborted, true);
+      assert.equal(complete?.keepsBackgroundWork, accepts ? true : undefined);
+    });
+  }
 });

@@ -91,6 +91,7 @@ type ProviderCapabilities = {
   supportsSessionForking?: boolean;
   supportsSideQuestions?: boolean;
   supportsSteering?: boolean;
+  supportsSteerCancel?: boolean;
   supportsContextClearing?: boolean;
 };
 
@@ -502,6 +503,7 @@ export function useChatProviderState({
   const supportsSessionForking = Boolean(providerCapabilities?.[provider]?.supportsSessionForking);
   const supportsSideQuestions = Boolean(providerCapabilities?.[provider]?.supportsSideQuestions);
   const supportsSteering = Boolean(providerCapabilities?.[provider]?.supportsSteering);
+  const supportsSteerCancel = Boolean(providerCapabilities?.[provider]?.supportsSteerCancel);
   const supportsContextClearing = Boolean(providerCapabilities?.[provider]?.supportsContextClearing);
 
   const resolvePermissionModeForProvider = useCallback((
@@ -1290,6 +1292,7 @@ export function useChatProviderState({
     supportsSessionForking,
     supportsSideQuestions,
     supportsSteering,
+    supportsSteerCancel,
     supportsContextClearing,
   };
 }

@@ -115,6 +115,8 @@ type UseChatRealtimeHandlersArgs = {
    * for every live user message, steered or not — `delivered` with its id.
    */
   onSteerOutcome?: (sessionId: string, messageId: string, outcome: SteerOutcome) => void;
+  /** Called when a run's `complete` arrives, so messages sent into it that the agent never read go out next. */
+  onRunEndedWithSteers?: (sessionId: string) => void;
 };
 
 /* ------------------------------------------------------------------ */
@@ -151,6 +153,7 @@ export function useChatRealtimeHandlers({
   requestLatestMessages,
   sessionStore,
   onSteerOutcome,
+  onRunEndedWithSteers,
 }: UseChatRealtimeHandlersArgs) {
   // Session switches can send `chat.subscribe` before this effect has a chance
   // to rebind the websocket listener. Read the visible session id from a ref
@@ -331,7 +334,20 @@ export function useChatRealtimeHandlers({
           return;
         }
 
+        case 'chat_steer_canceled': {
+          // The answer to this tab's request to take a message back.
+          if (sid && typeof msg.messageId === 'string') {
+            onSteerOutcome?.(sid, msg.messageId, msg.canceled === true ? 'canceled' : 'cancelRefused');
+          }
+          return;
+        }
+
         case 'protocol_error': {
+          // The background work ended, or a turn began, as its Stop arrived:
+          // nothing is wrong, and the busy state is right as it is.
+          if (msg.code === 'BACKGROUND_STOP_REFUSED') {
+            return;
+          }
           // A message sent into a turn that had already ended. The run is not
           // failing — it finished — so nothing is shown or idled here; the
           // composer sends the message as the next turn instead.
@@ -551,12 +567,16 @@ export function useChatRealtimeHandlers({
           // indicator derives from the processing map, so the entry changes
           // immediately and atomically: a turn that ended with tasks still
           // running leaves the session as background work — the CLI is held
-          // open for them — and any other leaves it idle. An abort releases
-          // the CLI and takes that work down with it.
-          if (sid && !msg.aborted) {
+          // open for them — and any other leaves it idle. A stopped turn
+          // leaves such work running too when the server says so; otherwise
+          // the stop took it down.
+          if (sid && (!msg.aborted || msg.keepsBackgroundWork === true)) {
             reportRemainingBackgroundWork(sid);
           } else {
             onSessionIdle?.(sid);
+          }
+          if (sid) {
+            onRunEndedWithSteers?.(sid);
           }
           if (sid === activeViewSessionId) {
             pendingPermissionRequestsRef.current = [];
@@ -579,7 +599,9 @@ export function useChatRealtimeHandlers({
           // the server marks a single page's copy with `playSound: true` (the
           // one in front of the user) and the rest with `false`. A server
           // that does not choose leaves the field out, and the page plays.
-          if (msg.success !== false) {
+          // A turn Claude started itself, as a watcher or finished command woke
+          // it, is not an answer anyone waits for, and can come every minute.
+          if (msg.success !== false && msg.startedByAgent !== true) {
             showCompletionTitleIndicator();
             if (msg.playSound !== false) {
               void playSessionNotification({ event: 'finished', sessionId: soundSessionId });
@@ -714,5 +736,6 @@ export function useChatRealtimeHandlers({
     requestLatestMessages,
     sessionStore,
     onSteerOutcome,
+    onRunEndedWithSteers,
   ]);
 }

@@ -4,6 +4,7 @@ import { postBackgroundWaitNotice } from '@/modules/providers/services/backgroun
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import { keepAwakeService } from '@/modules/system/index.js';
+import { chatRunRegistry } from '@/modules/websocket/index.js';
 import type { IProvider } from '@/shared/interfaces.js';
 import type {
   AnyRecord,
@@ -35,6 +36,8 @@ type ProviderRuntimeServiceDependencies = {
   createQuery?: ProviderRuntimeContext['createQuery'];
   /** Stores a background-wait notice in the session's history (see ProviderRuntimeContext). */
   postBackgroundWaitNotice: NonNullable<ProviderRuntimeContext['postBackgroundWaitNotice']>;
+  /** Opens a run for a turn an agent starts itself (see ProviderRuntimeContext). */
+  openAgentTurn(input: Parameters<NonNullable<ProviderRuntimeContext['openAgentTurn']>>[0] & { provider: LLMProvider }): ProviderRuntimeWriter | null;
   /** Takes a keep-awake hold for one run; the returned function releases it. */
   holdKeepAwake(): () => void;
 };
@@ -47,6 +50,14 @@ const defaultDependencies: ProviderRuntimeServiceDependencies = {
     providerModelsService.resolveResumeModel(provider, sessionId, requestedModel),
   getProviderModels: (provider) => providerModelsService.getProviderModels(provider),
   postBackgroundWaitNotice,
+  openAgentTurn: ({ sessionId, provider, providerSessionId, userId }) => chatRunRegistry.startRun({
+    appSessionId: sessionId,
+    provider,
+    providerSessionId,
+    // Nobody asked for it; everyone who has the session open is added.
+    connection: null,
+    userId,
+  })?.writer ?? null,
   holdKeepAwake: () => keepAwakeService.acquire(),
 };
 
@@ -71,6 +82,7 @@ export function createProviderRuntimeService(
     getProviderModels: async () => dependencies.getProviderModels(provider.id),
     normalizeMessage: (raw, sessionId) => provider.sessions.normalizeMessage(raw, sessionId),
     postBackgroundWaitNotice: dependencies.postBackgroundWaitNotice,
+    openAgentTurn: (input) => dependencies.openAgentTurn({ ...input, provider: provider.id }),
     async isProviderInstalled() {
       try {
         return (await provider.auth.getStatus()).installed;
@@ -130,6 +142,26 @@ export function createProviderRuntimeService(
       // A runtime that cannot write into a running turn has nothing to steer.
       const { runtime } = dependencies.resolveProvider(providerName);
       return Boolean(await runtime.steer?.(sessionId, command, options));
+    },
+
+    async cancelSteer(providerName: LLMProvider, sessionId: string, messageId: string): Promise<boolean> {
+      const { runtime } = dependencies.resolveProvider(providerName);
+      return Boolean(await runtime.cancelSteer?.(sessionId, messageId));
+    },
+
+    /**
+     * Ends what a session still has going after its turn: its background work
+     * and the process held for it. False when the runtime holds none.
+     */
+    stopBackgroundWork(providerName: LLMProvider, sessionId: string): boolean {
+      const { runtime } = dependencies.resolveProvider(providerName);
+      const isHeld = (runtime.listBackgroundWork?.() ?? []).some((entry) => entry.sessionId === sessionId)
+        || (runtime.listHeldProcesses?.() ?? []).some((entry) => entry.sessionId === sessionId);
+      if (!isHeld || !runtime.releaseHeldProcess) {
+        return false;
+      }
+      runtime.releaseHeldProcess(sessionId);
+      return true;
     },
 
     hasBackgroundWork(sessionId: string): boolean {

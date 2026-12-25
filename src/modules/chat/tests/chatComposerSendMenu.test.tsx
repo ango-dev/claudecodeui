@@ -403,15 +403,16 @@ test('editing with no background work has no Save & stop', () => {
   assert.equal(screen.queryByRole('button', { name: 'Save & stop background work' }), null);
 });
 
-test('turn running, input present, steering supported: Steer sits right under the queue rows', () => {
+test('turn running, input present, steering supported: Queue reaches this turn, and waiting for its end is a row of its own', () => {
   render(<UiPreferencesProvider><ChatComposer {...props({ isLoading: true, supportsSideQuestions: true, supportsSteering: true })} /></UiPreferencesProvider>);
   fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
 
   const labels = menuLabels();
-  assert.equal(labels.length, 5, `Queue, Queue separately, Steer, Side question, Stop, got: ${labels.join(' | ')}`);
-  assert.ok(labels[0]?.startsWith('Queue') && !labels[0]?.startsWith('Queue separately'));
-  assert.ok(labels[1]?.startsWith('Queue separately'));
-  assert.ok(labels[2]?.startsWith('Steer'));
+  assert.equal(labels.length, 5, `Queue, After this turn, Queue separately, Side question, Stop, got: ${labels.join(' | ')}`);
+  assert.ok(labels[0]?.startsWith('QueueClaude reads it at its next step'));
+  assert.match(labels[0] ?? '', /↵$/, 'it is what Enter does');
+  assert.ok(labels[1]?.startsWith('After this turn') && !labels[1]?.includes('↵'));
+  assert.ok(labels[2]?.startsWith('Queue separately'));
   assert.ok(labels[3]?.startsWith('Side question'));
   assert.ok(labels[4]?.startsWith('Stop'));
 });
@@ -522,6 +523,7 @@ const STEER: PendingSteer = {
   attachments: [],
   uploadedAttachments: [],
   sendOptions: {},
+  sentAt: 0,
   status: 'accepted',
 };
 const QUEUED: QueuedDraft = { id: 'q-1', content: 'then run the tests', attachments: [] };
@@ -531,8 +533,8 @@ test('a steered message is drawn on top of the message box, saying who reads it 
 
   const stack = container.querySelector('[data-slot="queued-attached"]');
   assert.ok(stack, 'one attached block');
-  assert.ok(stack?.textContent?.includes('Steering'));
-  assert.ok(stack?.textContent?.includes('Claude reads it at its next tool call'));
+  assert.ok(stack?.textContent?.includes('Queued'));
+  assert.ok(stack?.textContent?.includes('Claude reads it at its next step'));
   assert.ok(stack?.textContent?.includes('use the other file'));
   assert.ok(container.querySelector('[data-slot="prompt-input-box"]')?.className.includes('rounded-t-none'), 'the box joins it flush');
 });
@@ -553,4 +555,15 @@ test('with combining off, the queued strip stands apart and only the steered mes
   assert.ok(stack?.querySelector('[data-testid="steered-message-card"]'));
   assert.equal(stack?.querySelector('[data-testid="queued-message-card"]'), null, 'the strip is not inside the attached block');
   assert.ok(container.querySelector('[data-testid="queued-message-card"]'), 'the strip is shown');
+});
+
+test('a message the agent has not read yet can be edited or deleted, where the provider can take it back', () => {
+  const onTakeBackSteer = vi.fn();
+  const { rerender } = render(<UiPreferencesProvider><ChatComposer {...props({ isLoading: true, input: '', pendingSteers: [STEER], onTakeBackSteer })} /></UiPreferencesProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit queued message' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Delete queued message' }));
+  assert.deepEqual(onTakeBackSteer.mock.calls, [[STEER.messageId, 'edit'], [STEER.messageId, 'delete']]);
+
+  rerender(<UiPreferencesProvider><ChatComposer {...props({ isLoading: true, input: '', pendingSteers: [STEER] })} /></UiPreferencesProvider>);
+  assert.equal(screen.queryByRole('button', { name: 'Edit queued message' }), null);
 });

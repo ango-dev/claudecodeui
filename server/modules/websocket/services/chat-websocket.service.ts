@@ -99,6 +99,10 @@ export type ProviderRuntimeGateway = SideQuestionRuntime & {
   stopBackgroundTask(provider: LLMProvider, sessionId: string, taskId: string): Promise<boolean>;
   /** Delivers a message into the session's running turn; false when no turn can take it. */
   steer(provider: LLMProvider, sessionId: string, command: string, options: AnyRecord): Promise<boolean>;
+  /** Takes back a steered message the model has not read; false once it has. */
+  cancelSteer(provider: LLMProvider, sessionId: string, messageId: string): Promise<boolean>;
+  /** Ends the session's background work and the process held for it; false when there is none. */
+  stopBackgroundWork(provider: LLMProvider, sessionId: string): boolean;
   /** Whether a provider runtime still holds background work for the session after its turn ended. */
   hasBackgroundWork(sessionId: string): boolean;
   /**
@@ -927,6 +931,62 @@ async function handleChatSteer(
   });
 }
 
+/**
+ * Handles `chat.steer-cancel`: takes a message sent with `chat.steer` back
+ * before the model reads it, so its card can be edited or deleted like a
+ * queued one. Always answered with `chat_steer_canceled`, whose `canceled` is
+ * false when the model already has it: the message then stands and shows up in
+ * the transcript where it was read.
+ */
+async function handleChatSteerCancel(
+  ws: WebSocket,
+  data: AnyRecord,
+  dependencies: ChatWebSocketDependencies
+): Promise<void> {
+  const resolved = resolveSendTarget(ws, data, dependencies, 'chat.steer-cancel');
+  if (!resolved) {
+    return;
+  }
+  const { sessionId, provider } = resolved;
+  const messageId = typeof data.messageId === 'string' ? data.messageId.trim() : '';
+  const canceled = Boolean(messageId)
+    && await dependencies.runtime.cancelSteer(provider, sessionId, messageId);
+  sendJson(ws, {
+    kind: 'chat_steer_canceled',
+    sessionId,
+    messageId,
+    canceled,
+    timestamp: new Date().toISOString(),
+  });
+}
+
+/**
+ * Handles `chat.stop-background`: ends everything a session still has going
+ * after its turn. Its own frame rather than a second meaning of `chat.abort`,
+ * so a Stop that arrives just as the turn ends never takes down work the user
+ * meant to keep. The provider reports the stopped tasks on the session's
+ * stream.
+ */
+function handleChatStopBackground(
+  ws: WebSocket,
+  data: AnyRecord,
+  dependencies: ChatWebSocketDependencies
+): void {
+  const resolved = resolveSendTarget(ws, data, dependencies, 'chat.stop-background');
+  if (!resolved) {
+    return;
+  }
+  const { sessionId, provider } = resolved;
+  if (chatRunRegistry.isProcessing(sessionId)) {
+    // A turn (one Claude started, say) has begun meanwhile; Stop ends that.
+    sendProtocolError(ws, 'BACKGROUND_STOP_REFUSED', `Session "${sessionId}" is running a turn; stop that first.`, sessionId);
+    return;
+  }
+  if (!dependencies.runtime.stopBackgroundWork(provider, sessionId)) {
+    sendProtocolError(ws, 'BACKGROUND_STOP_REFUSED', `Session "${sessionId}" has no background work running.`, sessionId);
+  }
+}
+
 type TrackedChatRun = NonNullable<ReturnType<typeof chatRunRegistry.getRun>>;
 
 /**
@@ -945,6 +1005,7 @@ async function abortRunningRun(run: TrackedChatRun, dependencies: ChatWebSocketD
   chatRunRegistry.completeRunIfCurrent(run, {
     exitCode: success ? 0 : 1,
     aborted: true,
+    keepsBackgroundWork: dependencies.runtime.hasBackgroundWork(run.appSessionId),
   });
 }
 
@@ -1077,8 +1138,8 @@ function isRunOfAnotherUser(run: TrackedChatRun | null | undefined, userId: stri
  * session stop route, which plugin UIs reach as `stopSession`. The run ends
  * as a stop, not an error: its watchers get the one aborted `complete`.
  *
- * Background work that outlives a turn is not touched, as the Stop button
- * does not touch it either; stopSessionBackgroundTask stops one task.
+ * Background work beside the turn is spared where the agent allows it, as for
+ * the Stop button; stopSessionBackgroundTask stops one task.
  */
 export async function stopSessionTurn(
   input: { sessionId: string; provider?: LLMProvider | null; userId: string | number | null },
@@ -1237,7 +1298,9 @@ function handlePermissionResponse(data: AnyRecord, dependencies: ChatWebSocketDe
  * - `chat.edit-send`           { sessionId, anchorId, content, options?, clientMessageId? }
  * - `chat.side_question`       { sessionId, sideQuestionId, question, options?: { model? } }
  * - `chat.steer`               { sessionId, messageId, content, options? }
+ * - `chat.steer-cancel`        { sessionId, messageId } — answered with `chat_steer_canceled` { messageId, canceled }
  * - `chat.abort`               { sessionId }
+ * - `chat.stop-background`     { sessionId }
  * - `chat.stop-task`           { sessionId, taskId }
  * - `chat.subscribe`           { sessions: [{ sessionId, lastSeq? }] }
  * - `chat.permission-response` { requestId, allow, updatedInput?, message?, rememberEntry? }
@@ -1382,6 +1445,12 @@ export function handleChatConnection(
           return;
         case 'chat.side_question':
           handleChatSideQuestion(ws, data, dependencies);
+          return;
+        case 'chat.steer-cancel':
+          await handleChatSteerCancel(ws, data, dependencies);
+          return;
+        case 'chat.stop-background':
+          handleChatStopBackground(ws, data, dependencies);
           return;
         case 'chat.steer':
           await handleChatSteer(ws, data, dependencies);

@@ -202,6 +202,7 @@ function ChatInterface({
     supportsSessionForking,
     supportsSideQuestions,
     supportsSteering,
+    supportsSteerCancel,
     supportsContextClearing,
   } = useChatProviderState({
     selectedSession,
@@ -321,6 +322,8 @@ function ChatInterface({
     requeuesSeparately,
     pendingSteers,
     handleSteerOutcome,
+    handleRunEndedWithSteers,
+    takeBackSteer,
     handleVoiceTranscript,
     insertTextAtCaret,
     handleInputChange,
@@ -330,6 +333,7 @@ function ChatInterface({
     handleTextareaInput,
     syncInputOverlayScroll,
     handleAbortSession,
+    handleStopBackgroundWork,
     handlePermissionDecision,
     handleGrantToolPermission,
     handleInputFocusChange,
@@ -407,6 +411,7 @@ function ChatInterface({
     requestLatestMessages,
     sessionStore,
     onSteerOutcome: handleSteerOutcome,
+    onRunEndedWithSteers: handleRunEndedWithSteers,
   });
 
   // Lets other modules (through the command palette ops) hand text to the
@@ -810,6 +815,7 @@ function ChatInterface({
           activity={sessionActivity}
           isLoading={isProcessing}
           onAbortSession={handleAbortSession}
+          onStopBackgroundWork={handleStopBackgroundWork}
           canAbortSession={canAbortSession}
           permissionMode={permissionMode}
           availablePermissionModes={availablePermissionModes}
@@ -847,6 +853,7 @@ function ChatInterface({
           onSendMenuChoice={handleSendMenuChoice}
           supportsSteering={supportsSteering}
           pendingSteers={pendingSteers}
+          onTakeBackSteer={supportsSteerCancel ? takeBackSteer : undefined}
           attachedFiles={attachedFiles}
           pastedTexts={pastedTexts}
           onChangePastedText={updatePastedText}

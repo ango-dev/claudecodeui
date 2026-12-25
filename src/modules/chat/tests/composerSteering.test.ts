@@ -10,12 +10,12 @@ import { resetChatDrafts } from '@/shared/chatDrafts';
 import type { PermissionMode, Project, ProjectSession } from '@/shared/types';
 
 /**
- * Steering: while a turn runs, the send menu's Steer row sends the message
- * into that turn (`chat.steer`) instead of queueing it until the turn ends.
- * The composer sends it, shows it as a card until the agent reads it, and
- * handles the two ways it can fail to land: the turn had already ended
- * (refused → queued as the next turn) and the run stopped before the agent
- * read it (→ back into the composer).
+ * Steering: while a turn runs, Enter (and the send menu's Queue) sends the
+ * message into that turn (`chat.steer`), which the agent reads at its next
+ * step, instead of queueing it until the turn ends. The composer shows it as a
+ * card until it is read, can take it back until then, and handles the ways it
+ * can fail to land: the turn had already ended, or was stopped before the
+ * agent read it (→ queued as the next turn).
  */
 
 type StoredQueued = { id: string; content: string; options?: Record<string, unknown>; attachments: unknown[] };
@@ -25,6 +25,8 @@ const SESSION: ProjectSession = { id: 'session-1' };
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 let queued: Map<string, StoredQueued>;
+/** The session's saved conversation, as the messages endpoint returns it. */
+let savedMessages: Array<Record<string, unknown>>;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
   status,
@@ -50,6 +52,9 @@ const fakeServer = async (url: RequestInfo | URL, init?: RequestInit): Promise<R
   }
   if (path.endsWith('/api/user/drafts') && method === 'GET') {
     return json({ success: true, drafts: [] });
+  }
+  if (path.includes('/messages')) {
+    return json({ success: true, data: { messages: savedMessages } });
   }
   return json([]);
 };
@@ -86,7 +91,7 @@ const render = (initialProps: Partial<Props> = {}) => {
 
 type View = ReturnType<typeof render>['view'];
 
-/** Types the message and chooses Steer from the send menu. */
+/** Types the message and chooses Queue from the send menu. */
 const steer = async (view: View, text: string, files: File[] = []) => {
   await act(async () => {
     view.result.current.setInput(text);
@@ -113,6 +118,7 @@ beforeEach(async () => {
   // Attachments upload through XMLHttpRequest; it goes to the fetch handler below.
   vi.stubGlobal('XMLHttpRequest', FetchBackedXhr);
   queued = new Map();
+  savedMessages = [];
   resetChatDrafts();
   localStorage.clear();
   vi.stubGlobal('fetch', vi.fn(fakeServer));
@@ -185,19 +191,70 @@ test('a steer refused because the turn had ended is queued as the next turn, lea
   assert.equal(view.result.current.input, 'half-typed', 'the composer is not touched');
 });
 
-test('a run that ends with an accepted message unread puts it back in the composer', async () => {
+test('a run that ends with an accepted message unread sends it as the next turn', async () => {
   const { view, sent } = render();
-  await steer(view, 'stop after this file');
+  await steer(view, 'do this instead');
   const messageId = String(steerFrames(sent)[0].messageId);
   act(() => view.result.current.handleSteerOutcome('session-1', messageId, 'accepted'));
   await act(async () => { view.result.current.setInput('typed since'); });
 
-  // The user pressed stop before the agent reached a tool call.
+  // The user pressed Stop before the agent's next step.
+  await act(async () => { view.result.current.handleRunEndedWithSteers('session-1'); });
   view.rerender({ isLoading: false, supportsSteering: true });
 
+  await vi.waitFor(() => assert.equal(queued.get('session-1')?.content, 'do this instead'));
   assert.deepEqual(view.result.current.pendingSteers, []);
-  assert.equal(view.result.current.input, 'stop after this file\n\ntyped since');
-  assert.equal(queued.size, 0, 'not sent behind the user\'s back after a stop');
+  assert.equal(view.result.current.input, 'typed since', 'the composer is not touched');
+});
+
+test('a session found idle after the page slept: what was read is done, the rest goes back to the composer', async () => {
+  const { view, sent } = render();
+  await steer(view, 'read meanwhile');
+  await steer(view, 'same words, other agent');
+  await steer(view, 'never read');
+  const ids = steerFrames(sent).map((frame) => String(frame.messageId));
+  act(() => { for (const id of ids) view.result.current.handleSteerOutcome('session-1', id, 'accepted'); });
+  savedMessages = [
+    { kind: 'text', role: 'user', id: ids[0], content: 'read meanwhile', timestamp: new Date().toISOString() },
+    { kind: 'text', role: 'user', id: 'item_7', content: 'same words, other agent', timestamp: new Date().toISOString() },
+    // An older message with the same words is not this one.
+    { kind: 'text', role: 'user', id: 'item_1', content: 'never read', timestamp: '2020-01-01T00:00:00Z' },
+  ];
+
+  // Idle, with the run's end never seen here.
+  view.rerender({ isLoading: false, supportsSteering: true });
+
+  await vi.waitFor(() => assert.equal(view.result.current.input, 'never read'));
+  assert.deepEqual(view.result.current.pendingSteers, []);
+  assert.equal(queued.size, 0, 'not sent twice on a guess');
+});
+
+test('a message can be taken back until the agent reads it', async () => {
+  const { view, sent } = render();
+  await steer(view, 'first');
+  await steer(view, 'second');
+  await steer(view, 'third');
+  const ids = steerFrames(sent).map((frame) => String(frame.messageId));
+  act(() => { for (const id of ids) view.result.current.handleSteerOutcome('session-1', id, 'accepted'); });
+  act(() => {
+    view.result.current.takeBackSteer(ids[0], 'edit');
+    view.result.current.takeBackSteer(ids[1], 'delete');
+    view.result.current.takeBackSteer(ids[2], 'delete');
+  });
+  assert.deepEqual(
+    sent.filter((frame) => frame.type === 'chat.steer-cancel').map((frame) => frame.messageId),
+    ids,
+  );
+  assert.equal(view.result.current.pendingSteers.length, 3, 'the cards stay until the answer');
+
+  act(() => {
+    view.result.current.handleSteerOutcome('session-1', ids[0], 'canceled');
+    view.result.current.handleSteerOutcome('session-1', ids[1], 'canceled');
+    view.result.current.handleSteerOutcome('session-1', ids[2], 'cancelRefused');
+  });
+  assert.equal(view.result.current.input, 'first', 'the edited one is back in the message box');
+  assert.deepEqual(view.result.current.pendingSteers.map((card) => card.content), ['third'], 'the agent has this one');
+  assert.equal(queued.size, 0);
 });
 
 test('a message the agent read before the run ended is not restored', async () => {
@@ -212,12 +269,24 @@ test('a message the agent read before the run ended is not restored', async () =
   assert.equal(view.result.current.input, '');
 });
 
-test('Enter during a turn still queues, as before', async () => {
+test('Enter during a turn hands the message to that turn', async () => {
   const { view, sent } = render();
-  await submit(view, 'after this');
+  await submit(view, 'use this too');
 
+  assert.equal(steerFrames(sent)[0]?.content, 'use this too');
+  assert.equal(queued.size, 0);
+});
+
+test('After this turn, Queue separately and a slash command wait for the turn to end', async () => {
+  const { view, sent } = render();
+  for (const choice of ['queue', 'queueSeparately'] as const) {
+    await act(async () => { view.result.current.setInput(choice); });
+    await act(async () => { await view.result.current.handleSendMenuChoice(choice); });
+    assert.equal(queued.get('session-1')?.content, choice);
+  }
+  await submit(view, '/compact');
+  assert.equal(queued.get('session-1')?.content, '/compact');
   assert.equal(steerFrames(sent).length, 0);
-  assert.equal(queued.get('session-1')?.content, 'after this');
 });
 
 test('a provider that cannot steer queues even when Steer is asked for', async () => {
@@ -238,7 +307,7 @@ test('a slash command is a turn of its own, so Steer queues it', async () => {
 
 test('a refused steer joins the queue after the follow-ups already waiting', async () => {
   const { view, sent } = render();
-  await submit(view, 'queued first');
+  await submit(view, '/queued-first');
   await steer(view, 'steered');
   const messageId = String(steerFrames(sent)[0].messageId);
 
@@ -247,7 +316,7 @@ test('a refused steer joins the queue after the follow-ups already waiting', asy
   });
   await vi.waitFor(() => assert.equal(queued.get('session-1')?.content, 'steered'));
 
-  assert.deepEqual(view.result.current.queuedDrafts.map((draft) => draft.content), ['queued first', 'steered']);
+  assert.deepEqual(view.result.current.queuedDrafts.map((draft) => draft.content), ['/queued-first', 'steered']);
 });
 
 test('pasted texts go into the turn with the steered message, as .txt files, and leave the composer', async () => {

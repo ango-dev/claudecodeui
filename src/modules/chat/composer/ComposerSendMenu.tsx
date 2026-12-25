@@ -34,8 +34,12 @@ type ComposerSendMenuProps = {
   stopUnavailableLabel?: string | null;
   /** False until the capability matrix has loaded, or for a provider it does not list; the side-question row is left out rather than offered and then refused. */
   supportsSideQuestions?: boolean;
-  /** Same gate for the Steer row: whether the provider can take a message into the turn being written. Only `responding` has a turn to steer, so the row never shows for background work. */
+  /** Same gate for queueing into the turn being written, which the provider's agent then reads at its next step. Only `responding` has such a turn, so it never shows for background work. */
   supportsSteering?: boolean;
+  /** Whether Enter hands the message to the running turn right now, which puts the Enter hint on that row. */
+  enterReachesRunningTurn?: boolean;
+  /** The provider's display name, e.g. "Claude". */
+  providerLabel?: string;
   /** Whether to offer "Queue separately" beside Queue: only while queued messages are combined, since with combining off Queue already sends each message as its own turn. Defaults to false so callers that never combine are unchanged. */
   offersQueueSeparately?: boolean;
   /** The composer holds a message pulled back from one queued separately, so Enter queues it separately: the Enter hint moves from Queue to Queue separately. */
@@ -63,14 +67,15 @@ function ShortcutHint({ children }: { children: string }) {
 /**
  * Rendered by chat's ChatComposer as a caret beside the send button while
  * there is something to send and the button and Enter queue it: while a turn
- * is written (`responding`), or while the session's background work runs and
+ * is written (`responding`; the agent reads it at its next step when the
+ * provider supports that, else when the turn ends), or while the session's background work runs and
  * sending now would stop it (`background`). The caret offers the other ways
  * to send — among them, while queued messages are combined, queueing this one
  * as a message of its own. The destructive choice (Stop, or Send anyway, which
  * sends now and stops the background work) is last and red, so a tap on the
  * first row can never stop or override anything.
  */
-export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, supportsSideQuestions = false, supportsSteering = false, offersQueueSeparately = false, enterQueuesSeparately = false, canAbortSession = true, stopUnavailableLabel = null, sendByCtrlEnter = false, className, onSelect }: ComposerSendMenuProps) {
+export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, supportsSideQuestions = false, supportsSteering = false, enterReachesRunningTurn = false, providerLabel = 'The agent', offersQueueSeparately = false, enterQueuesSeparately = false, canAbortSession = true, stopUnavailableLabel = null, sendByCtrlEnter = false, className, onSelect }: ComposerSendMenuProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
   const close = useCallback(() => setIsOpen(false), []);
@@ -99,7 +104,10 @@ export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, 
   const enterShortcut = sendByCtrlEnter ? (isApplePlatform ? '⌘↵' : 'Ctrl+↵') : '↵';
   // The hint goes on whichever queue row Enter does right now.
   const separateShortcutShown = offersQueueSeparately && enterQueuesSeparately;
-  const queueShortcut = separateShortcutShown ? null : enterShortcut;
+  const queueShortcut = separateShortcutShown || enterReachesRunningTurn ? null : enterShortcut;
+  // With a turn to read it, "Queue" is the row the agent picks up at its next
+  // step, and waiting for the turn's end is a row of its own.
+  const queuesIntoTurn = state === 'responding' && supportsSteering;
   const queueSeparatelyShortcut = separateShortcutShown ? enterShortcut : null;
   // Esc stops a running turn; Send anyway has no key, on purpose.
   const lastShortcut = state === 'responding' ? 'esc' : null;
@@ -130,11 +138,24 @@ export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, 
 
       {isOpen && anchor && createPortal(
         <ComposerMenuSurface anchor={anchor} menuRef={menuRef} ariaLabel={triggerLabel}>
+          {queuesIntoTurn && (
+            <ComposerMenuItem
+              disabled={!hasInput}
+              isSelected={false}
+              role="menuitem"
+              label={t('sendMenu.queue.label', { defaultValue: 'Queue' })}
+              description={t('sendMenu.queue.descriptionIntoTurn', { provider: providerLabel, defaultValue: '{{provider}} reads it at its next step' })}
+              trailing={enterReachesRunningTurn ? <ShortcutHint>{enterShortcut}</ShortcutHint> : undefined}
+              onSelect={() => select('steer')}
+            />
+          )}
           <ComposerMenuItem
             disabled={!hasInput}
             isSelected={false}
             role="menuitem"
-            label={t('sendMenu.queue.label', { defaultValue: 'Queue' })}
+            label={queuesIntoTurn
+              ? t('sendMenu.afterTurn.label', { defaultValue: 'After this turn' })
+              : t('sendMenu.queue.label', { defaultValue: 'Queue' })}
             description={queueDescription}
             trailing={queueShortcut ? <ShortcutHint>{queueShortcut}</ShortcutHint> : undefined}
             onSelect={() => select('queue')}
@@ -150,19 +171,6 @@ export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, 
               description={queueSeparatelyDescription}
               trailing={queueSeparatelyShortcut ? <ShortcutHint>{queueSeparatelyShortcut}</ShortcutHint> : undefined}
               onSelect={() => select('queueSeparately')}
-            />
-          )}
-          {state === 'responding' && supportsSteering && (
-            // Under the queue rows: all send the message to this session, and
-            // differ only in when it is read. The first row stays Queue, so a
-            // tap that lands early still does the safe thing.
-            <ComposerMenuItem
-              disabled={!hasInput}
-              isSelected={false}
-              role="menuitem"
-              label={t('sendMenu.steer.label', { defaultValue: 'Steer' })}
-              description={t('sendMenu.steer.description', { defaultValue: 'Send into this turn; read at the next tool call' })}
-              onSelect={() => select('steer')}
             />
           )}
           {supportsSideQuestions && (

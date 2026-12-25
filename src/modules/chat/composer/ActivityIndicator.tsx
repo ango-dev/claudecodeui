@@ -10,6 +10,8 @@ import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils
 type ActivityIndicatorProps = {
   activity: SessionActivity | null;
   onAbort?: () => void;
+  /** Ends the background work shown while no turn runs. */
+  onStopBackground?: () => void;
   isInputFocused?: boolean;
 };
 
@@ -23,6 +25,9 @@ const ACTION_KEYS = [
 ];
 const DEFAULT_ACTION_WORDS = ['Thinking', 'Processing', 'Analyzing', 'Working', 'Computing', 'Reasoning'];
 const EXIT_ANIMATION_MS = 220;
+// The two Stops share a place: a second tap on a turn's Stop, or one that lands
+// as the turn ends, must not take the background work down too.
+const BACKGROUND_STOP_GUARD_MS = 1000;
 
 /** What the background work is: the one task by kind and name, or how many when there are several. */
 function describeBackgroundTasks(allTasks: BackgroundTaskSummary[], t: TFunction): string {
@@ -40,13 +45,13 @@ function describeBackgroundTasks(allTasks: BackgroundTaskSummary[], t: TFunction
  * entry is removed.
  *
  * A session whose turn has ended while the tasks it launched still run is
- * drawn in the workflow and agent cards' purple, naming the work, and with no
- * Stop: nothing is responding, and the composer can send.
+ * drawn in the workflow and agent cards' purple, naming the work. Its Stop
+ * ends that work (each task also has its own ✕ in the strip); Esc does not.
  *
  * Rendered by chat's ChatComposer above the input so the user can see and
  * interrupt the in-flight turn without leaving the composer.
  */
-export default function ActivityIndicator({ activity, onAbort, isInputFocused = false }: ActivityIndicatorProps) {
+export default function ActivityIndicator({ activity, onAbort, onStopBackground, isInputFocused = false }: ActivityIndicatorProps) {
   const { t } = useTranslation('chat');
   const [renderedActivity, setRenderedActivity] = useState<SessionActivity | null>(activity);
   const [isExiting, setIsExiting] = useState(false);
@@ -71,6 +76,18 @@ export default function ActivityIndicator({ activity, onAbort, isInputFocused = 
     return () => clearTimeout(timer);
   }, [activity, renderedActivity]);
 
+  // Whether the background Stop has been on screen long enough to be meant.
+  const showsBackground = Boolean(activity?.background);
+  const [canStopBackground, setCanStopBackground] = useState(false);
+  useEffect(() => {
+    if (!showsBackground) return;
+    const timer = setTimeout(() => setCanStopBackground(true), BACKGROUND_STOP_GUARD_MS);
+    return () => {
+      clearTimeout(timer);
+      setCanStopBackground(false);
+    };
+  }, [showsBackground]);
+
   useEffect(() => {
     if (startedAt === null) return;
     const update = () => setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
@@ -87,6 +104,10 @@ export default function ActivityIndicator({ activity, onAbort, isInputFocused = 
     ? t('claudeStatus.backgroundWork', 'Background work')
     : (renderedActivity.statusText || actionWords[Math.floor(elapsedSeconds / 4) % actionWords.length])
       .replace(/\.+$/, '');
+  const stop = isBackground ? onStopBackground : renderedActivity.canInterrupt ? onAbort : undefined;
+  const stopLabel = isBackground
+    ? t('claudeStatus.stopBackground', { defaultValue: 'Stop background work' })
+    : t('claudeStatus.stop', { defaultValue: 'Stop' });
   const detail = isBackground ? describeBackgroundTasks(renderedActivity.tasks ?? [], t) : '';
 
   const minutes = Math.floor(elapsedSeconds / 60);
@@ -122,20 +143,24 @@ export default function ActivityIndicator({ activity, onAbort, isInputFocused = 
           <span className="shrink-0 tabular-nums text-muted-foreground/60">{elapsedLabel}</span>
         </div>
 
-        {renderedActivity.canInterrupt && onAbort && (
+        {stop && (
           <button
             type="button"
-            onClick={onAbort}
+            onClick={stop}
+            disabled={isBackground && !canStopBackground}
+            title={isBackground ? stopLabel : undefined}
             className={`${tabSurfaceClassName} pointer-events-auto gap-1.5 text-muted-foreground hover:bg-card hover:text-destructive`}
-            aria-label={t('claudeStatus.stop', { defaultValue: 'Stop' })}
+            aria-label={stopLabel}
           >
             <svg className="h-2.5 w-2.5 fill-current" viewBox="0 0 24 24" aria-hidden>
               <rect x="5" y="5" width="14" height="14" rx="2" />
             </svg>
             <span>{t('claudeStatus.stop', { defaultValue: 'Stop' })}</span>
-            <kbd className="hidden rounded border border-border/60 px-1 text-[10px] text-muted-foreground/70 touch:!hidden sm:inline-block">
-              {formatShortcut('Esc')}
-            </kbd>
+            {!isBackground && (
+              <kbd className="hidden rounded border border-border/60 px-1 text-[10px] text-muted-foreground/70 touch:!hidden sm:inline-block">
+                {formatShortcut('Esc')}
+              </kbd>
+            )}
           </button>
         )}
       </div>

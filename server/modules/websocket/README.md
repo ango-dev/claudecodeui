@@ -33,7 +33,7 @@ Benefits:
 |---|---|
 | `services/websocket-server.service.ts` | Creates `WebSocketServer`, binds `verifyClient`, routes connection by pathname |
 | `services/websocket-auth.service.ts` | Authenticates upgrade requests and attaches `request.user` |
-| `services/chat-websocket.service.ts` | Handles the `/ws` chat protocol (`chat.send` / `chat.steer` / `chat.abort` / `chat.stop-task` / `chat.subscribe` / `chat.permission-response`), and the same abort and task stop for the providers module's stop routes (`stopSessionTurn` / `stopSessionBackgroundTask`, the plugin API's `stopSession` / `stopBackgroundTask`) |
+| `services/chat-websocket.service.ts` | Handles the `/ws` chat protocol (`chat.send` / `chat.steer` / `chat.steer-cancel` / `chat.abort` / `chat.stop-task` / `chat.stop-background` / `chat.subscribe` / `chat.permission-response`), and the same abort and task stop for the providers module's stop routes (`stopSessionTurn` / `stopSessionBackgroundTask`, the plugin API's `stopSession` / `stopBackgroundTask`) |
 | `services/chat-run-registry.service.ts` | Tracks live provider runs per app session id: seq numbering, event replay buffer, provider-id mapping, completion state |
 | `services/chat-session-writer.service.ts` | Gateway writer handed to provider runtimes: remaps provider session ids to app ids, swallows `session_created`, assigns `seq` |
 | `services/shell-websocket.service.ts` | Handles `/shell` PTY lifecycle, reconnect buffering, auth URL detection |
@@ -133,7 +133,9 @@ flowchart TD
   D -->|chat.edit-send| E2[history_truncated -> rewind or resume at the anchor -> same as chat.send]
   D -->|chat.steer| E3[providerRuntimeService.steer -> chat_steer_accepted, or protocol_error STEER_UNAVAILABLE]
   D -->|chat.abort| F[providerRuntimeService.abort + synthetic complete]
+  D -->|chat.steer-cancel| E4[providerRuntimeService.cancelSteer -> chat_steer_canceled]
   D -->|chat.stop-task| F2[providerRuntimeService.stopBackgroundTask]
+  D -->|chat.stop-background| F3[providerRuntimeService.stopBackgroundWork]
   D -->|chat.subscribe| G[chat_subscribed ack + attach socket + replay events seq > lastSeq]
   D -->|chat.permission-response| H[providerRuntimeService.resolveToolApproval]
   D -->|chat.ping| P[send kind:pong]

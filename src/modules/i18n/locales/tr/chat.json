@@ -175,7 +175,8 @@
       "ctrlEnter": "Göndermek için {{send}} • Yeni satır için {{newLine}} • Mod değiştirmek için Tab • Slash komutları için /",
       "enter": "Göndermek için Enter • Yeni satır için {{newLine}} • Mod değiştirmek için Tab • Slash komutları için /",
       "queue": "Sonraki mesajınızı sıraya almak için Enter",
-      "appendQueued": "Sıradaki mesaja eklemek için Enter"
+      "appendQueued": "Sıradaki mesaja eklemek için Enter",
+      "queueIntoTurn": "Sıraya almak için Enter; {{provider}} bir sonraki adımında okur"
     },
     "clickToChangeMode": "İzin modunu değiştirmek için tıkla (veya girdide Tab tuşuna bas)",
     "showAllCommands": "Tüm komutları göster",
@@ -190,9 +191,8 @@
       "delete": "Sıradaki mesajı sil"
     },
     "steer": {
-      "label": "Yönlendirme",
       "sending": "Gönderiliyor…",
-      "willRead": "{{provider}} bunu bir sonraki araç çağrısında okuyacak",
+      "willRead": "{{provider}} bunu bir sonraki adımında okur",
       "attachments_one": "{{count}} dosya eklendi",
       "attachments_other": "{{count}} dosya eklendi"
     },
@@ -275,11 +275,8 @@
     "queue": {
       "label": "Sıraya al",
       "descriptionResponding": "Bu yanıt bitince gönder",
-      "descriptionBackground": "Arka plan işi bitince gönder"
-    },
-    "steer": {
-      "label": "Yönlendir",
-      "description": "Şu anki yanıta gönder; bir sonraki araç çağrısında okunur"
+      "descriptionBackground": "Arka plan işi bitince gönder",
+      "descriptionIntoTurn": "{{provider}} bunu bir sonraki adımında okur"
     },
     "sideQuestion": {
       "label": "Ara soru",
@@ -292,6 +289,9 @@
     "sendAnyway": {
       "label": "Yine de gönder",
       "description": "Şimdi gönder; arka plan işini durdurur"
+    },
+    "afterTurn": {
+      "label": "Bu yanıttan sonra"
     }
   },
   "shell": {
@@ -357,7 +357,8 @@
     },
     "providers": {
       "assistant": "Asistan"
-    }
+    },
+    "stopBackground": "Arka plan işini durdur"
   },
   "projectSelection": {
     "startChatWithProvider": "{{provider}} ile sohbet etmeye başlamak için bir proje seç"

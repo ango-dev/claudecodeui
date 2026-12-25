@@ -102,7 +102,9 @@ Handled by `server/modules/websocket/services/chat-websocket.service.ts`.
 | `chat.send` | Start a run for a session. |
 | `chat.edit-send` | Replace an already-sent message and re-run from that anchor. |
 | `chat.steer` | Send a message into the running turn: the model reads it at its next tool call, without the turn stopping. |
+| `chat.steer-cancel` | Take such a message back before the model reads it. |
 | `chat.abort` | Stop the running run. |
+| `chat.stop-background` | End the background work a session still has going after its turn. |
 | `chat.subscribe` | Watch one or more sessions, replaying from `lastSeq`. |
 | `chat.permission-response` | Answer a `permission_request`. |
 

@@ -134,7 +134,8 @@
     "hintText": {
       "ctrlEnter": "Strg+Enter zum Senden • {{newLine}} für neue Zeile • Tab zum Moduswechsel • / für Slash-Befehle",
       "enter": "Enter zum Senden • {{newLine}} für neue Zeile • Tab zum Moduswechsel • / für Slash-Befehle",
-      "appendQueued": "Enter zum Anhängen an die Nachricht in der Warteschlange"
+      "appendQueued": "Enter zum Anhängen an die Nachricht in der Warteschlange",
+      "queueIntoTurn": "Enter zum Einreihen; {{provider}} liest es beim nächsten Schritt"
     },
     "clickToChangeMode": "Klicken, um den Berechtigungsmodus zu ändern (oder Tab in der Eingabe drücken)",
     "showAllCommands": "Alle Befehle anzeigen",
@@ -144,9 +145,8 @@
       "append": "An Nachricht in der Warteschlange anhängen"
     },
     "steer": {
-      "label": "Steuern",
       "sending": "Wird gesendet…",
-      "willRead": "{{provider}} liest es beim nächsten Tool-Aufruf",
+      "willRead": "{{provider}} liest es beim nächsten Schritt",
       "attachments_one": "{{count}} Datei angehängt",
       "attachments_other": "{{count}} Dateien angehängt"
     },
@@ -247,7 +247,8 @@
     },
     "providers": {
       "assistant": "Assistent"
-    }
+    },
+    "stopBackground": "Hintergrundarbeit stoppen"
   },
   "projectSelection": {
     "startChatWithProvider": "Wähl ein Projekt, um mit {{provider}} zu chatten"
@@ -325,11 +326,8 @@
     "queue": {
       "label": "In Warteschlange stellen",
       "descriptionResponding": "Senden, wenn dieser Durchlauf endet",
-      "descriptionBackground": "Senden, wenn die Hintergrundarbeit endet"
-    },
-    "steer": {
-      "label": "Steuern",
-      "description": "In diesen Durchlauf senden; wird beim nächsten Tool-Aufruf gelesen"
+      "descriptionBackground": "Senden, wenn die Hintergrundarbeit endet",
+      "descriptionIntoTurn": "{{provider}} liest es beim nächsten Schritt"
     },
     "sideQuestion": {
       "label": "Nebenfrage",
@@ -342,6 +340,9 @@
     "sendAnyway": {
       "label": "Trotzdem senden",
       "description": "Jetzt senden; das beendet die Hintergrundarbeit"
+    },
+    "afterTurn": {
+      "label": "Nach diesem Durchlauf"
     }
   },
   "modelLibrary": {
