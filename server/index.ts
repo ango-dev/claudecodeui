@@ -63,6 +63,7 @@ import {
 } from './modules/scheduled-messages/index.js';
 import browserUseRoutes from './modules/browser-use/browser-use.routes.js';
 import { assetsRoutes } from './modules/assets/index.js';
+import { filePlacesRoutes } from './modules/file-places/index.js';
 import { fileTreeRoutes } from './modules/file-tree/index.js';
 import { worktreesRoutes } from './modules/worktrees/index.js';
 import browserUseMcpRoutes from './modules/browser-use/browser-use-mcp.routes.js';
@@ -253,6 +254,9 @@ app.use('/api/user', authenticateToken, parseAuthenticatedBody, userRoutes);
 
 // Plugins API Routes (protected)
 app.use('/api/plugins', authenticateToken, parseAuthenticatedBody, pluginsRoutes);
+
+// The Files tab's other places: this computer and SFTP servers (protected)
+app.use('/api/file-places', authenticateToken, parseAuthenticatedBody, filePlacesRoutes);
 
 // Browser MCP bridge API (local token protected)
 app.use('/api/browser-use-mcp', parsePublicBody, browserUseMcpRoutes);

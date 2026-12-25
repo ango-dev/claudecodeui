@@ -11,7 +11,7 @@ import { useFileTreeOperations } from '@/modules/file-tree/hooks/useFileTreeOper
 import { useFileTreeSearch } from '@/modules/file-tree/hooks/useFileTreeSearch';
 import { useFileTreeViewMode } from '@/modules/file-tree/hooks/useFileTreeViewMode';
 import { useFileTreeUpload } from '@/modules/file-tree/hooks/useFileTreeUpload';
-import type { DirectoryRevealRequest, FileTreeImageSelection, FileTreeNode,Project } from '@/shared/types';
+import type { DirectoryRevealRequest, FilePlace, FileTreeImageSelection, FileTreeNode,Project } from '@/shared/types';
 import { formatFileSize, formatRelativeTime, isImageFile } from '@/modules/file-tree/utils/fileTreeUtils';
 import { directoryRevealPaths } from '@/modules/file-tree/utils/revealDirectory';
 import { ScrollArea, Input, ModalOverlay, ToastSurface } from '@/shared/ui';
@@ -29,10 +29,14 @@ type FileTreeProps = {
   // Directory to reveal (from an in-chat `path/` reference): its ancestors are
   // expanded so the folder is visible without hunting through the tree.
   revealDirectory?: DirectoryRevealRequest | null;
+  /** Ignored files too, such as `.env` and build folders. */
+  showAll?: boolean;
+  /** Goes to files outside the project; without it the header offers no other places. */
+  onOpenPlace?: (place: FilePlace) => void;
 };
 
-/** Exported through the file-tree barrel; the project-workspace module renders it as the Files sidebar tab. */
-export default function FileTree({ selectedProject, onFileOpen, revealDirectory }: FileTreeProps) {
+/** Rendered by FilesTab for the open project's own files. */
+export default function FileTree({ selectedProject, onFileOpen, revealDirectory, showAll = false, onOpenPlace }: FileTreeProps) {
   const { t } = useTranslation();
   const [selectedImage, setSelectedImage] = useState<FileTreeImageSelection | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -52,9 +56,9 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
     }
   }, [toast]);
 
-  const { files, loading, error, refreshFiles } = useFileTreeData(selectedProject);
-  const { viewMode, changeViewMode } = useFileTreeViewMode();
   const { expandedDirs, toggleDirectory, expandDirectories, collapseAll } = useExpandedDirectories();
+  const { files, loading, error, refreshFiles } = useFileTreeData(selectedProject, { showAll, expandedDirs });
+  const { viewMode, changeViewMode } = useFileTreeViewMode();
   const { searchQuery, setSearchQuery, filteredFiles } = useFileTreeSearch({
     files,
     expandDirectories,
@@ -224,6 +228,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
         isUploading={upload.uploadProgress?.status === 'uploading'}
         uploadProgress={upload.uploadProgress?.progress ?? null}
         maxUploadSizeLabel={upload.maxUploadSizeLabel}
+        onOpenPlace={onOpenPlace}
       />
 
       <FileTreeUploadProgress upload={upload.uploadProgress} />

@@ -392,6 +392,13 @@
       "section": "侧边栏",
       "label": "保持项目展开",
       "description": "可同时展开多个项目，刷新后仍保留展开状态。"
+    },
+    "files": {
+      "title": "文件",
+      "showAll": {
+        "label": "显示所有文件",
+        "description": "列出 .env 和构建文件夹等被忽略的文件，并在“文件”标签中加入运行 CloudCLI 的机器上的其他文件夹和 SFTP 服务器。关闭后只显示项目自己的文件。"
+      }
     }
   },
   "mcpForm": {

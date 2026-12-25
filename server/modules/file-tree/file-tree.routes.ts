@@ -164,7 +164,13 @@ export function createFileTreeRouter(
   router.get('/projects/:projectId/files', createRouteHandler(async (request, response) => {
     response.json(await services.listProjectFiles(readProjectId(request), {
       respectGitignore: request.query.respectGitignore === 'true',
+      ...(request.query.showAll === 'true' ? { showAll: true } : {}),
     }));
+  }, logger));
+
+  router.get('/projects/:projectId/files/directory', createRouteHandler(async (request, response) => {
+    const directoryPath = readRequiredString(request.query.path, 'path', 'Path is required');
+    response.json(await services.listProjectDirectory(readProjectId(request), directoryPath));
   }, logger));
 
   router.post('/projects/:projectId/files/create', createRouteHandler(async (request, response) => {

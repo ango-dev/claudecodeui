@@ -174,7 +174,16 @@
       "copyFailed": "Failed to copy path",
       "folderDownloaded": "Folder downloaded as ZIP"
     },
-    "uploadFiles": "Upload files (max {{size}} each)"
+    "uploadFiles": "Upload files (max {{size}} each)",
+    "places": {
+      "project": "Project",
+      "projectHint": "The open project's files",
+      "machine": "This machine",
+      "machineHint": "Every folder where CloudCLI runs",
+      "servers": "Servers",
+      "serversHint": "Other computers, over SFTP",
+      "choose": "Choose where to look for files"
+    }
   },
   "projectWizard": {
     "title": "Create New Project",

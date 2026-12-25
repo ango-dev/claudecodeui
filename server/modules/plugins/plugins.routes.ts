@@ -1,9 +1,8 @@
 import fs from 'node:fs';
-import http from 'node:http';
-import { pipeline } from 'node:stream';
 
 import express from 'express';
 
+import { forwardToPluginServer } from './plugin-rpc-proxy.service.js';
 import type { createPluginsService } from './plugins.service.js';
 
 function wildcardPath(req: express.Request): string {
@@ -40,33 +39,8 @@ export function createPluginsRouter(service: ReturnType<typeof createPluginsServ
   router.all('/:name/rpc/*', async (req, res, next) => {
     try {
       const { port, secrets } = await service.prepareRpc(routeParameter(req.params.name));
-      const headers: Record<string, string> = {
-        'content-type': String(req.headers['content-type'] ?? 'application/json'),
-      };
-      for (const [key, value] of Object.entries(secrets)) {
-        headers[`x-plugin-secret-${key.toLowerCase()}`] = String(value);
-      }
-      const query = req.url.includes('?') ? `?${req.url.split('?').slice(1).join('?')}` : '';
-      const proxyRequest = http.request({
-        hostname: '127.0.0.1', port, path: `/${wildcardPath(req)}${query}`, method: req.method, headers,
-      }, (proxyResponse) => {
-        res.writeHead(proxyResponse.statusCode ?? 502, proxyResponse.headers);
-        // Ends both sides when either does: a response the plugin breaks off
-        // must reach the client as broken, not leave it waiting.
-        pipeline(proxyResponse, res, () => {});
-      });
-      // Tells the plugin when the client has gone (a cancelled download), also
-      // before it has answered, so it can stop the work and let go of its files.
-      res.on('close', () => proxyRequest.destroy());
-      proxyRequest.on('error', (error) => {
-        if (!res.headersSent && !res.destroyed) next(error);
-      });
-      if (req.headers['content-length'] && req.body !== undefined) {
-        const body = JSON.stringify(req.body);
-        proxyRequest.setHeader('content-length', Buffer.byteLength(body));
-        proxyRequest.write(body);
-      }
-      proxyRequest.end();
+      const headers = Object.fromEntries(Object.entries(secrets).map(([key, value]) => [`x-plugin-secret-${key.toLowerCase()}`, String(value)]));
+      forwardToPluginServer(req, res, next, { port, path: wildcardPath(req), headers });
     } catch (error) { next(error); }
   });
   router.delete('/:name', respond((req) => service.uninstall(routeParameter(req.params.name))));

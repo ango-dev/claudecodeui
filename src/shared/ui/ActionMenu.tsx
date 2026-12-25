@@ -50,7 +50,7 @@ type ActionMenuProps = {
 /** Context-menu requests (`openAt` objects) already opened; see ActionMenu. */
 const servedOpenAtRequests = new WeakSet<object>();
 
-/** Used by the mcp and sidebar modules for the "…" overflow menu on a server or session row. */
+/** Used by the mcp and sidebar modules for the "…" overflow menu on a server or session row, and by the file-tree header to choose a place. */
 export function ActionMenu({
   label,
   items,
@@ -195,7 +195,7 @@ export function ActionMenu({
         top: fitsBelow
           ? rect.bottom + 6
           : Math.max(8, rect.top - estimatedMenuHeight - 6),
-        left: Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8)),
+        left: Math.max(8, Math.min(align === 'left' ? rect.left : rect.right - menuWidth, window.innerWidth - menuWidth - 8)),
       });
     }
     setMenuOpen(true);
@@ -223,7 +223,7 @@ export function ActionMenu({
       ref={menuRef}
       // Grows out of its trigger's corner; a context menu, out of the pointer.
       side={portalPosition?.opensUp ? 'top' : 'bottom'}
-      align={openAt || (!portal && align === 'left') ? 'start' : 'end'}
+      align={openAt || align === 'left' ? 'start' : 'end'}
       id={menuId}
       role="menu"
       tabIndex={-1}

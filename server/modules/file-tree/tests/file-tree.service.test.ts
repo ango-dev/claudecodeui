@@ -575,3 +575,63 @@ test('a file in another folder of the workspace can be read, but never written t
     await fsPromises.rm(outsideDirectory, { recursive: true, force: true });
   }
 });
+
+/** A project given as nested objects: a folder is an object, a file a string (its text). */
+function createProject(layout: Record<string, unknown>, readDirectories: string[] = []) {
+  const projectRoot = path.resolve('file-tree-test-project');
+  const find = (target: string): unknown => path.relative(projectRoot, target).split(path.sep).filter(Boolean)
+    .reduce<unknown>((node, name) => (node as Record<string, unknown> | undefined)?.[name], layout);
+  const statOf = async (target: string) => {
+    const node = find(target);
+    if (node === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    return createStats(typeof node === 'object', 0o644);
+  };
+  const service = createFileTreeService(createDependencies(createFakeFileSystem({
+    access: async () => undefined,
+    stat: statOf,
+    lstat: statOf,
+    readTextFile: async (target) => {
+      await statOf(target);
+      return String(find(target));
+    },
+    openDirectory: createDirectoryReader((target) => {
+      readDirectories.push(path.relative(projectRoot, target).split(path.sep).join('/') || '.');
+      return Object.entries(find(target) as object).map(([name, node]) => createDirectoryEntry(name, typeof node === 'object'));
+    }),
+  }), projectRoot));
+  return { projectRoot, service };
+}
+
+const describeNode = ({ name, isIgnored, isUnread }: { name: string; isIgnored?: boolean; isUnread?: boolean }) => (
+  [name, ...(isIgnored ? ['ignored'] : []), ...(isUnread ? ['unread'] : [])].join(' ')
+);
+
+test('a listing of everything marks what is ignored, and does not read into it', async () => {
+  const readDirectories: string[] = [];
+  const { service } = createProject({
+    '.git': { HEAD: '' }, '.gitignore': 'dist/\n.env\n', '.env': 'SECRET=1', dist: { 'app.js': '' }, node_modules: { a: {} }, src: { 'index.ts': '' },
+  }, readDirectories);
+  const tree = await service.listProjectFiles('project-1', { respectGitignore: true, showAll: true });
+  assert.deepEqual(tree.map(describeNode), [
+    '.git ignored unread', 'dist ignored unread', 'node_modules ignored unread', 'src', '.env ignored', '.gitignore',
+  ]);
+  assert.deepEqual(readDirectories, ['.', 'src']);
+});
+
+test('one directory is listed at a time, and all of an ignored one is ignored', async () => {
+  const { projectRoot, service } = createProject({ node_modules: { a: { lib: {}, 'index.js': '' } }, src: { deep: {}, 'index.ts': '' } });
+  const list = async (...parts: string[]) => (await service.listProjectDirectory('project-1', path.join(projectRoot, ...parts))).map(describeNode);
+  assert.deepEqual(await list('node_modules', 'a'), ['lib ignored unread', 'index.js ignored']);
+  assert.deepEqual(await list('src'), ['deep unread', 'index.ts']);
+  await assert.rejects(list('..'), { code: 'PATH_OUTSIDE_PROJECT' });
+  await assert.rejects(list('src', 'index.ts'), { code: 'NOT_A_DIRECTORY' });
+  await assert.rejects(list('gone'), { statusCode: 404 });
+});
+
+test('a project too large to read at once lists its top, to be read on a folder at a time', async () => {
+  const many = Object.fromEntries(Array.from({ length: 10_001 }, (_, index) => [`f${index}`, '']));
+  const { service } = createProject({ data: many, 'README.md': '' });
+  await assert.rejects(service.listProjectFiles('project-1', { respectGitignore: true }), { code: 'FILE_TREE_TOO_LARGE' });
+  const tree = await service.listProjectFiles('project-1', { respectGitignore: true, showAll: true });
+  assert.deepEqual(tree.map(describeNode), ['data unread', 'README.md']);
+});

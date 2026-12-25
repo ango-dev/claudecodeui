@@ -173,7 +173,16 @@
       "copyFailed": "路径复制失败",
       "folderDownloaded": "文件夹已打包为 ZIP 并下载"
     },
-    "uploadFiles": "上传文件（每个文件不超过 {{size}}）"
+    "uploadFiles": "上传文件（每个文件不超过 {{size}}）",
+    "places": {
+      "project": "项目",
+      "projectHint": "当前项目的文件",
+      "machine": "本机",
+      "machineHint": "运行 CloudCLI 的机器上的所有文件夹",
+      "servers": "服务器",
+      "serversHint": "通过 SFTP 访问其他计算机",
+      "choose": "选择文件位置"
+    }
   },
   "projectWizard": {
     "title": "创建新项目",

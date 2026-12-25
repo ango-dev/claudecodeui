@@ -89,9 +89,10 @@ export function buildPluginEnv(name) {
 /**
  * Start a plugin's server subprocess.
  * The plugin's server entry must print a JSON line with { ready: true, port: <number> }
- * to stdout within 10 seconds.
+ * to stdout within 10 seconds. `nodeArguments` go before the entry. Also used by the
+ * file-places module, whose process speaks the same protocol.
  */
-export function startPluginServer(name, pluginDir, serverEntry) {
+export function startPluginServer(name, pluginDir, serverEntry, nodeArguments: string[] = []) {
   if (runningPlugins.has(name)) {
     return Promise.resolve(runningPlugins.get(name).port);
   }
@@ -105,7 +106,7 @@ export function startPluginServer(name, pluginDir, serverEntry) {
 
     const serverPath = path.join(pluginDir, serverEntry);
 
-    const pluginProcess = spawn('node', [serverPath], {
+    const pluginProcess = spawn('node', [...nodeArguments, serverPath], {
       cwd: pluginDir,
       env: buildPluginEnv(name),
       stdio: ['ignore', 'pipe', 'pipe'],

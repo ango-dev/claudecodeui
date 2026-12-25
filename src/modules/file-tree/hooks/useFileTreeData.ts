@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
 import type { Project,FileTreeNode } from '@/shared/types';
@@ -27,11 +27,39 @@ function readResponseErrorMessage(responseBody: string): string | null {
   }
 }
 
-export function useFileTreeData(selectedProject: Project | null): UseFileTreeDataResult {
+/** The tree with the folders read since put in their places. */
+function withReadDirectories(nodes: FileTreeNode[], read: ReadonlyMap<string, FileTreeNode[]>): FileTreeNode[] {
+  if (read.size === 0) return nodes;
+  return nodes.map((node) => {
+    const contents = node.isUnread ? read.get(node.path) : node.children;
+    return contents ? { ...node, isUnread: false, children: withReadDirectories(contents, read) } : node;
+  });
+}
+
+/** The open folders whose contents are still to be read. */
+function findUnreadDirectories(nodes: FileTreeNode[], expandedDirs: ReadonlySet<string>): string[] {
+  return nodes.flatMap((node) => {
+    if (node.type !== 'directory' || !expandedDirs.has(node.path)) return [];
+    return node.isUnread ? [node.path] : findUnreadDirectories(node.children ?? [], expandedDirs);
+  });
+}
+
+/**
+ * The project's files. With `showAll` ignored ones are among them, and what an
+ * ignored folder holds is read once it is one of `expandedDirs`. Used by FileTree.
+ */
+export function useFileTreeData(
+  selectedProject: Project | null,
+  { showAll, expandedDirs }: { showAll: boolean; expandedDirs: ReadonlySet<string> },
+): UseFileTreeDataResult {
   const [files, setFiles] = useState<FileTreeNode[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  // What was read of the folders `files` leaves unread, by path. Emptied with each new `files`, so a refresh reads them again.
+  const [readDirectories, setReadDirectories] = useState<ReadonlyMap<string, FileTreeNode[]>>(() => new Map());
+  // Being read now; replaced with each new `files`, which tells a late answer that it is out of date.
+  const pendingDirectoriesRef = useRef(new Set<string>());
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const refreshFiles = useCallback(() => {
@@ -65,7 +93,7 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
         setError(null);
       }
       try {
-        const response = await api.getFiles(projectId, { signal: abortControllerRef.current!.signal });
+        const response = await (showAll ? api.getAllFiles : api.getFiles)(projectId, { signal: abortControllerRef.current!.signal });
 
         if (!response.ok) {
           const errorText = await response.text();
@@ -79,6 +107,8 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
 
         const data = (await response.json()) as FileTreeNode[];
         if (isActive) {
+          pendingDirectoriesRef.current = new Set();
+          setReadDirectories(new Map());
           setFiles(data);
         }
       } catch (error) {
@@ -104,10 +134,36 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
       isActive = false;
       abortControllerRef.current?.abort();
     };
-  }, [selectedProject?.projectId, refreshKey]);
+  }, [selectedProject?.projectId, refreshKey, showAll]);
+
+  const allFiles = useMemo(() => withReadDirectories(files, readDirectories), [files, readDirectories]);
+
+  const projectId = selectedProject?.projectId;
+  useEffect(() => {
+    if (!projectId || !showAll) return;
+    const pending = pendingDirectoriesRef.current;
+    for (const directoryPath of findUnreadDirectories(allFiles, expandedDirs)) {
+      if (pending.has(directoryPath)) continue;
+      pending.add(directoryPath);
+      void (async () => {
+        let contents: FileTreeNode[] = [];
+        try {
+          const response = await api.getDirectoryFiles(projectId, directoryPath);
+          if (response.ok) contents = (await response.json()) as FileTreeNode[];
+          else console.error('Folder could not be read:', response.status, await response.text());
+        } catch (error) {
+          console.error('Folder could not be read:', error);
+        }
+        // An unreadable one shows as empty until the tree is refreshed.
+        if (pendingDirectoriesRef.current === pending) {
+          setReadDirectories((current) => new Map(current).set(directoryPath, contents));
+        }
+      })();
+    }
+  }, [allFiles, expandedDirs, projectId, showAll]);
 
   return {
-    files,
+    files: allFiles,
     loading,
     error,
     refreshFiles,

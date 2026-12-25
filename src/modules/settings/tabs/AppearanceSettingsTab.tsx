@@ -180,6 +180,23 @@ export default function AppearanceSettingsTab({
         </SettingsCard>
       </SettingsSection>
 
+      <SettingsSection title={t('appearanceSettings.files.title', { defaultValue: 'Files' })}>
+        <SettingsCard>
+          <SettingsRow
+            label={t('appearanceSettings.files.showAll.label', { defaultValue: 'Show all files' })}
+            description={t('appearanceSettings.files.showAll.description', {
+              defaultValue: 'Lists ignored files such as .env and build folders, and adds the rest of the machine CloudCLI runs on and SFTP servers to the Files tab. Off shows only the project\'s own files.',
+            })}
+          >
+            <Switch
+              checked={preferences.showAllFiles}
+              onChange={(value) => setPreference('showAllFiles', value)}
+              ariaLabel={t('appearanceSettings.files.showAll.label', { defaultValue: 'Show all files' })}
+            />
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+
       <SettingsSection title={t('appearanceSettings.codeEditor.title')}>
         <SettingsCard divided>
           <SettingsRow

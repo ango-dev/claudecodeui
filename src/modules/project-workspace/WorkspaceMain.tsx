@@ -26,7 +26,7 @@ import {
 // git panel were a large share of the entry chunk, and most visits only chat.
 // Each one's code is fetched ahead of its first open, when the workspace has
 // settled or when its tab is reached for (see workspacePanelLoaders).
-const FileTree = lazy(() => loadFileTree().then((module) => ({ default: module.FileTree })));
+const FilesTab = lazy(() => loadFileTree().then((module) => ({ default: module.FilesTab })));
 const StandaloneShell = lazy(() => loadStandaloneShell().then((module) => ({ default: module.StandaloneShell })));
 const GitPanel = lazy(() => loadGitPanel().then((module) => ({ default: module.GitPanel })));
 const BrowserUsePanel = lazy(() => import('@/modules/browser-use').then((module) => ({ default: module.BrowserUsePanel })));
@@ -218,7 +218,7 @@ function WorkspaceMain({
           {activeTab === 'files' && (
             <div className="motion-fade h-full overflow-hidden">
               <LazyPanel>
-                <FileTree
+                <FilesTab
                   selectedProject={selectedProject}
                   onFileOpen={handleFileOpen}
                   revealDirectory={revealDirectory}

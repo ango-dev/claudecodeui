@@ -1257,6 +1257,10 @@ export type FileTreeNode = {
   size?: number;
   modified?: string;
   permissionsRwx?: string;
+  /** Only in a listing of everything: `.gitignore` leaves this out of the usual tree. */
+  isIgnored?: boolean;
+  /** A directory whose contents have not been read yet: they are asked for when it is opened. */
+  isUnread?: boolean;
   children?: FileTreeNode[];
   [key: string]: unknown;
 };
@@ -1724,6 +1728,7 @@ export type PreferenceToggleKey =
   | 'combineQueuedMessages'
   | 'resumeInterruptedSessions'
   | 'sidebarAsDrawer'
+  | 'showAllFiles'
   | 'voiceEnabled';
 
 // ---------------------------
@@ -2445,3 +2450,92 @@ export type MemoryWatchdogState = {
   overridden: Array<keyof MemoryWatchdogSettings>;
   status: MemoryWatchdogStatus;
 };
+
+// ---------------------------
+
+//----------------- FILE PLACES ------------
+// What the Files tab's "This computer" and "Servers" say to the process behind
+// them. The same definitions are in server/shared/types.ts; change both.
+
+/** A place the Files tab shows besides the project: any folder of the machine CloudCLI runs on, or the SFTP servers. */
+export type FilePlace = 'machine' | 'servers';
+
+/** A server the user saved. Passwords and passphrases are never part of it. */
+export type SftpServer = {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  /** Private key on the CloudCLI machine; empty tries the usual ones in ~/.ssh. */
+  identityFile: string;
+  /** Folder to open first; empty opens the login folder. */
+  startPath: string;
+};
+
+/** A `Host` from ~/.ssh/config, offered without saving it. */
+export type SftpConfigServer = SftpServer & {
+  /** Why it cannot be used here, or empty. */
+  unsupported: string;
+};
+
+export type PlaceEntryKind = 'dir' | 'file' | 'link' | 'other';
+
+export type PlaceEntry = {
+  name: string;
+  kind: PlaceEntryKind;
+  /** For a link: what it points at; `other` when that is gone or unreadable. */
+  targetKind?: PlaceEntryKind;
+  size: number;
+  /** Epoch ms. */
+  mtime: number;
+  /** Permission bits. */
+  mode: number;
+};
+
+/** Where a connection attempt stands: finished, or waiting for the user. */
+export type SftpConnectStep =
+  | { type: 'connected'; connectionId: string; name: string; path: string }
+  | { type: 'failed'; message: string }
+  | { type: 'hostKey'; host: string; keyType: string; fingerprint: string }
+  | { type: 'password'; account: string; retry: boolean }
+  | { type: 'passphrase'; key: string; retry: boolean }
+  | { type: 'prompts'; title: string; instructions: string; prompts: { prompt: string; echo: boolean }[] };
+
+/** `delete` is a job like the copies: it can take as long, and be cancelled. */
+export type PlaceTransferDirection = 'toServer' | 'toProject' | 'delete';
+export type PlaceConflictChoice = 'replace' | 'skip';
+
+export type PlaceTransfer = {
+  id: string;
+  direction: PlaceTransferDirection;
+  title: string;
+  state: 'waiting' | 'scanning' | 'running' | 'done' | 'failed' | 'cancelled';
+  /** For a delete 0: they are counted as they go. */
+  filesTotal: number;
+  filesDone: number;
+  bytesTotal: number;
+  bytesDone: number;
+  /** Files left alone: already there, or not something that can be copied. */
+  skipped: number;
+  errorCount: number;
+  /** The first few errors. */
+  errors: { path: string; message: string }[];
+};
+
+/** Every RPC answers one of these with HTTP 200: the host drops the body of any other status. */
+export type PlaceRpcResult<T> = { ok: true; data: T } | { ok: false; code: string; message: string };
+
+/** Upload from the user's device over the socket: what the tab sends as JSON. */
+export type PlaceUploadClientMessage =
+  | { type: 'start'; connectionId: string; directory: string; name: string; size: number; conflict?: PlaceConflictChoice }
+  | { type: 'end' }
+  | { type: 'cancel' };
+/** …and what the server answers. Binary frames after `ready` are the file. */
+export type PlaceUploadServerMessage =
+  | { type: 'hello' }
+  | { type: 'ready' }
+  | { type: 'exists' }
+  | { type: 'ack'; received: number }
+  | { type: 'done' }
+  | { type: 'error'; message: string };

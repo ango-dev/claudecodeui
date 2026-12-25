@@ -251,8 +251,11 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     currentDepth = 0,
     includeEntry: FileTreeEntryFilter = includeEntryByFallbackDirectoryNames,
     remainingEntries = { value: MAXIMUM_FILE_TREE_ENTRIES },
+    // Lists what `includeEntry` refuses too, marked, but does not read into it:
+    // a node_modules can hold more than the whole rest of the project.
+    showAll = false,
   ): Promise<FileTreeNode[]> {
-    const visibleEntries = await collectVisibleEntries(directoryPath, includeEntry, remainingEntries);
+    const visibleEntries = await collectVisibleEntries(directoryPath, showAll ? () => true : includeEntry, remainingEntries);
 
     const items = await Promise.all(visibleEntries.map(async (entry): Promise<FileTreeNode> => {
       const itemPath = path.join(directoryPath, entry.name);
@@ -296,14 +299,21 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       // that make traversal from a broad root (e.g. "/") pathologically slow.
       const isForbiddenSystemDir = FORBIDDEN_WORKSPACE_PATHS.includes(normalizeProjectPath(itemPath));
 
-      if (entry.isDirectory() && currentDepth < maximumDepth && !isForbiddenSystemDir) {
+      if (showAll && !includeEntry(itemPath, entry.isDirectory())) {
+        item.isIgnored = true;
+      }
+
+      if (entry.isDirectory() && currentDepth < maximumDepth && !isForbiddenSystemDir && !item.isIgnored) {
         item.children = await buildFileTree(
           itemPath,
           maximumDepth,
           currentDepth + 1,
           includeEntry,
           remainingEntries,
+          showAll,
         );
+      } else if (showAll && entry.isDirectory()) {
+        item.isUnread = true;
       }
 
       return item;
@@ -315,6 +325,18 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       }
       return left.name.localeCompare(right.name);
     });
+  }
+
+  /** What the project's `.gitignore` leaves in the tree, or the built-in list without one. */
+  async function readProjectEntryFilter(projectRoot: string): Promise<FileTreeEntryFilter> {
+    try {
+      return createGitignoreEntryFilter(projectRoot, await fileSystem.readTextFile(path.join(projectRoot, '.gitignore')));
+    } catch (error) {
+      if (readErrorCode(error) !== 'ENOENT') {
+        dependencies.logger.error(`Error reading .gitignore in "${projectRoot}"`, error);
+      }
+      return includeEntryByFallbackDirectoryNames;
+    }
   }
 
   /**
@@ -515,19 +537,48 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
         throw createFileTreeError(`Project path not found: ${projectRoot}`, 404, 'PROJECT_PATH_NOT_FOUND');
       }
 
-      let includeEntry: FileTreeEntryFilter | undefined;
-      if (options?.respectGitignore) {
-        try {
-          const gitignoreContent = await fileSystem.readTextFile(path.join(projectRoot, '.gitignore'));
-          includeEntry = createGitignoreEntryFilter(projectRoot, gitignoreContent);
-        } catch (error) {
-          if (readErrorCode(error) !== 'ENOENT') {
-            dependencies.logger.error(`Error reading .gitignore in "${projectRoot}"`, error);
-          }
-        }
+      const includeEntry = options?.respectGitignore ? await readProjectEntryFilter(projectRoot) : undefined;
+      if (!options?.showAll) {
+        return buildFileTree(projectRoot, 10, 0, includeEntry);
       }
 
-      return buildFileTree(projectRoot, 10, 0, includeEntry);
+      const listEverything = (maximumDepth: number) => (
+        buildFileTree(projectRoot, maximumDepth, 0, includeEntry, { value: MAXIMUM_FILE_TREE_ENTRIES }, true)
+      );
+      try {
+        return await listEverything(10);
+      } catch (error) {
+        // Too much to read at once, so only the top: the rest is read a folder at a time.
+        if (error instanceof AppError && error.code === 'FILE_TREE_TOO_LARGE') {
+          return listEverything(0);
+        }
+        throw error;
+      }
+    },
+
+    async listProjectDirectory(projectId, directoryPath) {
+      const projectRoot = await resolveProjectRoot(projectId);
+      const resolvedPath = resolvePathInsideProject(projectRoot, directoryPath);
+      try {
+        const stats = await fileSystem.stat(resolvedPath);
+        if (!stats.isDirectory()) {
+          throw createFileTreeError('Path is not a directory', 400, 'NOT_A_DIRECTORY');
+        }
+      } catch (error) {
+        mapFileSystemError(error, {
+          ENOENT: { message: 'Folder not found', statusCode: 404 },
+          EACCES: { message: 'Permission denied', statusCode: 403 },
+        });
+      }
+
+      const includeEntry = await readProjectEntryFilter(projectRoot);
+      // Everything in an ignored folder is ignored, which the name-based rules only say of the folder itself.
+      const isInIgnored = path.relative(projectRoot, resolvedPath).split(path.sep).some((_segment, index, segments) => (
+        !includeEntry(path.join(projectRoot, ...segments.slice(0, index + 1)), true)
+      ));
+      return buildFileTree(
+        resolvedPath, 0, 0, isInIgnored ? () => false : includeEntry, { value: MAXIMUM_FILE_TREE_ENTRIES }, true,
+      );
     },
 
     async createEntry(input) {

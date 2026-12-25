@@ -26,13 +26,12 @@
 > - **Mostly English.** Text added or changed in this fork is in English and Simplified Chinese; other languages show it in English.
 > - **Made with AI.** Most of this fork's changes were written with an AI coding assistant (Claude Code). They are tested, but may still contain mistakes. Report problems with them to this fork, not to CloudCLI.
 >
-> **Companion plugins:** made to match this fork's theme and kept up to date with it. All but SFTP are forks of existing CloudCLI plugins; credit for each goes to its original author, see each repo.
+> **Companion plugins:** made to match this fork's theme and kept up to date with it. They are forks of existing CloudCLI plugins; credit for each goes to its original author, see each repo. The former SFTP plugin is now part of the Files tab: uninstall it, the servers saved in it are kept.
 >
 > - [cloudcli-plugin-prism](https://github.com/ango-dev/cloudcli-plugin-prism): session health scores for Claude Code and Codex sessions.
 > - [cloudcli-plugin-claude-usage](https://github.com/ango-dev/cloudcli-plugin-claude-usage): plan limits and token history for Claude Code, Codex and Antigravity.
 > - [cloudcli-plugin-agent-monitor](https://github.com/ango-dev/cloudcli-plugin-agent-monitor): see and stop running agent work.
 > - [cloudcli-plugin-terminal](https://github.com/ango-dev/cloudcli-plugin-terminal): a multi-tab terminal.
-> - [cloudcli-plugin-sftp](https://github.com/ango-dev/cloudcli-plugin-sftp): upload to and edit any file on the CloudCLI machine (also what `.gitignore` hides), and copy files to and from servers over SFTP.
 
 ## Screenshots
 
@@ -72,7 +71,7 @@
 - **Responsive Design** - Works seamlessly across desktop, tablet, and mobile so you can also use Agents from mobile 
 - **Interactive Chat Interface** - Built-in chat interface for seamless communication with the Agents
 - **Integrated Shell Terminal** - Direct access to the Agents CLI through built-in shell functionality
-- **File Explorer** - Interactive file tree with syntax highlighting and live editing
+- **File Explorer** - Interactive file tree with syntax highlighting and live editing. It shows ignored files such as `.env` and build folders too, and its **Project** menu leads to every other folder of the machine CloudCLI runs on and to servers over SFTP (Linux and macOS): upload, edit, and copy between them and the project. **Settings > Appearance > Show all files** turns all of that off
 - **Git Explorer** - View, stage and commit your changes. You can also switch branches 
 - **Browser Use** - Open browser sessions for web research, testing, and agent-driven browser tasks
 - **Session Management** - Resume conversations, manage multiple sessions, and track history

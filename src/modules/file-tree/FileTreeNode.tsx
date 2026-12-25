@@ -124,6 +124,8 @@ export default function FileTreeNode({
     (isDirectory && !isOpen) || !isDirectory ? 'border-l-2 border-transparent' : '',
     'relative',
     isDropTarget && 'bg-blue-500/10 ring-1 ring-inset ring-blue-500/40',
+    // What Git leaves alone stays recognisable among everything else.
+    item.isIgnored && 'opacity-60',
   );
 
   // Render rename input if this item is being renamed
@@ -241,6 +243,12 @@ export default function FileTreeNode({
         </FileContextMenu>
       ) : (
         rowContent
+      )}
+
+      {isOpen && item.isUnread && (
+        <p role="status" className="py-[3px] text-[13px] leading-tight text-muted-foreground" style={{ paddingLeft: `${(level + 1) * 16 + 24}px` }}>
+          {t('fileTree.context.loading')}
+        </p>
       )}
 
       {isDirectory && isOpen && hasChildren && (

@@ -458,6 +458,11 @@ export const api = {
     put(`/api/file-tree/projects/${projectId}/file`, { filePath, content }),
   getFiles: (projectId: string, options: ApiRequestOptions = {}) =>
     get(`/api/file-tree/projects/${projectId}/files${query({ respectGitignore: true })}`, options),
+  // The Files tab's listing: ignored entries too, their folders unread (`isUnread`) until asked for one by one.
+  getAllFiles: (projectId: string, options: ApiRequestOptions = {}) =>
+    get(`/api/file-tree/projects/${projectId}/files${query({ respectGitignore: true, showAll: true })}`, options),
+  getDirectoryFiles: (projectId: string, directoryPath: string, options: ApiRequestOptions = {}) =>
+    get(`/api/file-tree/projects/${projectId}/files/directory${query({ path: directoryPath })}`, options),
 
   // File operations
   createFile: (
@@ -476,6 +481,12 @@ export const api = {
     `/api/file-tree/projects/${encodeURIComponent(projectId)}/files/upload`,
   // Per-file size cap (server-configurable) and per-request file count the upload endpoint enforces.
   fileUploadLimits: () => get('/api/file-tree/upload-limits'),
+
+  // The Files tab's other places (this machine, SFTP servers), passed on to the file-places process.
+  filePlaces: {
+    rpc: (route: string, input: unknown) => post(`/api/file-places/rpc/${route}`, input),
+    download: (ticket: string, options: ApiRequestOptions = {}) => get(`/api/file-places/rpc/download/${encodeURIComponent(ticket)}`, options),
+  },
 
   // Browse filesystem for project suggestions
   browseFilesystem: (dirPath: string | null = null) =>

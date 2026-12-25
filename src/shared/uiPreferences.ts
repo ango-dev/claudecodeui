@@ -28,6 +28,11 @@ export type UiPreferences = {
    * once the server is back. Read by the server, which resumes it.
    */
   resumeInterruptedSessions: boolean;
+  /**
+   * The Files tab shows ignored files too, and the places outside the project
+   * (this machine, SFTP servers); off leaves the project's own files.
+   */
+  showAllFiles: boolean;
   voiceEnabled: boolean;
   /** Says the project and session name after the notification sound. */
   speakSessionNames: boolean;
@@ -48,6 +53,7 @@ const DEFAULTS: UiPreferences = {
   keepProjectsExpanded: false,
   combineQueuedMessages: true,
   resumeInterruptedSessions: true,
+  showAllFiles: true,
   voiceEnabled: false,
   speakSessionNames: false,
 };

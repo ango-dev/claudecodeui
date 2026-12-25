@@ -1973,6 +1973,10 @@ export type FileTreeNode = {
   permissions: string;
   permissionsRwx: string;
   isSymlink?: boolean;
+  /** Only when everything is listed: `.gitignore`, or the built-in list, leaves this out of the usual tree. */
+  isIgnored?: boolean;
+  /** A directory whose contents were not read, because it is ignored or too deep; list it by its path to get them. */
+  isUnread?: boolean;
   children?: FileTreeNode[];
 };
 
@@ -2117,8 +2121,10 @@ export type FileTreeServices = {
   }>;
   listProjectFiles(
     projectId: string,
-    options?: { respectGitignore: boolean },
+    options?: { respectGitignore: boolean; showAll?: boolean },
   ): Promise<FileTreeNode[]>;
+  /** What one directory holds, ignored entries included, with nothing below it read. */
+  listProjectDirectory(projectId: string, directoryPath: string): Promise<FileTreeNode[]>;
   createEntry(input: {
     projectId: string;
     parentPath: string;
@@ -2584,3 +2590,89 @@ export type AgentQuestion = {
 export type AgentQuestionOutcome =
   | { status: 'answered'; answers: string[][] }
   | { status: 'dismissed' | 'unattended' | 'cancelled' | 'timeout' };
+
+// ---------------------------
+
+//----------------- FILE PLACES ------------
+// What the Files tab's "This computer" and "Servers" say to the process behind
+// them. The same definitions are in src/shared/types.ts; change both.
+
+/** A server the user saved. Passwords and passphrases are never part of it. */
+export type SftpServer = {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  /** Private key on the CloudCLI machine; empty tries the usual ones in ~/.ssh. */
+  identityFile: string;
+  /** Folder to open first; empty opens the login folder. */
+  startPath: string;
+};
+
+/** A `Host` from ~/.ssh/config, offered without saving it. */
+export type SftpConfigServer = SftpServer & {
+  /** Why it cannot be used here, or empty. */
+  unsupported: string;
+};
+
+export type PlaceEntryKind = 'dir' | 'file' | 'link' | 'other';
+
+export type PlaceEntry = {
+  name: string;
+  kind: PlaceEntryKind;
+  /** For a link: what it points at; `other` when that is gone or unreadable. */
+  targetKind?: PlaceEntryKind;
+  size: number;
+  /** Epoch ms. */
+  mtime: number;
+  /** Permission bits. */
+  mode: number;
+};
+
+/** Where a connection attempt stands: finished, or waiting for the user. */
+export type SftpConnectStep =
+  | { type: 'connected'; connectionId: string; name: string; path: string }
+  | { type: 'failed'; message: string }
+  | { type: 'hostKey'; host: string; keyType: string; fingerprint: string }
+  | { type: 'password'; account: string; retry: boolean }
+  | { type: 'passphrase'; key: string; retry: boolean }
+  | { type: 'prompts'; title: string; instructions: string; prompts: { prompt: string; echo: boolean }[] };
+
+/** `delete` is a job like the copies: it can take as long, and be cancelled. */
+export type PlaceTransferDirection = 'toServer' | 'toProject' | 'delete';
+export type PlaceConflictChoice = 'replace' | 'skip';
+
+export type PlaceTransfer = {
+  id: string;
+  direction: PlaceTransferDirection;
+  title: string;
+  state: 'waiting' | 'scanning' | 'running' | 'done' | 'failed' | 'cancelled';
+  /** For a delete 0: they are counted as they go. */
+  filesTotal: number;
+  filesDone: number;
+  bytesTotal: number;
+  bytesDone: number;
+  /** Files left alone: already there, or not something that can be copied. */
+  skipped: number;
+  errorCount: number;
+  /** The first few errors. */
+  errors: { path: string; message: string }[];
+};
+
+/** Every RPC answers one of these with HTTP 200: the host drops the body of any other status. */
+export type PlaceRpcResult<T> = { ok: true; data: T } | { ok: false; code: string; message: string };
+
+/** Upload from the user's device over the socket: what the tab sends as JSON. */
+export type PlaceUploadClientMessage =
+  | { type: 'start'; connectionId: string; directory: string; name: string; size: number; conflict?: PlaceConflictChoice }
+  | { type: 'end' }
+  | { type: 'cancel' };
+/** …and what the server answers. Binary frames after `ready` are the file. */
+export type PlaceUploadServerMessage =
+  | { type: 'hello' }
+  | { type: 'ready' }
+  | { type: 'exists' }
+  | { type: 'ack'; received: number }
+  | { type: 'done' }
+  | { type: 'error'; message: string };

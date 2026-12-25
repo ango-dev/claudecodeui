@@ -1,11 +1,11 @@
 import { useRef } from 'react';
 import type { ChangeEvent } from 'react';
-import { ChevronDown, Eye, FileText, FolderPlus, List, Loader2, RefreshCw, Search, TableProperties, Upload, X } from 'lucide-react';
+import { ChevronDown, Eye, FileText, Folder, FolderPlus, List, Loader2, Monitor, RefreshCw, Search, Server, TableProperties, Upload, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { Button, Input } from '@/shared/ui';
+import { ActionMenu, Button, Input } from '@/shared/ui';
 import { cn } from '@/shared/utils';
-import type { FileTreeViewMode } from '@/shared/types';
+import type { FilePlace, FileTreeViewMode } from '@/shared/types';
 
 type FileTreeHeaderProps = {
   viewMode: FileTreeViewMode;
@@ -25,6 +25,8 @@ type FileTreeHeaderProps = {
   uploadProgress?: number | null;
   // Per-file size limit the server reported, e.g. "200MB"
   maxUploadSizeLabel: string;
+  // Offers the places outside the project beside the title
+  onOpenPlace?: (place: FilePlace) => void;
 };
 
 /** Rendered by FileTree to host the search box, view-mode switch and the create/upload/refresh/collapse actions. */
@@ -43,6 +45,7 @@ export default function FileTreeHeader({
   isUploading,
   uploadProgress,
   maxUploadSizeLabel,
+  onOpenPlace,
 }: FileTreeHeaderProps) {
   const { t } = useTranslation();
   const uploadInputRef = useRef<HTMLInputElement>(null);
@@ -59,7 +62,22 @@ export default function FileTreeHeader({
     <div className="space-y-2 border-b border-border px-3 pb-2 pt-3">
       {/* Title and Toolbar */}
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-medium text-foreground">{t('fileTree.files')}</h3>
+        {onOpenPlace ? (
+          <ActionMenu
+            label={t('fileTree.places.project')}
+            ariaLabel={t('fileTree.places.choose')}
+            align="left"
+            variant="ghost"
+            portal
+            className="-ml-2 min-w-0"
+            triggerClassName="h-7 px-2 text-sm font-medium"
+            items={[
+              { key: 'project', label: t('fileTree.places.project'), description: t('fileTree.places.projectHint'), icon: Folder, onSelect: () => {} },
+              { key: 'machine', label: t('fileTree.places.machine'), description: t('fileTree.places.machineHint'), icon: Monitor, onSelect: () => onOpenPlace('machine') },
+              { key: 'servers', label: t('fileTree.places.servers'), description: t('fileTree.places.serversHint'), icon: Server, onSelect: () => onOpenPlace('servers') },
+            ]}
+          />
+        ) : <h3 className="text-sm font-medium text-foreground">{t('fileTree.files')}</h3>}
         <div className="flex items-center gap-0.5">
           {/* Action buttons */}
           {onUploadFiles && (
