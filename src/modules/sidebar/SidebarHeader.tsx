@@ -37,7 +37,7 @@ function LogoBlock({ t }: { t: TFunction }) {
         </svg>
       </div>
       <h1
-        className="truncate text-xl font-semibold tracking-tight text-foreground"
+        className="truncate text-xl font-medium tracking-tight text-foreground"
         style={{ fontFamily: CLOUDCLI_WORDMARK_FONT_FAMILY }}
       >
         {t('app.title')}

@@ -1,11 +1,11 @@
 export const getEditorLoadingStyles = (isDarkMode: boolean) => {
   return `
     .code-editor-loading {
-      background-color: ${isDarkMode ? '#151515' : '#ffffff'} !important;
+      background-color: ${isDarkMode ? '#181715' : '#ffffff'} !important;
     }
 
     .code-editor-loading:hover {
-      background-color: ${isDarkMode ? '#151515' : '#ffffff'} !important;
+      background-color: ${isDarkMode ? '#181715' : '#ffffff'} !important;
     }
   `;
 };

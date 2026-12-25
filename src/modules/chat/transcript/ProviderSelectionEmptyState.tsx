@@ -194,7 +194,7 @@ export default function ProviderSelectionEmptyState({
       <div className="flex h-full items-center justify-center px-4">
         <div className="motion-stagger w-full max-w-[34.25rem]">
           <div className="mb-8 text-center">
-            <h2 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl">
+            <h2 className="title-display text-2xl text-foreground sm:text-[1.75rem] sm:leading-tight">
               {t("providerSelection.title")}
             </h2>
             <p className="mt-1 text-[13px] text-muted-foreground">

@@ -34,7 +34,7 @@ export default function AgentConnectionCard({
       : status.error || t('onboarding.notConnected');
 
   return (
-    <div className={`rounded-xl border px-3 py-2.5 transition-colors ${containerClassName}`}>
+    <div className={`rounded-lg border px-3 py-2.5 transition-colors ${containerClassName}`}>
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <div className={`flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full ${iconContainerClassName}`}>

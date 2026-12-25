@@ -38,7 +38,7 @@ export default function WorkspaceStateView({ mode, isMobile, showMenuButton, onM
                 }}
               />
             </div>
-            <h2 className="mb-1 text-lg font-semibold text-foreground">{t('mainContent.loading')}</h2>
+            <h2 className="title-display mb-1 text-xl text-foreground">{t('mainContent.loading')}</h2>
             <p className="text-sm">{t('mainContent.settingUpWorkspace')}</p>
           </div>
         </div>
@@ -48,7 +48,7 @@ export default function WorkspaceStateView({ mode, isMobile, showMenuButton, onM
             <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-muted/50">
               <Folder className="h-7 w-7 text-muted-foreground" />
             </div>
-            <h2 className="mb-2 text-xl font-semibold text-foreground">{t('mainContent.chooseProject')}</h2>
+            <h2 className="title-display mb-2 text-2xl text-foreground">{t('mainContent.chooseProject')}</h2>
             <p className="mb-5 text-sm leading-relaxed text-muted-foreground">{t('mainContent.selectProjectDescription')}</p>
             <div className="rounded-xl border border-primary/10 bg-primary/5 p-3.5">
               <p className="text-sm text-primary">

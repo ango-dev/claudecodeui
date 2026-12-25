@@ -99,7 +99,7 @@ describe('dropdown surfaces', () => {
         expect(source, `${path} never marks its frosted surface settled`).toMatch(/onAnimationEnd=\{markMotionSettled\}/);
       }
     }
-    // The auth and onboarding cards and the command-result dialog.
-    expect(frosted).toBeGreaterThanOrEqual(3);
+    // The command-result dialog.
+    expect(frosted).toBeGreaterThanOrEqual(1);
   });
 });

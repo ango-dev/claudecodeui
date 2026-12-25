@@ -33,7 +33,7 @@ describe('AgentConnectionsStep with Antigravity', () => {
     const onOpenProviderLogin = vi.fn();
     render(<AgentConnectionsStep providerStatuses={statuses} onOpenProviderLogin={onOpenProviderLogin} />);
 
-    const card = screen.getByText('Google Antigravity').closest('.rounded-xl') as HTMLElement;
+    const card = screen.getByText('Google Antigravity').closest('.rounded-lg') as HTMLElement;
     expect(card.querySelector('svg[aria-label="Antigravity"]')).toBeTruthy();
     fireEvent.click(card.querySelector('button') as HTMLButtonElement);
     expect(onOpenProviderLogin).toHaveBeenCalledWith('antigravity');

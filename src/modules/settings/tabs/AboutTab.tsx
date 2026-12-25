@@ -43,7 +43,7 @@ export default function AboutTab() {
         <div>
           <div className="flex items-center gap-2">
             <span
-              className="text-base font-semibold text-foreground"
+              className="text-base font-medium text-foreground"
               style={{ fontFamily: CLOUDCLI_WORDMARK_FONT_FAMILY }}
             >
               CloudCLI

@@ -60,7 +60,7 @@ export default function TaskHelpModal({ isOpen, onClose, onCreatePrd }: TaskHelp
               <FileText className="h-5 w-5 text-blue-600 dark:text-blue-400" />
             </div>
             <div>
-              <h2 className="text-xl font-semibold text-gray-900 dark:text-white">{t('helpGuide.title')}</h2>
+              <h2 className="title-display text-2xl text-foreground">{t('helpGuide.title')}</h2>
               <p className="text-sm text-gray-600 dark:text-gray-400">{t('helpGuide.subtitle')}</p>
             </div>
           </div>

@@ -2,9 +2,11 @@
 // palettes below re-tints every existing `blue-*` / `gray-*` utility in the
 // components, so the look changes without touching component class names.
 const clay = {
-  50: '#fbf4f0',
-  100: '#f6e5dc',
-  200: '#edcab9',
+  // The tints behind notes and selected chips: nearer to cream than to clay,
+  // so a whole panel in one does not compete with the buttons on it.
+  50: '#f8f1e9',
+  100: '#f3e5d9',
+  200: '#e8cdbc',
   300: '#e2a88c',
   400: '#d98a69',
   500: '#c96442',
@@ -15,21 +17,48 @@ const clay = {
   950: '#33160c',
 };
 
-// Near-neutral gray with a faint warm cast, sampled from the reference
-// screenshots: 50-200 are light surfaces/chips, 700-950 the dark surfaces.
+// Warm gray, from cream to charcoal, in step with the variables in
+// src/index.css: 50-200 are light surfaces/chips, 700-950 the dark surfaces.
 // Step 500 keeps 4.5:1 on white and gray-100; step 400 keeps 4.5:1 on gray-800/900.
 const warmNeutral = {
-  50: '#f7f7f5',
-  100: '#f0f0ef',
-  200: '#e3e3e2',
-  300: '#cfcecb',
-  400: '#a3a19c',
-  500: '#6b6a65',
-  600: '#55534e',
-  700: '#373635',
-  800: '#212121',
-  900: '#151515',
-  950: '#111111',
+  50: '#faf7f1',
+  100: '#f5f0e8',
+  200: '#e6dfd8',
+  300: '#d3cbc1',
+  400: '#a5a097',
+  500: '#67655f',
+  600: '#55524c',
+  700: '#3a3631',
+  800: '#252320',
+  900: '#181715',
+  950: '#141311',
+};
+
+// Reply text (the typography plugin's own colours are cool slate grays): body
+// text a step softer than headings, on the theme's variables otherwise.
+const replyText = {
+  '--tw-prose-body': '#3d3d3a',
+  '--tw-prose-headings': 'hsl(var(--foreground))',
+  '--tw-prose-lead': '#3d3d3a',
+  '--tw-prose-bold': 'hsl(var(--foreground))',
+  '--tw-prose-counters': 'hsl(var(--muted-foreground))',
+  '--tw-prose-bullets': 'hsl(var(--muted-foreground))',
+  '--tw-prose-hr': 'hsl(var(--border))',
+  '--tw-prose-quotes': '#3d3d3a',
+  '--tw-prose-captions': 'hsl(var(--muted-foreground))',
+  '--tw-prose-th-borders': 'hsl(var(--input))',
+  '--tw-prose-td-borders': 'hsl(var(--border))',
+  '--tw-prose-invert-body': '#dedbd2',
+  '--tw-prose-invert-headings': 'hsl(var(--foreground))',
+  '--tw-prose-invert-lead': '#dedbd2',
+  '--tw-prose-invert-bold': 'hsl(var(--foreground))',
+  '--tw-prose-invert-counters': 'hsl(var(--muted-foreground))',
+  '--tw-prose-invert-bullets': 'hsl(var(--muted-foreground))',
+  '--tw-prose-invert-hr': 'hsl(var(--border))',
+  '--tw-prose-invert-quotes': '#dedbd2',
+  '--tw-prose-invert-captions': 'hsl(var(--muted-foreground))',
+  '--tw-prose-invert-th-borders': 'hsl(var(--input))',
+  '--tw-prose-invert-td-borders': 'hsl(var(--border))',
 };
 
 /** @type {import('tailwindcss').Config} */
@@ -116,8 +145,8 @@ export default {
         xl: "calc(var(--radius) + 4px)",
         "2xl": "calc(var(--radius) + 8px)",
         lg: "var(--radius)",
-        md: "calc(var(--radius) - 2px)",
-        sm: "calc(var(--radius) - 4px)",
+        md: "calc(var(--radius) - 4px)",
+        sm: "calc(var(--radius) - 6px)",
       },
       // Soft, warm-tinted shadows; --shadow-color is set per theme in index.css.
       boxShadow: {
@@ -138,6 +167,8 @@ export default {
         'safe-area-inset-bottom': 'env(safe-area-inset-bottom)',
         'mobile-nav': 'var(--mobile-nav-total)',
       },
+      // `prose-gray` as well: it sets the same variables again.
+      typography: { DEFAULT: { css: replyText }, gray: { css: replyText } },
       keyframes: {
         shimmer: {
           '0%': { backgroundPosition: '200% 0' },

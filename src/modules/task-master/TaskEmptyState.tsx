@@ -67,7 +67,7 @@ export default function TaskEmptyState({
               <FileText className="h-5 w-5 text-blue-600 dark:text-blue-400" />
             </div>
             <div>
-              <h2 className="text-xl font-semibold text-gray-900 dark:text-white">{t('gettingStarted.title')}</h2>
+              <h2 className="title-display text-2xl text-foreground">{t('gettingStarted.title')}</h2>
               <p className="text-sm text-gray-600 dark:text-gray-400">{t('gettingStarted.subtitle')}</p>
             </div>
           </div>
