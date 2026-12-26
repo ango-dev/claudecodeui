@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 
 import '@/modules/i18n';
 import { BackgroundTasksStrip } from '@/modules/chat/transcript/BackgroundTasksStrip';
@@ -16,6 +16,12 @@ const toolRow = (overrides: Partial<ChatMessage>): ChatMessage => ({
   isToolUse: true,
   ...overrides,
 });
+
+/** Several tasks are behind one button; this drops their list down and returns what is in it. */
+const openList = () => {
+  fireEvent.click(screen.getByRole('button', { name: /background tasks$/ }));
+  return within(screen.getByRole('group', { name: 'Background tasks' }));
+};
 
 describe('the background tasks strip', () => {
   it('lists a running workflow and a running agent with what each has got to', () => {
@@ -48,7 +54,7 @@ describe('the background tasks strip', () => {
       />,
     );
 
-    const chips = screen.getAllByRole('button');
+    const chips = openList().getAllByRole('button');
     expect(chips.map((chip) => chip.textContent)).toEqual([
       'Workflowfrontend-architecture-audit· Verify 3/6',
       'AgentSurvey the repo· 12 tools',
@@ -232,7 +238,7 @@ describe('the background tasks strip', () => {
       />,
     );
 
-    expect(screen.getAllByRole('button').map((chip) => chip.textContent)).toEqual([
+    expect(openList().getAllByRole('button').map((chip) => chip.textContent)).toEqual([
       'Workflowaudit',
       'AgentSurvey the repo',
     ]);
@@ -302,7 +308,7 @@ describe('the background tasks strip', () => {
       />,
     );
 
-    const stops = screen.getAllByRole('button', { name: 'Stop' });
+    const stops = openList().getAllByRole('button', { name: 'Stop' });
     expect(stops).toHaveLength(3);
     stops.forEach((stop) => fireEvent.click(stop));
 
@@ -529,5 +535,59 @@ describe('visibleCountToReveal', () => {
   it('widens the window to the row plus a page of context when it is not', () => {
     // Row 106 of 942 needs 836 rows shown; a page more gives it some context above.
     expect(visibleCountToReveal(942, 106, 100)).toBe(836 + SESSION_MESSAGES_PAGE_SIZE);
+  });
+});
+
+describe('several background tasks', () => {
+  const agents = (count: number) => Array.from({ length: count }, (_, index) => toolRow({
+    toolName: 'Agent',
+    toolId: `toolu_${index}`,
+    isSubagentContainer: true,
+    taskStatus: { status: 'running', description: `Job ${index}` },
+  }));
+  const strip = (count: number, onReveal: (message: ChatMessage) => void = () => {}) => (
+    <BackgroundTasksStrip sessionId="session-1" sendMessage={() => {}} onReveal={onReveal} onLoadAll={() => {}} messages={agents(count)} />
+  );
+  const list = () => screen.queryByRole('group', { name: 'Background tasks' });
+
+  it('are one button with their number until it is opened', () => {
+    render(strip(12));
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['12 background tasks']);
+    expect(openList().getAllByRole('button')).toHaveLength(12);
+    fireEvent.click(screen.getByRole('button', { name: '12 background tasks' }));
+    expect(list()).toBeNull();
+  });
+
+  it('closes the list on the way to a task\'s card, and on a tap elsewhere', () => {
+    const onReveal = vi.fn();
+    render(strip(3, onReveal));
+    fireEvent.click(openList().getByText('Job 1'));
+    expect(onReveal.mock.calls[0][0].toolId).toBe('toolu_1');
+    expect(list()).toBeNull();
+    openList();
+    fireEvent.pointerDown(document.body);
+    expect(list()).toBeNull();
+  });
+
+  it('keeps Escape to itself while the list is open, so it does not stop the reply', () => {
+    const onEscape = vi.fn();
+    window.addEventListener('keydown', onEscape);
+    render(strip(3));
+    openList();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(list()).toBeNull();
+    expect(onEscape).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    window.removeEventListener('keydown', onEscape);
+  });
+
+  it('go back to a chip when one is left, and do not reopen with the next', () => {
+    const { rerender } = render(strip(2));
+    openList();
+    rerender(strip(1));
+    expect(screen.getByRole('button').textContent).toBe('AgentJob 0');
+    rerender(strip(2));
+    expect(list()).toBeNull();
   });
 });
