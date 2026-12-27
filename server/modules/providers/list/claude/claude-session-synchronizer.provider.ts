@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import {
@@ -32,6 +32,36 @@ type TranscriptTitles = {
 };
 
 const UNTITLED_SESSION_NAME = 'Untitled Claude Session';
+
+// How much of a transcript's end is searched for the last turn. The search
+// stops at the first turn it meets from the end, so this bounds the rare case
+// of a long run of rows that are not turns.
+const LAST_TURN_TAIL_BYTES = 512 * 1024;
+
+/**
+ * Reads the end of a transcript as whole rows, or undefined when the file is
+ * missing or unreadable. A transcript shorter than `tailBytes` is read in full.
+ */
+async function readTranscriptTail(filePath: string, tailBytes: number): Promise<string | undefined> {
+  try {
+    const handle = await open(filePath, 'r');
+    try {
+      const { size } = await handle.stat();
+      // One byte more than the tail: when that byte is a line break, the tail
+      // starts on a whole row, and the cut below keeps it.
+      const start = Math.max(0, size - tailBytes - 1);
+      const buffer = Buffer.alloc(size - start);
+      await handle.read(buffer, 0, buffer.length, start);
+      const content = buffer.toString('utf8');
+      // Drop what is left of the row the read started in.
+      return start > 0 ? content.slice(content.indexOf('\n') + 1) : content;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Session indexer for Claude transcript artifacts.
@@ -116,7 +146,10 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
    * session, when it was cleared; keeps the user's name when it was renamed.
    */
   private async indexSession(transcript: ParsedSession, filePath: string): Promise<string | null> {
-    const timestamps = await readFileTimestamps(filePath);
+    const [timestamps, lastTurnAt] = await Promise.all([
+      readFileTimestamps(filePath),
+      this.readLastTurnTimestamp(filePath),
+    ]);
     if (this.skipRetiredTranscript(transcript.sessionId, filePath)) {
       return null;
     }
@@ -131,7 +164,7 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
       parsed.projectPath,
       parsed.sessionName,
       timestamps.createdAt,
-      timestamps.updatedAt,
+      lastTurnAt ?? timestamps.updatedAt,
       filePath
     );
     this.recordName(rowSessionId, parsed);
@@ -148,6 +181,50 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
     return row?.custom_name && row.custom_name !== UNTITLED_SESSION_NAME && row.custom_name_auto === 0
       ? row.custom_name
       : null;
+  }
+
+  /**
+   * When the conversation last moved: the time of the last user or assistant
+   * row in the transcript, or undefined when its end holds none.
+   *
+   * The file's modification time is not that. A CLI that still has the session
+   * open keeps appending rows that are no part of the conversation (its cost,
+   * its permission mode, its owner) for hours after the last turn. Dating the
+   * session by the file moved a chat nobody had touched to the top of the
+   * sidebar, and could take it out of the archive.
+   */
+  private async readLastTurnTimestamp(filePath: string): Promise<string | undefined> {
+    const content = await readTranscriptTail(filePath, LAST_TURN_TAIL_BYTES);
+    if (!content) {
+      return undefined;
+    }
+
+    let lineEnd = content.length;
+    while (lineEnd > 0) {
+      const lineStart = content.lastIndexOf('\n', lineEnd - 1) + 1;
+      const line = content.slice(lineStart, lineEnd);
+      lineEnd = lineStart - 1;
+
+      // Cheap filter: the rows a CLI appends while idle carry no timestamp.
+      if (!line.includes('"timestamp"')) {
+        continue;
+      }
+
+      let data: Record<string, unknown>;
+      try {
+        data = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if ((data.type !== 'user' && data.type !== 'assistant') || data.isMeta === true) {
+        continue;
+      }
+      if (typeof data.timestamp === 'string' && !Number.isNaN(Date.parse(data.timestamp))) {
+        return data.timestamp;
+      }
+    }
+
+    return undefined;
   }
 
   /**
@@ -250,6 +327,8 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
     const target = comparable(storedName);
     const automaticNames = [
       titles.firstPrompt === undefined ? undefined : buildCloudCliSessionName(titles.firstPrompt),
+      // The placeholder of rows from before it had a width limit.
+      titles.firstPrompt?.trim().split(/\s+/).slice(0, 4).join(' '),
       historyName,
       ...titles.allTitles,
     ];

@@ -72,7 +72,7 @@ export function ActionMenu({
 }: ActionMenuProps) {
   const [isOpen, setIsOpen] = React.useState(false);
   // `opensUp`: flipped above its trigger for want of room, so it grows upward.
-  const [portalPosition, setPortalPosition] = React.useState<{ top: number; left: number; opensUp?: boolean } | null>(null);
+  const [portalPosition, setPortalPosition] = React.useState<{ top: number; left: number; maxHeight: number; opensUp?: boolean } | null>(null);
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
@@ -133,11 +133,19 @@ export function ActionMenu({
     }
 
     const closeOnViewportChange = () => setMenuOpen(false);
+    // The page moving under a fixed menu leaves it beside the wrong trigger.
+    // The menu's own list scrolling, when it is taller than the screen, does not.
+    const closeOnPageScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) {
+        return;
+      }
+      setMenuOpen(false);
+    };
     window.addEventListener('resize', closeOnViewportChange);
-    window.addEventListener('scroll', closeOnViewportChange, true);
+    window.addEventListener('scroll', closeOnPageScroll, true);
     return () => {
       window.removeEventListener('resize', closeOnViewportChange);
-      window.removeEventListener('scroll', closeOnViewportChange, true);
+      window.removeEventListener('scroll', closeOnPageScroll, true);
     };
   }, [isOpen, portal, setMenuOpen]);
 
@@ -190,12 +198,16 @@ export function ActionMenu({
     if (portal && triggerRef.current) {
       const rect = triggerRef.current.getBoundingClientRect();
       const fitsBelow = rect.bottom + 6 + estimatedMenuHeight <= window.innerHeight - 8;
+      const top = fitsBelow
+        ? rect.bottom + 6
+        : Math.max(8, rect.top - estimatedMenuHeight - 6);
       setPortalPosition({
         opensUp: !fitsBelow,
-        top: fitsBelow
-          ? rect.bottom + 6
-          : Math.max(8, rect.top - estimatedMenuHeight - 6),
+        top,
         left: Math.max(8, Math.min(align === 'left' ? rect.left : rect.right - menuWidth, window.innerWidth - menuWidth - 8)),
+        // A menu longer than the screen (a phone on its side) scrolls inside
+        // itself instead of running off the bottom, where the page cannot follow.
+        maxHeight: Math.max(0, window.innerHeight - top - 8),
       });
     }
     setMenuOpen(true);
@@ -214,6 +226,7 @@ export function ActionMenu({
     setPortalPosition({
       top: Math.max(8, Math.min(openAt.y, window.innerHeight - estimatedMenuHeight - 8)),
       left: Math.max(8, Math.min(openAt.x, window.innerWidth - menuWidth - 8)),
+      maxHeight: window.innerHeight - 16,
     });
     setMenuOpen(true);
   }, [openAt, portal, estimatedMenuHeight, setMenuOpen]);
@@ -229,12 +242,14 @@ export function ActionMenu({
       tabIndex={-1}
       data-escape-layer
       className={cn(
-        portal ? 'fixed z-[70]' : 'absolute top-full z-50 mt-2',
+        portal ? 'fixed z-[70] overflow-y-auto overscroll-contain' : 'absolute top-full z-50 mt-2',
         'min-w-[220px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg',
         !portal && (align === 'right' ? 'right-0' : 'left-0'),
         menuClassName,
       )}
-      style={portal && portalPosition ? { top: portalPosition.top, left: portalPosition.left } : undefined}
+      style={portal && portalPosition
+        ? { top: portalPosition.top, left: portalPosition.left, maxHeight: portalPosition.maxHeight }
+        : undefined}
     >
       {header}
       {items.map((item) => {

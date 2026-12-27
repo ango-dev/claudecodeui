@@ -10,7 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { MermaidDiagram } from '@/modules/code-editor';
 import { MarkdownImage } from '@/modules/chat/transcript/MarkdownImage';
 import { normalizeInlineCodeFences } from '@/modules/chat/utils/chatFormatting';
-import { normalizeLatexDelimiters } from '@/modules/chat/utils/latexDelimiters';
+import { normalizeLatexDelimiters } from '@/shared/latexDelimiters';
 import { getLoadedMathPlugin, loadMathRenderer } from '@/modules/chat/utils/mathRenderer';
 import { copyTextToClipboard } from '@/shared/utils';
 import { SyntaxHighlighter, warmPrismDark, warmPrismLight } from '@/shared/syntaxHighlighter';

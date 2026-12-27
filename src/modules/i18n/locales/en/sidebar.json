@@ -163,6 +163,10 @@
     "runningPlaceholder": "Search running sessions..."
   },
   "recent": {
+    "newSession": "New Session",
+    "newSessionIn": "New Session in {{project}}",
+    "newSessionChooseProject": "New Session in another project",
+    "newSessionAllProjects": "All projects",
     "title": "Recent sessions",
     "emptyTitle": "No sessions yet",
     "emptyDescription": "Your most recently updated sessions will appear here.",

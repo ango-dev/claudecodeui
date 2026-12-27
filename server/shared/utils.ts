@@ -13,7 +13,7 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 
 import spawn from 'cross-spawn';
@@ -1504,18 +1504,92 @@ export function normalizeSessionName(rawValue: string | undefined, fallback: str
 }
 
 const MAX_CLOUDCLI_SESSION_NAME_WORDS = 4;
+// Room a name may take, counted in the columns of a fixed-width font. A
+// Chinese, Japanese or Korean character takes two, so the limit is twenty of
+// those or forty Latin letters: about the same room on screen either way.
+const MAX_CLOUDCLI_SESSION_NAME_COLUMNS = 40;
+// What takes two columns: the East Asian wide and fullwidth ranges (with the
+// kana, Tangut and Nushu blocks beyond the basic plane), pictographs, flags
+// (a pair of regional indicators) and keycaps (a digit with U+20E3).
+const WIDE_CHARACTER_PATTERN =
+  /[\u1100-\u115F\u2E80-\uA4CF\uA960-\uA97F\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{16FE0}-\u{18CFF}\u{1AFF0}-\u{1B2FF}\u{1F200}-\u{1F2FF}\u{20000}-\u{3FFFD}]|\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u;
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+// No name needs more of a word than this. Forty columns are at most forty
+// characters, and even a family emoji is under thirty code units.
+const MAX_MEASURED_WORD_LENGTH = 2_000;
 
 /**
- * The placeholder name CloudCLI gives a chat it starts: the first four whole
- * words of its first message, or "Untitled Session" when there are none.
+ * The start of a word that fits in `maxColumns`, cut between characters as a
+ * reader sees them, so an emoji or a flag is never split.
+ *
+ * Stops at the first character that does not fit. The first message can be
+ * megabytes of pasted text without a space, and this runs while the session is
+ * created: walking all of it, character by character, held the server up for
+ * seconds.
+ */
+function fitWordToColumns(word: string, maxColumns: number): { fitted: string; columns: number; isWhole: boolean } {
+  const isShortened = word.length > MAX_MEASURED_WORD_LENGTH;
+  const measured = isShortened ? word.slice(0, MAX_MEASURED_WORD_LENGTH) : word;
+
+  let columns = 0;
+  let lastCharacterStart = 0;
+  for (const { segment, index } of graphemeSegmenter.segment(measured)) {
+    const characterColumns = WIDE_CHARACTER_PATTERN.test(segment) ? 2 : 1;
+    if (columns + characterColumns > maxColumns) {
+      return { fitted: measured.slice(0, index), columns, isWhole: false };
+    }
+    columns += characterColumns;
+    lastCharacterStart = index;
+  }
+
+  if (!isShortened) {
+    return { fitted: word, columns, isWhole: true };
+  }
+  // Everything measured fits, which takes characters of a hundred code units
+  // each. The last of them may have been cut in two, so it is left off.
+  return { fitted: measured.slice(0, lastCharacterStart), columns, isWhole: false };
+}
+
+/**
+ * Names a new session after the first words of its first message.
+ *
+ * Four words is the rule, and it only means something where words are
+ * separated by spaces. Chinese and Japanese are written without them, so a
+ * whole prompt was one "word" and became the name, however long it was; the
+ * same went for a pasted link or path. The name therefore also has a width
+ * limit: words that do not fit are left off whole, and a single word wider
+ * than the limit is cut, with an ellipsis to say so.
  *
  * Used by the sessions service when it creates the row, and by the Claude
  * session synchronizer to recognise a row still carrying that placeholder,
  * so Claude's own title can replace it once the transcript has one.
  */
 export function buildCloudCliSessionName(initialMessage: string): string {
-  const words = initialMessage.trim().split(/\s+/).filter(Boolean);
-  return words.slice(0, MAX_CLOUDCLI_SESSION_NAME_WORDS).join(' ') || 'Untitled Session';
+  let name = '';
+  let columnsLeft = MAX_CLOUDCLI_SESSION_NAME_COLUMNS;
+  let wordCount = 0;
+
+  // Only the first words are read; the rest of the message is never split up.
+  for (const [word] of initialMessage.matchAll(/\S+/g)) {
+    const separatorColumns = name ? 1 : 0;
+    const { columns, isWhole } = fitWordToColumns(word, columnsLeft - separatorColumns);
+    if (!isWhole) {
+      if (name) {
+        break;
+      }
+      // One unbroken run wider than the limit. The ellipsis takes a column itself.
+      return `${fitWordToColumns(word, MAX_CLOUDCLI_SESSION_NAME_COLUMNS - 1).fitted}…`;
+    }
+
+    name = name ? `${name} ${word}` : word;
+    columnsLeft -= separatorColumns + columns;
+    wordCount += 1;
+    if (wordCount === MAX_CLOUDCLI_SESSION_NAME_WORDS) {
+      break;
+    }
+  }
+
+  return name || 'Untitled Session';
 }
 
 // ---------------------------
@@ -1788,6 +1862,60 @@ export async function readFileTimestamps(
 // ---------------------------
 //----------------- SESSION SYNCHRONIZER JSONL PARSING HELPERS ------------
 /**
+ * Yields the lines of a newline-delimited stream, such as a JSONL transcript.
+ *
+ * Lines end at `\n` (or `\r\n`) and nowhere else. `node:readline` also ends a
+ * line at U+2028 and U+2029, which are legal unescaped inside a JSON string and
+ * arrive in pasted text. A row holding one was cut in two there, neither half
+ * parsed, and the row was dropped: the message vanished from the transcript.
+ *
+ * Read errors (a missing file, for one) are thrown from the loop, as readline
+ * threw them. Leaving the loop early closes the stream. A last line without a
+ * newline is still yielded; blank lines are yielded as empty strings.
+ *
+ * Used by every reader of provider transcript files: the session synchronizer
+ * helpers below, the Claude and Codex history readers, and conversation search.
+ */
+export async function* readNewlineDelimitedLines(input: AsyncIterable<Buffer | string>): AsyncGenerator<string> {
+  const decoder = new StringDecoder('utf8');
+  // The pieces of the row being read, one per chunk it has arrived in so far.
+  // They are joined once, when the row ends: adding each chunk to one growing
+  // string and searching that made a row of several megabytes be copied again
+  // for every chunk, which is quadratic in the size of the row.
+  let fragments: string[] = [];
+
+  const takeLine = (lastPiece: string): string => {
+    const line = fragments.length === 0 ? lastPiece : fragments.join('') + lastPiece;
+    fragments = [];
+    // Looked for on the whole line: the `\r` of a `\r\n` can end one chunk
+    // and the `\n` start the next.
+    return line.endsWith('\r') ? line.slice(0, -1) : line;
+  };
+
+  for await (const chunk of input) {
+    const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
+
+    let lineStart = 0;
+    let lineEnd = text.indexOf('\n');
+    while (lineEnd !== -1) {
+      yield takeLine(text.slice(lineStart, lineEnd));
+      lineStart = lineEnd + 1;
+      lineEnd = text.indexOf('\n', lineStart);
+    }
+    if (lineStart < text.length) {
+      fragments.push(lineStart === 0 ? text : text.slice(lineStart));
+    }
+  }
+
+  // A last line needs no newline, but nothing at all after the last newline
+  // is not a line.
+  const tail = decoder.end();
+  if (fragments.length > 0 || tail.length > 0) {
+    yield takeLine(tail);
+  }
+}
+
+/**
  * Builds a first-seen key/value lookup map from a JSONL file.
  *
  * Use this for provider index files where session id -> display name metadata
@@ -1802,10 +1930,7 @@ export async function buildLookupMap(
   const lookup = new Map<string, string>();
 
   try {
-    const fileStream = fs.createReadStream(filePath);
-    const lineReader = readline.createInterface({ input: fileStream, crlfDelay: Infinity });
-
-    for await (const line of lineReader) {
+    for await (const line of readNewlineDelimitedLines(fs.createReadStream(filePath))) {
       const trimmed = line.trim();
       if (!trimmed) {
         continue;
@@ -1846,10 +1971,9 @@ export async function extractFirstValidJsonlData<T>(
   extractor: (parsedJson: unknown) => T | null | undefined
 ): Promise<T | null> {
   const fileStream = fs.createReadStream(filePath);
-  const lineReader = readline.createInterface({ input: fileStream, crlfDelay: Infinity });
 
   try {
-    for await (const line of lineReader) {
+    for await (const line of readNewlineDelimitedLines(fileStream)) {
       const trimmed = line.trim();
       if (!trimmed) {
         continue;
@@ -1874,7 +1998,6 @@ export async function extractFirstValidJsonlData<T>(
   } finally {
     // Close on every exit (match, no match, or stream error) so a malformed
     // artifact cannot leak the file descriptor across repeated watcher scans.
-    lineReader.close();
     fileStream.close();
   }
 
