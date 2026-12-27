@@ -201,7 +201,7 @@ test('Claude Code\'s model list becomes the catalog, named after what each alias
   assert.deepEqual(primary.map((option) => option.label), ['Default (Sonnet 5.6)', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5']);
   assert.equal(primary[3].value, 'claude-haiku-5-5');
   assert.equal(primary[1].description, 'Best for everyday, complex tasks');
-  assert.equal(primary[1].effort?.default, 'high', 'Claude Code recommends high effort');
+  assert.equal(primary[1].effort?.default, 'medium', 'what Claude Code runs Opus 5.6 at');
   assert.ok(primary[1].effort?.values.some((value) => value.value === 'ultracode'), 'xhigh models offer ultracode');
   assert.equal(primary[3].effort?.default, 'medium', 'the newest Haiku brings its own effort levels');
   assert.ok(!primary[3].effort?.values.some((value) => value.value === 'ultracode'), 'no ultracode for Haiku');

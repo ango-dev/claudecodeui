@@ -347,8 +347,12 @@ const parseClaudeModelVersion = (model: string): { family: string; version: numb
   return { family, version: Number(major) + Number(minor ?? 0) / 100 };
 };
 
-/** Claude Code recommends `high`; a model without it recommends its strongest level below. */
-const buildEffort = (levels: string[]): ProviderModelOption['effort'] => {
+/**
+ * The levels Claude Code reports for a model, with the default it runs at: it
+ * does not report that one, so it comes from the pinned list. For a model that
+ * is not there, `high`, or its strongest level below.
+ */
+const buildEffort = (levels: string[], runs: string): ProviderModelOption['effort'] => {
   if (levels.length === 0) {
     return undefined;
   }
@@ -356,8 +360,9 @@ const buildEffort = (levels: string[]): ProviderModelOption['effort'] => {
   if (levels.includes('xhigh')) {
     values.push(ULTRACODE_EFFORT_OPTION);
   }
+  const known = CLAUDE_PINNED_MODEL_OPTIONS.find((option) => option.value === runs)?.effort?.default;
   return {
-    default: levels.includes('high') ? 'high' : levels[levels.length - 1],
+    default: known && levels.includes(known) ? known : levels.includes('high') ? 'high' : levels[levels.length - 1],
     values,
   };
 };
@@ -421,7 +426,7 @@ export function buildClaudeModelsDefinition(models: ModelInfo[]): ProviderModels
     resolvesTo: entry.model.resolvedModel ?? entry.model.value,
     ...(entry.summary ? { description: entry.summary } : {}),
     ...(group ? { group } : {}),
-    effort: entry.model.supportsEffort ? buildEffort(entry.model.supportedEffortLevels ?? []) : undefined,
+    effort: entry.model.supportsEffort ? buildEffort(entry.model.supportedEffortLevels ?? [], entry.runs) : undefined,
   });
 
   // Aliases (`opus`, `sonnet[1m]`, ...) make the main list, one per model run;
