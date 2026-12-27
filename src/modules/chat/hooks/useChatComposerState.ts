@@ -2068,7 +2068,7 @@ export function useChatComposerState({
 
       // A message goes to the process a session's background work runs under,
       // so that work carries on. When the server says that process would not
-      // take it (a different reasoning effort, say), sending would stop the
+      // take it (another working directory, say), sending would stop the
       // agents, workflows and commands it still has going; the message is
       // queued instead, as during a running turn, and the server sends it
       // once the work ends. The send menu's Send anyway (a preset `send`)

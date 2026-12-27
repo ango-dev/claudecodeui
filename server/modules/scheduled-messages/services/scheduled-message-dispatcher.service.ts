@@ -215,10 +215,10 @@ async function sendClaimedQueuedTurn(
  * agent or workflow) keeps its CLI process open, and the next turn is handed
  * to that same process, so the work keeps running and a queued turn need not
  * wait for it. That process cannot take every turn, though — not one with
- * another reasoning effort or working directory, say — and such a turn would
- * start a new process, which stops the work. It waits until the work is over
- * instead (announced by onBackgroundWorkEnded, at worst the next poll), or
- * until it is edited into one the process can take.
+ * another working directory, say — and such a turn would start a new process,
+ * which stops the work. It waits until the work is over instead (announced by
+ * onBackgroundWorkEnded, at worst the next poll), or until it is edited into
+ * one the process can take.
  *
  * Only the next turn is asked about, with the options it would be sent with
  * (for a combined turn, its last entry's): the queue goes in order, so nothing

@@ -1118,7 +1118,7 @@ router.get(
 /**
  * Asks, before the composer sends, whether a `chat.send` with these options
  * would stop the session's background work — the held process cannot take
- * every turn (another effort or working directory, an edit), and only the
+ * every turn (another working directory, an edit), and only the
  * server can resolve that per model. Body: `{ options }`, the same object the
  * client puts in `chat.send`.
  */

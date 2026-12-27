@@ -44,6 +44,8 @@ type Scripted = {
   switches: string[];
   /** When set, stop_task is recorded but never answered. */
   stopHangs: boolean;
+  /** Set before the run starts: its query has `applyFlagSettings`, recorded in `switches` as `settings:<json>`. */
+  changesEffortLive?: boolean;
   /** The options the runtime started the query with. */
   options: () => Record<string, unknown> | null;
 };
@@ -99,6 +101,9 @@ function createScriptedQuery(): { createQuery: NonNullable<ProviderRuntimeContex
       },
       setModel: async (model?: string) => { switches.push(`model:${model}`); },
       setPermissionMode: async (mode: string) => { switches.push(`mode:${mode}`); },
+      ...(script.changesEffortLive
+        ? { applyFlagSettings: async (settings: Record<string, unknown>) => { switches.push(`settings:${JSON.stringify(settings)}`); } }
+        : {}),
     });
   };
 
@@ -723,7 +728,38 @@ test('the send preview reports a held process that cannot take a turn mid-turn',
   });
 });
 
-test('a turn at another effort gets a new process, stopping the work, as the preview said', async () => {
+test('another effort is switched on the held process, so the turn goes at once and the work carries on', async () => {
+  await withTwoRuns(async ({ cwd, first, firstSent, startFirst, startSecond }) => {
+    first.script.changesEffortLive = true;
+    const firstRun = startFirst({ effort: 'high', model: 'best' });
+    await holdForAgent(first, firstSent);
+
+    const take = async (turn: number, options: Record<string, unknown>, switches: string[]) => {
+      assert.deepEqual(await preview({ sessionId: SESSION_ID, cwd, model: 'best', ...options }), { stops: false });
+      const run = startSecond({ model: 'best', ...options });
+      await waitFor(() => first.script.prompts.length === turn);
+      assert.deepEqual(first.script.switches.splice(0), switches);
+      first.script.emit(result());
+      await run;
+    };
+    await take(2, { effort: 'low' }, ['settings:{"effortLevel":"low"}']);
+    await take(3, { effort: 'low' }, []);
+    await take(4, { effort: 'ultracode' }, ['settings:{"effortLevel":"xhigh","ultracode":true,"enableWorkflows":true}']);
+    // Ultracode runs at xhigh, so leaving it for xhigh has to be said.
+    await take(5, { effort: 'xhigh' }, ['settings:{"effortLevel":"xhigh","ultracode":false,"enableWorkflows":null}']);
+    // Another model has a default of its own, so the choice is said again after it.
+    await take(6, { effort: 'high', model: 'default' }, ['model:default', 'settings:{"effortLevel":"high"}']);
+    await take(7, { effort: 'default', model: 'default' }, ['settings:{"effortLevel":null}']);
+    assert.deepEqual(first.script.stopped, [], 'the agent is left alone');
+
+    first.script.emit(taskNotification('a1', 'toolu_agent', 'stopped'));
+    await waitFor(() => first.script.released());
+    first.script.end();
+    await firstRun;
+  });
+});
+
+test('without a live effort switch, a turn at another effort gets a new process, stopping the work, as the preview said', async () => {
   await withTwoRuns(async ({ cwd, first, second, firstSent, secondSent, startFirst, startSecond }) => {
     const firstRun = startFirst({ effort: 'high' });
     await holdForAgent(first, firstSent);

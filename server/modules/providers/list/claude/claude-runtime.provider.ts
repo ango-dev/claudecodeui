@@ -85,11 +85,11 @@ type ClaudeRuntimeWriter = ProviderRuntimeWriter & { updateWebSocket?(rawWs: unk
 
 /**
  * Whether a held process can take a turn run with given options. On `ok`,
- * `nextSdkOptions` is that turn's mapped SDK options; otherwise `reason` says
+ * `nextSdkOptions` is that turn's mapped SDK options and `nextEffort` its effort choice; otherwise `reason` says
  * why a new process would have to replace it.
  */
 type ContinueVerdict =
-  | { ok: true; nextSdkOptions: AnyRecord }
+  | { ok: true; nextSdkOptions: AnyRecord; nextEffort: string | undefined }
   | { ok: false; reason: BackgroundWorkStopReason };
 
 type CanContinueWith = (
@@ -355,6 +355,25 @@ function applyClaudeEffort(sdkOptions: AnyRecord, resolvedEffort: string | undef
     ...(sdkOptions.settings || {}),
     ultracode: true,
     enableWorkflows: true
+  };
+}
+
+/**
+ * The settings that move a live process from one effort choice to another, as
+ * `applyClaudeEffort` sets them at the start; no choice is the model's default.
+ */
+function liveEffortSettings(
+  resolvedEffort: string | undefined,
+  previousEffort: string | undefined,
+): AnyRecord {
+  if (resolvedEffort === CLAUDE_ULTRACODE_EFFORT) {
+    return { effortLevel: ULTRACODE_SDK_EFFORT, ultracode: true, enableWorkflows: true };
+  }
+  return {
+    effortLevel: resolvedEffort ?? null,
+    // Ultracode runs at an effort level that can also be chosen without it, so
+    // leaving it has to be said.
+    ...(previousEffort === CLAUDE_ULTRACODE_EFFORT ? { ultracode: false, enableWorkflows: null } : {}),
   };
 }
 
@@ -2125,10 +2144,11 @@ async function queryClaudeSDK(
     // non-null name rather than through the reassignable `queryInstance`.
     const liveQuery: ClaudeQuery = queryInstance;
 
-    // A process starts with its working directory and effort for good; only
-    // a fresh one can change them.
+    // A process starts with its working directory for good; only a fresh one
+    // can change it.
     const spawnCwd = options.cwd;
-    const spawnEffort = resolveClaudeEffort(sdkOptions.model, options.effort, effortModels);
+    // The effort the process runs with now; a turn it takes can change it.
+    let currentEffort = resolveClaudeEffort(sdkOptions.model, options.effort, effortModels);
 
     // Idling in its hold for background work, and not replaced: the only
     // state in which this process takes another turn.
@@ -2141,8 +2161,8 @@ async function queryClaudeSDK(
     // taking it. continueTurn decides with this very check, and
     // wouldClaudeSDKSendStopBackgroundWork previews a send with it, so the
     // preview cannot drift from what the send then does. A live switch that
-    // fails (setModel, setPermissionMode) cannot be known ahead and is not
-    // part of it.
+    // fails (setModel, applyFlagSettings, setPermissionMode) cannot be known
+    // ahead and is not part of it.
     //
     // `resolveModel` defaults to this run's lookup; a preview passes its own,
     // because the send it previews records its model before resolving it.
@@ -2165,14 +2185,16 @@ async function queryClaudeSDK(
         model: nextModel,
         effortModels,
       });
-      if (resolveClaudeEffort(nextSdkOptions.model, nextOptions.effort, effortModels) !== spawnEffort) {
+      // Changed on the live process like the model, where the SDK can.
+      const nextEffort = resolveClaudeEffort(nextSdkOptions.model, nextOptions.effort, effortModels);
+      if (nextEffort !== currentEffort && typeof liveQuery.applyFlagSettings !== 'function') {
         return { ok: false, reason: 'effort' };
       }
       // A fresh run refuses it with the explanation.
       if (readClaudeBypassRootRefusal(nextSdkOptions)) {
         return { ok: false, reason: 'unavailable' };
       }
-      return { ok: true, nextSdkOptions };
+      return { ok: true, nextSdkOptions, nextEffort };
     };
 
     // Takes the user's next turn into this process while it is held open for
@@ -2182,15 +2204,15 @@ async function queryClaudeSDK(
     // Resolves to null when this process cannot take the turn (canContinueWith
     // says why), and the caller starts a fresh one as before: it is not idling
     // in its hold, the turn edits an earlier message (which resumes the
-    // transcript partway), or it needs a working directory or effort the
-    // process was not started with. Model, permission mode and tool rules are
-    // switched on the live process.
+    // transcript partway), or it needs a working directory the process was not
+    // started with. Model, effort, permission mode and tool rules are switched
+    // on the live process.
     const continueTurn: ContinueTurn = async ({ command: nextCommand, options: nextOptions, ws: nextWs }) => {
       const verdict = await canContinueWith(nextOptions);
       if (!verdict.ok) {
         return null;
       }
-      const { nextSdkOptions } = verdict;
+      const { nextSdkOptions, nextEffort } = verdict;
 
       let nextPrompt: unknown[];
       let modelSwitched = false;
@@ -2200,6 +2222,11 @@ async function queryClaudeSDK(
         if (nextSdkOptions.model !== sdkOptions.model) {
           await liveQuery.setModel!(nextSdkOptions.model);
           modelSwitched = true;
+        }
+        // Said again after a model switch: another model has a default of its own.
+        if (nextEffort !== currentEffort || (modelSwitched && nextEffort)) {
+          await liveQuery.applyFlagSettings!(liveEffortSettings(nextEffort, currentEffort));
+          currentEffort = nextEffort;
         }
         const nextPermissionMode = nextSdkOptions.permissionMode ?? 'default';
         if (nextPermissionMode !== (sdkOptions.permissionMode ?? 'default')) {

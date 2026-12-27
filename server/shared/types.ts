@@ -780,8 +780,8 @@ export type BackgroundTaskSummary = {
  *   partway and so needs a process of its own;
  * - `cwd`: the turn runs in another working directory than the process;
  * - `effort`: the turn's reasoning effort, resolved for its model, differs
- *   from the one the process was started with (Claude; Codex switches effort
- *   per turn);
+ *   from the one the process runs at, and that cannot be changed while it runs
+ *   (a Claude SDK without `applyFlagSettings`);
  * - `permissionMode`: the turn's permission mode needs another sandbox than
  *   the one the held process's thread runs in (Codex: plan mode is read-only,
  *   Bypass has none; approval policy and reviewer switch per turn);
@@ -1042,9 +1042,11 @@ export type ProviderRuntimeContext = {
     stopTask?(taskId: string): Promise<void>;
     /** Takes a message written to stdin back out of the CLI's queue; true when it had not been read. */
     cancelAsyncMessage?(messageId: string): Promise<boolean>;
-    /** Live switches a held process takes when the next turn changes model or permission mode. */
+    /** Live switches a held process takes when the next turn changes model, permission mode or effort. */
     setModel?(model?: string): Promise<void>;
     setPermissionMode?(mode: string): Promise<unknown>;
+    /** Merges settings into the running session, such as `effortLevel`; null puts a key back to its default. */
+    applyFlagSettings?(settings: Record<string, unknown>): Promise<void>;
   };
   /**
    * Stores the notice that a session stopped waiting for its background work
