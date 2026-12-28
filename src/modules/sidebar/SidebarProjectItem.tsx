@@ -157,13 +157,14 @@ function SidebarProjectItem({
 
   return (
     <div className={cn('space-y-1', isDeleting && 'opacity-50 pointer-events-none')}>
-      <div className="group sticky top-0 z-10">
+      {/* Stays in view over the project's own sessions; a closed project has none to stay over. */}
+      <div className={cn('group', isExpanded ? 'sticky top-0 z-10' : 'relative')}>
         {/* One flat line, as in Claude Code: chevron, name, star, count. Rename,
             delete and favourite live in the "⋯" menu, which right-click opens too. */}
         <Button
           variant="ghost"
           className={cn(
-            'sticky top-0 z-10 flex h-8 w-full justify-between bg-background px-2 font-normal hover:bg-accent/60',
+            'flex h-8 w-full justify-between bg-background px-2 font-normal hover:bg-accent/60',
             !isEditing && 'pr-9',
             isEditing && 'h-auto py-1.5',
           )}
