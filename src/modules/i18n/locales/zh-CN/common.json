@@ -445,5 +445,11 @@
   "cancel": "取消",
   "providerLogin": {
     "installHint": "尚未安装？请先在服务器上安装："
+  },
+  "imageZoom": {
+    "label": "缩放",
+    "in": "放大",
+    "out": "缩小",
+    "reset": "显示整张图片"
   }
 }

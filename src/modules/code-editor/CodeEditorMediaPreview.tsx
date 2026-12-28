@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { api } from '@/shared/api';
 import type { CodeEditorFile,PreviewKind } from '@/shared/types';
 import { getPreviewMimeType } from '@/modules/code-editor/utils/previewableFile';
-import { ModalOverlay } from '@/shared/ui';
+import { ModalOverlay, ZoomableImage } from '@/shared/ui';
 
 type CodeEditorMediaPreviewProps = {
   file: CodeEditorFile;
@@ -155,11 +155,7 @@ export default function CodeEditorMediaPreview({
     switch (kind) {
       case 'image':
         return (
-          <img
-            src={currentUrl}
-            alt={file.name}
-            className="max-h-full max-w-full object-contain"
-          />
+          <ZoomableImage src={currentUrl} alt={file.name} className="min-h-0 w-full flex-1" />
         );
       case 'pdf':
         // Not sandboxed on purpose: the browser's built-in PDF viewer refuses to

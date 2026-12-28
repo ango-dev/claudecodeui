@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 
-import { Button, ModalOverlay } from '@/shared/ui';
+import { Button, ModalOverlay, ZoomableImage } from '@/shared/ui';
 import { api } from '@/shared/api';
 import type { FileTreeImageSelection } from '@/shared/types';
 
@@ -75,11 +75,7 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
             </div>
           )}
           {!loading && imageUrl && (
-            <img
-              src={imageUrl}
-              alt={file.name}
-              className="max-h-[70vh] max-w-full rounded-lg object-contain shadow-md"
-            />
+            <ZoomableImage src={imageUrl} alt={file.name} className="h-[60dvh] w-full rounded-lg" />
           )}
           {!loading && !imageUrl && (
             <div className="text-center text-gray-500 dark:text-gray-400">

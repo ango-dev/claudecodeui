@@ -1,6 +1,6 @@
 import {
   ArrowLeft, ArrowRight, Check, Code2, Copy, Download, ExternalLink, Eye, EyeOff, FileText, Folder, FolderPlus, Home, Link2, Maximize2, Minimize2,
-  Monitor, Pencil, Plus, RefreshCw, Save, Search, Server, Trash2, Upload, X,
+  Monitor, Pencil, Plus, RefreshCw, Save, Search, Server, Trash2, Upload, X, ZoomIn, ZoomOut,
 } from 'lucide';
 import type { IconNode } from 'lucide';
 
@@ -28,7 +28,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = 
 const ICONS = {
   refresh: RefreshCw, folderPlus: FolderPlus, folder: Folder, link: Link2, eye: Eye, eyeOff: EyeOff, code: Code2, upload: Upload, download: Download,
   right: ArrowRight, left: ArrowLeft, pencil: Pencil, trash: Trash2, close: X, plus: Plus, check: Check, search: Search, filePlus: FileText,
-  computer: Monitor, server: Server, copy: Copy, save: Save, expand: Maximize2, shrink: Minimize2, external: ExternalLink, home: Home,
+  computer: Monitor, server: Server, copy: Copy, save: Save, expand: Maximize2, shrink: Minimize2, external: ExternalLink, home: Home, zoomIn: ZoomIn, zoomOut: ZoomOut,
 } as const;
 
 export type IconName = keyof typeof ICONS;

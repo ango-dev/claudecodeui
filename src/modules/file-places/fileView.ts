@@ -10,6 +10,7 @@ import type { IconName } from '@/modules/file-places/dom';
 import type { Editor } from '@/modules/file-places/placeEditor';
 import { RpcError, TooLargeError, fetchFile, saveBlob } from '@/modules/file-places/placesClient';
 import type { Rpc } from '@/modules/file-places/placesClient';
+import { attachImageZoom } from '@/shared/ui';
 import { isDarkPage, readEditorPreferences, watchAppearance } from '@/modules/file-places/editorPreferences';
 
 /** Which file, as the file-places process is asked for it. */
@@ -182,14 +183,23 @@ function openOther(options: FileViewOptions, reason: string): FileView {
 async function openMedia(options: FileViewOptions, type: string): Promise<FileView> {
   const abort = new AbortController();
   let url = '';
+  let zoom: ReturnType<typeof attachImageZoom> | null = null;
   const destroy = () => {
     abort.abort();
+    zoom?.destroy();
     if (url) URL.revokeObjectURL(url);
     frame.remove();
   };
   const openTab = iconButton('external', 'Open in new tab', () => { window.open(url, '_blank', 'noopener'); }, { hidden: true });
+  const zoomTools = type.startsWith('image/')
+    ? [
+      iconButton('zoomOut', 'Zoom out', () => zoom?.zoomOut()),
+      h('button', { type: 'button', class: 'sx-place sx-zoom', title: 'Show the whole picture', onclick: () => zoom?.reset() }, '100%'),
+      iconButton('zoomIn', 'Zoom in', () => zoom?.zoomIn()),
+    ]
+    : [];
   const frame = createFrame(options, 'Showing', [
-    openTab, downloadButton(options, (onclick) => iconButton('download', 'Download file', onclick)),
+    ...zoomTools, openTab, downloadButton(options, (onclick) => iconButton('download', 'Download file', onclick)),
   ], () => {
     destroy();
     options.onClosed();
@@ -210,6 +220,9 @@ async function openMedia(options: FileViewOptions, type: string): Promise<FileVi
     // An SVG is safe as a picture; in a tab of its own its scripts would run as CloudCLI's.
     openTab.hidden = type === 'image/svg+xml';
     frame.body.replaceChildren(...(type.startsWith('audio/') ? [h('p', {}, frame.name)] : []), shown);
+    if (shown instanceof HTMLImageElement) {
+      zoom = attachImageZoom(frame.body, shown, (scale) => { zoomTools[1].textContent = `${Math.round(scale * 100)}%`; });
+    }
   })().catch((error: unknown) => {
     if (abort.signal.aborted) return;
     const reason = error instanceof TooLargeError ? 'It is too large to show here; download it instead.' : error instanceof Error ? error.message : String(error);

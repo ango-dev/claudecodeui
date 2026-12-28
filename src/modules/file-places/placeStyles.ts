@@ -177,6 +177,8 @@ const CSS = `
 
 .sx-media { align-items:center; justify-content:center; gap:1rem; padding:.5rem; background:hsl(var(--muted, 36.9 39.4% 93.5%) / .3); color:var(--sx-muted); }
 .sx-media :is(img, video) { max-width:100%; max-height:100%; object-fit:contain; }
+.sx-media:has(img) { overflow:hidden; user-select:none; }
+.sx-root .sx-zoom { min-width:3rem; font-variant-numeric:tabular-nums; }
 .sx-media audio { width:100%; max-width:36rem; }
 .sx-media iframe { width:100%; height:100%; border:0; background:#fff; }
 .sx-other { margin:auto; max-width:28rem; padding:2rem; display:flex; flex-direction:column; align-items:center; gap:.5rem; text-align:center; color:var(--sx-muted); }

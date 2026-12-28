@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 import { api } from '@/shared/api';
-import { ModalOverlay } from '@/shared/ui';
+import { ModalOverlay, ZoomableImage } from '@/shared/ui';
 import type { ChatImage } from '@/shared/types';
 
 type ChatMessageImagesProps = {
@@ -85,7 +85,7 @@ function useChatImageSrc(image: ChatImage, projectId?: string | null): { src: st
 
 /**
  * Fullscreen image overlay in the claude.ai style: dark backdrop, centered
- * image, closes on backdrop click, close button, or Escape.
+ * image that can be zoomed, closes on backdrop click, close button, or Escape.
  *
  * Used by chat's ChatMessageImages and ComposerAttachment to expand a
  * thumbnail to full size.
@@ -115,16 +115,12 @@ export function ImageLightbox({ src, alt, onClose }: { src: string; alt: string;
         type="button"
         onClick={onClose}
         aria-label={t('chat:misc.closeImagePreview')}
-        className="absolute right-4 top-4 rounded-full bg-white/10 p-2 text-white transition-colors hover:bg-white/20"
+        className="absolute right-4 top-[max(1rem,env(safe-area-inset-top,0px))] z-10 rounded-full bg-black/60 p-2 text-white transition-colors hover:bg-white/20"
       >
         <X className="h-5 w-5" />
       </button>
-      <img
-        src={src}
-        alt={alt}
-        onClick={(event) => event.stopPropagation()}
-        className="motion-dialog max-h-[90vh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
-      />
+      {/* The whole screen, so that a zoomed picture has all of it to spread over. */}
+      <ZoomableImage src={src} alt={alt} className="motion-dialog h-full w-full" imageClassName="max-h-[90%] max-w-[92%] rounded-lg" />
     </ModalOverlay>,
     document.body,
   );

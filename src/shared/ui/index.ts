@@ -38,4 +38,6 @@ export { Shimmer } from '@/shared/ui/Shimmer';
 export { Switch } from '@/shared/ui/Switch';
 export { ToastSurface } from '@/shared/ui/Toast';
 export { Tooltip } from '@/shared/ui/Tooltip';
+export { attachImageZoom } from '@/shared/ui/imageZoom';
+export { ZoomableImage } from '@/shared/ui/ZoomableImage';
 export { UnsupportedSettingNote } from '@/shared/ui/UnsupportedSettingNote';

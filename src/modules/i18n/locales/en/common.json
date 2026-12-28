@@ -448,5 +448,11 @@
   "cancel": "Cancel",
   "providerLogin": {
     "installHint": "Not installed yet? Install it on the server first:"
+  },
+  "imageZoom": {
+    "label": "Zoom",
+    "in": "Zoom in",
+    "out": "Zoom out",
+    "reset": "Show the whole picture"
   }
 }
