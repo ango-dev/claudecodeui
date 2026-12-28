@@ -1373,7 +1373,7 @@ export type UpsertProviderMcpServerInput = {
 export type AgentSettingSupport = { supported: true } | { supported: false; reason: string };
 
 /** The tabs every agent's Settings -> Agents page has, in display order. */
-export type AgentSettingsTab = 'account' | 'permissions' | 'mcp' | 'skills' | 'sessions';
+export type AgentSettingsTab = 'account' | 'model' | 'permissions' | 'mcp' | 'skills' | 'sessions';
 
 /**
  * The three permission rule lists the Permissions tab edits. They map onto each

@@ -2,6 +2,7 @@
   "title": "设置",
   "tabs": {
     "account": "账户",
+    "model": "模型",
     "permissions": "权限",
     "mcpServers": "MCP 服务器",
     "skills": "技能",
@@ -649,7 +650,21 @@
       "button": "登录",
       "reLoginButton": "重新登录"
     },
-    "error": "错误：{{error}}"
+    "error": "错误：{{error}}",
+    "chatDefaults": {
+      "title": "新对话",
+      "description": "新对话在您所有设备上的初始设置。您仍可在任意对话中更改，已有对话保持不变。",
+      "model": "默认模型",
+      "effort": "默认推理强度",
+      "lastUsed": "与上次相同",
+      "loading": "正在加载模型…",
+      "more": "更多模型",
+      "missing": "{{model}}（已不可用）",
+      "ownEffortNamed": "模型默认（{{effort}}）",
+      "ownEffort": "模型默认",
+      "noEffort": "此模型没有推理强度设置",
+      "loadFailed": "无法加载模型。请关闭并重新打开设置后重试。"
+    }
   },
   "permissions": {
     "title": "权限设置",

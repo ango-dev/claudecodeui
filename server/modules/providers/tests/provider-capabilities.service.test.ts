@@ -70,7 +70,7 @@ test('every enabled agent offers the same Settings tabs, and each disabled contr
   for (const row of rows) {
     const settings = row.settings;
     assert.ok(settings, `${row.provider}: has settings capabilities`);
-    assert.deepEqual(settings.tabs, ['account', 'permissions', 'mcp', 'skills', 'sessions'], row.provider);
+    assert.deepEqual(settings.tabs, ['account', 'model', 'permissions', 'mcp', 'skills', 'sessions'], row.provider);
 
     const supports = [
       settings.permissions.skipPrompts,

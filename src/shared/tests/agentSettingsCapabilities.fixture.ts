@@ -8,7 +8,7 @@ import type { AgentSettingsCapabilities, LLMProvider } from '@/shared/types';
  */
 const SUPPORTED = { supported: true } as const;
 const no = (reason: string) => ({ supported: false as const, reason });
-const TABS: AgentSettingsCapabilities['tabs'] = ['account', 'permissions', 'mcp', 'skills', 'sessions'];
+const TABS: AgentSettingsCapabilities['tabs'] = ['account', 'model', 'permissions', 'mcp', 'skills', 'sessions'];
 
 export const AGENT_SETTINGS_CAPABILITIES: Partial<Record<LLMProvider, AgentSettingsCapabilities>> = {
   claude: {

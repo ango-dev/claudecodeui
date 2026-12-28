@@ -11,13 +11,14 @@ type AgentCategoryTabsSectionProps = {
 
 const CATEGORY_LABEL_KEYS: Record<AgentCategory, string> = {
   account: 'tabs.account',
+  model: 'tabs.model',
   permissions: 'tabs.permissions',
   mcp: 'tabs.mcpServers',
   skills: 'tabs.skills',
   sessions: 'tabs.sessions',
 };
 
-/** Shorter labels for a phone, where the five tabs otherwise overflow the row. */
+/** Shorter labels for a phone, where the six tabs otherwise overflow the row. */
 const CATEGORY_SHORT_LABEL_KEYS: Partial<Record<AgentCategory, string>> = {
   mcp: 'tabs.mcpServersShort',
 };

@@ -42,7 +42,7 @@ type CommandResultModalProps = {
     provider: LLMProvider,
     model: string,
   ) => Promise<{
-    scope: 'default' | 'session';
+    scope: 'default' | 'chat' | 'session';
     model: string;
   }>;
 };
@@ -298,6 +298,10 @@ function ModelsContent({
       }
 
       setPendingSessionModel(null);
+      if (result.scope === 'chat') {
+        setSelectionNotice(`This chat will use ${result.model}. New chats still start with the default from Settings.`);
+        return;
+      }
       setSelectionNotice(`Default ${providerLabel} model set to ${result.model}.`);
     } catch (error) {
       const message = error instanceof Error ? error.message : t('chat:misc.modelChangeFailed');

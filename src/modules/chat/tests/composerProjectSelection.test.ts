@@ -851,3 +851,67 @@ test('a mode the provider does not offer is not taken from Settings', async () =
   });
   assert.equal(result.current.permissionMode, 'default');
 });
+
+const shown = (result: { current: { currentProviderModel: string; currentProviderEffort: string; permissionMode: string } }) => (
+  [result.current.currentProviderModel, result.current.currentProviderEffort, result.current.permissionMode]
+);
+
+test('the defaults from Settings start a new chat, over the project\'s latest session and the last pick', async () => {
+  writeUserPreference('agentChatDefaults', { claude: { model: 'opus', effort: 'max' } });
+  localStorage.setItem('claude-model', 'sonnet');
+  backend.project = { model: 'sonnet', effort: 'low', permissionMode: 'acceptEdits' };
+  const { result, rerender } = await renderProviderState(null);
+  await waitFor(() => assert.deepEqual(shown(result), ['opus', 'max', 'acceptEdits']));
+
+  // A pick is for this chat; the next one starts from the defaults again.
+  let picked: { scope: string } | undefined;
+  await act(async () => { picked = await result.current.selectProviderModel('claude', 'sonnet'); });
+  assert.equal(picked?.scope, 'chat');
+  assert.equal(result.current.currentProviderModel, 'sonnet');
+  assert.equal(result.current.currentProviderEffort, 'default', 'sonnet has no max');
+  rerender({ newSessionTrigger: 1 });
+  await waitFor(() => assert.deepEqual(shown(result), ['opus', 'max', 'acceptEdits']));
+});
+
+test('a default model runs at its own effort unless one is set, not at the last chat\'s', async () => {
+  writeUserPreference('agentChatDefaults', { claude: { model: 'opus', effort: null } });
+  localStorage.setItem('claude-effort', 'low');
+  backend.project = { model: 'opus', effort: 'low', permissionMode: null };
+  const { result } = await renderProviderState(null);
+  await waitFor(() => assert.deepEqual(shown(result).slice(0, 2), ['opus', 'default']));
+  await act(async () => { await result.current.selectProviderEffort('claude', 'high'); });
+  assert.deepEqual(shown(result).slice(0, 2), ['opus', 'high']);
+});
+
+test('a default effort alone goes with whichever model the chat uses', async () => {
+  writeUserPreference('agentChatDefaults', { claude: { model: null, effort: 'high' } });
+  localStorage.setItem('claude-effort', 'low');
+  backend.project = { model: 'opus', effort: 'low', permissionMode: null };
+  const { result } = await renderProviderState(null);
+  await waitFor(() => assert.deepEqual(shown(result).slice(0, 2), ['opus', 'high']));
+  await act(async () => { await result.current.selectProviderModel('claude', 'sonnet'); });
+  assert.deepEqual(shown(result).slice(0, 2), ['sonnet', 'high']);
+  await act(async () => { await result.current.selectProviderEffort('claude', 'low'); });
+  assert.deepEqual(shown(result).slice(0, 2), ['sonnet', 'low'], 'a pick still wins');
+});
+
+test('the defaults hold when the project has no session or cannot be read', async () => {
+  writeUserPreference('agentChatDefaults', { claude: { model: 'opus', effort: 'max' } });
+  backend.project = null;
+  const { result } = await renderProviderState(null);
+  await waitFor(() => assert.deepEqual(shown(result).slice(0, 2), ['opus', 'max']));
+});
+
+test('the defaults leave open sessions and other agents alone, and a model that is gone is not used', async () => {
+  writeUserPreference('agentChatDefaults', { claude: { model: 'opus', effort: 'max' } });
+  backend.row = { model: 'sonnet', effort: 'low', permissionMode: 'plan' };
+  const open = await renderProviderState(session('s1'));
+  await waitFor(() => assert.deepEqual(shown(open.result), ['sonnet', 'low', 'plan']));
+
+  vi.resetModules();
+  writeUserPreference('agentChatDefaults', { claude: { model: 'retired', effort: null }, codex: { model: 'opus', effort: 'max' } });
+  localStorage.setItem('claude-model', 'sonnet');
+  const fresh = await renderProviderState(null);
+  await waitFor(() => assert.equal(fresh.result.current.providerModelsLoading, false));
+  assert.equal(fresh.result.current.currentProviderModel, 'sonnet');
+});

@@ -6,7 +6,7 @@ import { Check, ChevronRight } from 'lucide-react';
 import type { LLMProvider, ProviderModelOption } from '@/shared/types';
 import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { LLMProviderLogo, PopoverSurface } from '@/shared/ui';
-import { cn } from '@/shared/utils';
+import { cn, effortName } from '@/shared/utils';
 import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
 import { findModelOption } from '@/modules/chat/utils/modelOptions';
 import {
@@ -32,20 +32,6 @@ type ComposerModelMenuProps = {
   onSelectModel: (model: string) => void;
   modelsLoading: boolean;
 };
-
-const EFFORT_LABELS: Record<string, string> = {
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  xhigh: 'Extra high',
-  max: 'Max',
-  ultra: 'Ultra',
-  persistent: 'Persistent',
-  ultracode: 'Ultracode',
-};
-
-const effortName = (value: string) => EFFORT_LABELS[value] ?? value;
-
 
 /** "claude-opus-4-8" reads "Opus 4.8" when the catalog does not know the id. */
 const readableModelName = (model: string): string => {

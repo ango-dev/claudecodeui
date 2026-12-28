@@ -2,6 +2,7 @@
   "title": "Settings",
   "tabs": {
     "account": "Account",
+    "model": "Model",
     "permissions": "Permissions",
     "mcpServers": "MCP Servers",
     "mcpServersShort": "MCP",
@@ -692,6 +693,20 @@
         "codex": "Lists the threads you start here in the Codex IDE extension and <cmd>codex resume</cmd>.",
         "antigravity": "Would list the conversations you start here in the Antigravity app."
       }
+    },
+    "chatDefaults": {
+      "title": "New chats",
+      "description": "What a new chat starts with, on all your devices. You can still change both in any chat, and chats you already have keep theirs.",
+      "model": "Default model",
+      "effort": "Default effort",
+      "lastUsed": "Same as last time",
+      "loading": "Loading models…",
+      "more": "More models",
+      "missing": "{{model}} (no longer available)",
+      "ownEffortNamed": "The model's own ({{effort}})",
+      "ownEffort": "The model's own",
+      "noEffort": "This model has no effort setting",
+      "loadFailed": "The models could not be loaded. Close Settings and open it again to retry."
     }
   },
   "permissions": {

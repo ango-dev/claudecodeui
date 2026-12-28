@@ -11,6 +11,7 @@ import type {
 import { McpServers } from '@/modules/mcp';
 import { ProviderSkills } from '@/modules/skills';
 import AccountContent from '@/modules/settings/tabs/agents-settings/sections/content/AccountContent';
+import ChatDefaultsContent from '@/modules/settings/tabs/agents-settings/sections/content/ChatDefaultsContent';
 import IdeSessionsSetting from '@/modules/settings/tabs/agents-settings/sections/content/IdeSessionsSetting';
 import PermissionsContent from '@/modules/settings/tabs/agents-settings/sections/content/PermissionsContent';
 import { UnsupportedSettingNote } from '@/shared/ui';
@@ -57,6 +58,8 @@ export default function AgentCategoryContentSection({
           onLogin={agentContextById[selectedAgent].onLogin}
         />
       )}
+
+      {selectedCategory === 'model' && <ChatDefaultsContent key={selectedAgent} agent={selectedAgent} />}
 
       {selectedCategory === 'permissions' && (
         <PermissionsContent

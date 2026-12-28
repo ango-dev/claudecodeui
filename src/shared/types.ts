@@ -1750,8 +1750,14 @@ export type SettingsMainTab = 'agents' | 'appearance' | 'git' | 'api' | 'voice' 
 /** The coding-agent CLI a settings screen is configuring, aliasing LLMProvider so agent-scoped settings read as being about an agent rather than a chat model. */
 export type AgentProvider = LLMProvider;
 
+/** What new chats with one agent start with, as set in Settings; null where the user set nothing. */
+export type AgentChatDefaults = {
+  model: string | null;
+  effort: string | null;
+};
+
 /** One category of per-agent configuration in the agents settings tab (account, permissions, MCP servers or skills); use it to key which panel the tab renders. */
-export type AgentCategory = 'account' | 'permissions' | 'mcp' | 'skills' | 'sessions';
+export type AgentCategory = 'account' | 'model' | 'permissions' | 'mcp' | 'skills' | 'sessions';
 
 /** The "Skip permission prompts" setting of an agent whose rule lists are not CloudCLI preferences (Codex, Antigravity); stored under the agent's permission preference key and sent with each run as `toolsSettings`. */
 export type AgentToolsSettingsState = {

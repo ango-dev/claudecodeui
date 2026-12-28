@@ -81,7 +81,7 @@ const SUPPORTED: AgentSettingSupport = { supported: true };
 const unsupported = (reason: string): AgentSettingSupport => ({ supported: false, reason });
 
 /** Every agent shows the same tabs, in this order; what a tab holds adapts to the agent. */
-const AGENT_SETTINGS_TABS: AgentSettingsTab[] = ['account', 'permissions', 'mcp', 'skills', 'sessions'];
+const AGENT_SETTINGS_TABS: AgentSettingsTab[] = ['account', 'model', 'permissions', 'mcp', 'skills', 'sessions'];
 
 /**
  * Settings -> Agents for Claude Code. Evidence for each cell is in

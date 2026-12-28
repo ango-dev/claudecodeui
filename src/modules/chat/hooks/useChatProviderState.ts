@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { api } from '@/shared/api';
+import { useAgentChatDefaults } from '@/shared/hooks/useAgentChatDefaults';
 import type { PendingPermissionRequest, PermissionMode,
   ProjectSession,
   LLMProvider,
@@ -160,13 +161,15 @@ type SessionProviderSelection = {
   permissionMode: string | null;
 };
 
-/** What a new chat in one project starts with; nulls fall back to per-provider defaults. */
+/** What a new chat in one project starts with: the defaults from Settings, else the project's latest session. Nulls fall back to the last pick. */
 type ProjectProviderSelection = {
   provider: LLMProvider;
   projectPath: string;
   model: string | null;
   effort: string | null;
   permissionMode: string | null;
+  /** The effort is the user's default, so it holds for whichever model the chat uses. */
+  isEffortFromSettings: boolean;
 };
 
 type ProjectSelectionField = 'model' | 'effort' | 'permissionMode';
@@ -252,6 +255,7 @@ export function useChatProviderState({
   const sessionModelMutationIdRef = useRef(0);
   const sessionEffortMutationIdRef = useRef(0);
 
+  const { defaults: { model: settingsModel, effort: settingsEffort } } = useAgentChatDefaults(provider);
   const [projectSelection, setProjectSelection] = useState<ProjectProviderSelection | null>(null);
   // `provider:field` pairs the user picked in this new chat, with the picked
   // value (null: cleared), which a project selection arriving afterwards keeps.
@@ -684,7 +688,10 @@ export function useChatProviderState({
   const projectModel = activeProjectSelection?.model && projectModelOptions
     ? findModelOption(projectModelOptions, activeProjectSelection.model)?.value ?? null
     : null;
-  const projectEffort = projectModel ? activeProjectSelection?.effort ?? null : null;
+  // An effort set as the default does not depend on the model that way.
+  const projectEffort = projectModel || activeProjectSelection?.isEffortFromSettings
+    ? activeProjectSelection?.effort ?? null
+    : null;
 
   // Picks belong to one new chat; a provider switch inside it keeps them.
   useEffect(() => {
@@ -692,11 +699,30 @@ export function useChatProviderState({
     pickedPermissionModesRef.current = new Map();
   }, [newSessionTrigger, selectedProjectPath, selectedSessionId]);
 
-  // A new chat starts from what the project's latest session ran with.
+  // A new chat starts from the defaults set in Settings, and for what is not
+  // set there from what the project's latest session ran with.
   useEffect(() => {
     if (selectedSessionId || !selectedProjectPath) {
       return;
     }
+
+    const hasDefaults = settingsModel !== null || settingsEffort !== null;
+    const startFrom = (row: { model?: string | null; effort?: string | null; permissionMode?: string | null } | null): ProjectProviderSelection => {
+      const unlessPicked = (field: ProjectSelectionField, value: string | null) => (
+        pickedProjectFieldsRef.current.has(`${provider}:${field}`)
+          ? pickedProjectFieldsRef.current.get(`${provider}:${field}`) ?? null
+          : value
+      );
+      return {
+        provider,
+        projectPath: selectedProjectPath,
+        model: unlessPicked('model', settingsModel ?? row?.model ?? null),
+        // The last chat's effort was chosen for its model, not for the one set here.
+        effort: unlessPicked('effort', settingsEffort ?? (settingsModel ? DEFAULT_EFFORT_VALUE : row?.effort ?? null)),
+        permissionMode: unlessPicked('permissionMode', row?.permissionMode ?? null),
+        isEffortFromSettings: settingsEffort !== null,
+      };
+    };
 
     let cancelled = false;
     const loadProjectSelection = async () => {
@@ -707,34 +733,31 @@ export function useChatProviderState({
           return;
         }
         if (!body.success || !body.data) {
-          setProjectSelection(null);
+          setProjectSelection(hasDefaults ? startFrom(null) : null);
           return;
         }
-        const unlessPicked = (field: ProjectSelectionField) => (
-          pickedProjectFieldsRef.current.has(`${provider}:${field}`)
-            ? pickedProjectFieldsRef.current.get(`${provider}:${field}`) ?? null
-            : body.data?.[field] ?? null
-        );
-        setProjectSelection({
-          provider,
-          projectPath: selectedProjectPath,
-          model: unlessPicked('model'),
-          effort: unlessPicked('effort'),
-          permissionMode: unlessPicked('permissionMode'),
-        });
+        setProjectSelection(startFrom(body.data));
       } catch (error) {
         if (!cancelled) {
           console.error('Error loading the project model and permission mode:', error);
-          setProjectSelection(null);
+          setProjectSelection(hasDefaults ? startFrom(null) : null);
         }
       }
     };
 
+    if (hasDefaults) {
+      // Known already, so they do not wait for the project's answer.
+      setProjectSelection((current) => startFrom(
+        current?.provider === provider && current.projectPath === selectedProjectPath
+          ? { permissionMode: current.permissionMode }
+          : null,
+      ));
+    }
     void loadProjectSelection();
     return () => {
       cancelled = true;
     };
-  }, [newSessionTrigger, provider, selectedProjectPath, selectedSessionId]);
+  }, [newSessionTrigger, provider, selectedProjectPath, selectedSessionId, settingsEffort, settingsModel]);
 
   // Read from the preference store, not once on mount: preferences arrive
   // from the server after login, and Settings can be saved while a chat is open.
@@ -996,7 +1019,8 @@ export function useChatProviderState({
 
     const target = resolvePickTarget(targetProvider);
     if (!target) {
-      return { scope: 'default' as const, model };
+      // With a default in Settings the pick is for this chat, and the next one starts there again.
+      return { scope: settingsModel ? 'chat' as const : 'default' as const, model };
     }
     const { sessionId } = target;
 
@@ -1027,7 +1051,7 @@ export function useChatProviderState({
         }));
     }
     return { scope: 'session' as const, model: storedModel };
-  }, [clearProjectSelectionField, isComposerTarget, resolvePickTarget, setStoredProviderModel, trackSessionSave]);
+  }, [clearProjectSelectionField, isComposerTarget, resolvePickTarget, setStoredProviderModel, settingsModel, trackSessionSave]);
 
   /**
    * Applies an effort choice optimistically and persists it for the open

@@ -30,6 +30,8 @@ export type UserPreferences = {
   codeEditorSettings: unknown;
   uiPreferences: unknown;
   selectedProvider: string;
+  /** Model and effort new chats start with, by agent; read through useAgentChatDefaults. */
+  agentChatDefaults: unknown;
   /** Chat messages fetched per request when a session opens or scrolls back. */
   messagesPerPage: number;
   /** Settings -> Agents -> Claude Code -> Sessions: lets the VS Code Claude Code panel list Claude sessions started here; the server reads it as each run starts. */
@@ -78,6 +80,7 @@ const LEGACY_STORAGE_KEYS: Record<UserPreferenceKey, string> = {
   uiPreferences: 'uiPreferences',
   selectedProvider: 'selected-provider',
   // Newer than the move to auth.db; there is nothing to migrate.
+  agentChatDefaults: '',
   messagesPerPage: '',
   showSessionsInVsCode: '',
   // Unused: this preference was never kept in localStorage.

@@ -685,3 +685,21 @@ export function makeLifelessCopy<T extends HTMLElement>(element: T): T {
   }
   return copy;
 }
+
+// ---------------------------
+
+//----------------- REASONING EFFORT NAMES ------------
+
+const EFFORT_LABELS: Record<string, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+  ultra: 'Ultra',
+  persistent: 'Persistent',
+  ultracode: 'Ultracode',
+};
+
+/** A reasoning-effort level as it is shown to the user. Used by the chat's effort menu and the settings module's Model tab; an unknown level reads as it is. */
+export const effortName = (value: string): string => EFFORT_LABELS[value] ?? value;

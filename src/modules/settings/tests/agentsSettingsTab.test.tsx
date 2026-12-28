@@ -84,7 +84,7 @@ describe('Settings -> Agents', () => {
   it('gives every agent the same tabs in the same order, and keeps the selected tab across agents', async () => {
     renderTab();
     await screen.findAllByRole('tab');
-    const expected = ['Account', 'Permissions', 'MCP Servers', 'Skills', 'Sessions'];
+    const expected = ['Account', 'Model', 'Permissions', 'MCP Servers', 'Skills', 'Sessions'];
 
     expect(tabNames()).toEqual(expected);
     fireEvent.click(screen.getByRole('tab', { name: 'MCP Servers' }));
