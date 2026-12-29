@@ -72,6 +72,24 @@ function summarizeToolInput(input: unknown): string {
   return keys.length > 0 ? keys.slice(0, 3).join(', ') : 'Parameters';
 }
 
+/** Names the tools a Codex script calls, for the title of its row. */
+function summarizeCodexScript(input: unknown): string {
+  const names = [...String(input ?? '').matchAll(/\btools\.([A-Za-z_]\w*)\s*\(/g)]
+    .map((match) => match[1].replace(/_+/g, ' ').trim());
+  return names.length > 0 ? `Script: ${[...new Set(names)].join(', ')}` : 'Script that ran no commands';
+}
+
+/** A pause as people say it: "45 sec", "17 min", "1 hr 30 min". */
+function formatWait(durationMs: unknown): string {
+  const seconds = Math.max(1, Math.round(Number(durationMs) / 1000) || 1);
+  if (seconds < 60) {
+    return `${seconds} sec`;
+  }
+  const minutes = Math.round(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  return [hours && `${hours} hr`, minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(' ');
+}
+
 function sortJsonKeys(_key: string, value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return value;
@@ -755,13 +773,49 @@ export const TOOL_CONFIGS: Record<string, ToolDisplayConfig> = {
     }
   },
 
-  // An `exec` row only survives translation when nothing in the script was
-  // recognized, so show the script as code instead of pretending it is a
-  // command that ran.
+  // Codex pausing until something it started is worth checking again.
+  sleep: {
+    input: {
+      type: 'one-line',
+      label: 'Wait',
+      getValue: (input) => formatWait(input.duration_ms),
+      action: 'none',
+      colorScheme: {
+        primary: 'text-gray-700 dark:text-gray-300',
+        border: 'border-gray-300 dark:border-gray-600',
+        icon: 'text-gray-500 dark:text-gray-400'
+      }
+    },
+    result: {
+      hidden: true
+    }
+  },
+
+  // Codex looking at a picture on disk.
+  view_image: {
+    input: {
+      type: 'one-line',
+      label: 'View image',
+      getValue: (input) => input.path || '',
+      action: 'open-file',
+      colorScheme: {
+        primary: 'text-gray-700 dark:text-gray-300',
+        border: 'border-gray-300 dark:border-gray-600',
+        icon: 'text-gray-500 dark:text-gray-400'
+      }
+    },
+    result: {
+      hidden: true
+    }
+  },
+
+  // What a Codex script ran has rows of its own, so an `exec` row is a script
+  // that ran nothing Codex records, broke, or comes from a Codex that kept no
+  // record. It is shown as the code it is, not as a command that ran.
   exec: {
     input: {
       type: 'collapsible',
-      title: 'Sandbox script',
+      title: (input) => summarizeCodexScript(input),
       defaultOpen: false,
       contentType: 'text',
       getContentProps: (input) => ({

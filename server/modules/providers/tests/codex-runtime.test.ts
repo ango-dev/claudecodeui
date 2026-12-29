@@ -926,6 +926,9 @@ test('shows a command without the login-shell wrapper Codex reports it in', () =
 
 test('transforms app-server items into the live event shapes the chat normalizes', () => {
   assert.equal(transformCodexThreadItem({ type: 'userMessage', id: 'u' }), null);
+  assert.deepEqual(transformCodexThreadItem({ type: 'sleep', id: 's', durationMs: 60000, completedAtMs: null }), {
+    type: 'item', itemType: 'sleep', itemId: 's', durationMs: 60000, status: 'in_progress',
+  });
   assert.equal(transformCodexThreadItem({ type: 'reasoning', id: 'r', summary: [], content: [] }), null);
   assert.deepEqual(transformCodexThreadItem({ type: 'reasoning', id: 'r', summary: [], content: ['raw'] }), {
     type: 'item', itemType: 'reasoning', itemId: 'r', message: { role: 'assistant', content: 'raw', isReasoning: true },

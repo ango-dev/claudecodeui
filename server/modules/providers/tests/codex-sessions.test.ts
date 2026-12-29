@@ -581,6 +581,87 @@ test('a plan followed by a memory citation is still recognized as a plan', async
   }
 });
 
+test('Codex history shows what a script really ran, from the records Codex keeps of it', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-exec-records-'));
+  const workspacePath = path.join(tempRoot, 'workspace');
+  await mkdir(workspacePath, { recursive: true });
+  const restoreHomeDir = patchHomeDir(tempRoot);
+  const start = Date.parse('2026-12-29T07:00:00.000Z');
+  const row = (seconds: number, type: string, payload: object) =>
+    JSON.stringify({ timestamp: new Date(start + seconds * 1000).toISOString(), type, payload });
+  const call = (seconds: number, callId: string, input: string) =>
+    row(seconds, 'response_item', { type: 'custom_tool_call', name: 'exec', namespace: 'functions', call_id: callId, input });
+  const output = (seconds: number, callId: string, status: string, text: string) =>
+    row(seconds, 'response_item', { type: 'custom_tool_call_output', call_id: callId, output: [
+      { type: 'input_text', text: `Script ${status}\nWall time 0.1 seconds\nOutput:\n` },
+      { type: 'input_text', text },
+    ] });
+  const record = (began: number, ended: number, item: object) =>
+    row(ended, 'event_msg', { type: 'item_completed', item, started_at_ms: start + began * 1000, completed_at_ms: start + ended * 1000 });
+  const command = (id: string, text: string, aggregatedOutput: string, exitCode = 0) => ({
+    type: 'CommandExecution', id, command: ['/bin/bash', '-lc', text], status: exitCode ? 'failed' : 'completed',
+    aggregated_output: aggregatedOutput, exit_code: exitCode,
+  });
+
+  try {
+    const transcriptPath = await writeCodexTranscript(tempRoot, 'codex-records-1', workspacePath);
+    await writeFile(transcriptPath, [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'codex-records-1', cwd: workspacePath } }),
+      // Nothing in this text says which commands it runs.
+      call(1, 'c1', 'const run = (c) => tools.exec_command({cmd: c}); await Promise.all(["a", "b"].map(run));'),
+      record(1.1, 1.2, command('exec-1', 'echo a', 'a\n')),
+      record(1.1, 1.3, command('exec-2', 'ls nope', 'No such file\n', 2)),
+      output(1.4, 'c1', 'completed', 'a'),
+      // Left running, and recorded only while a later script waits for it.
+      call(2, 'c2', 'const r = await tools.exec_command({cmd: "npm test", yield_time_ms: 500}); store("s", r.session_id);'),
+      output(2.6, 'c2', 'completed', ''),
+      call(3, 'c3', 'text(await tools.write_stdin({session_id: load("s"), chars: ""}));'),
+      record(2.1, 9, command('exec-3', 'npm test', 'ok\n')),
+      output(9.1, 'c3', 'completed', '{"output":"ok\\n","exit_code":0}'),
+      call(10, 'c4', 'await tools.apply_patch(p); await tools.mcp__docs__find({q: "x"}); throw new Error("typo");'),
+      record(10.1, 10.2, { type: 'FileChange', id: 'exec-4', status: 'completed', changes: {
+        '/w/new.txt': { type: 'add', content: 'hi\n' },
+        '/w/old.txt': { type: 'update', unified_diff: '@@ -1 +1 @@\n-one\n+uno\n', move_path: null },
+      } }),
+      record(10.3, 10.4, { type: 'McpToolCall', id: 'exec-5', server: 'docs', tool: 'find', arguments: { q: 'x' }, status: 'completed', result: { content: [] } }),
+      output(10.5, 'c4', 'failed', 'Script error:\nError: typo'),
+      // Still running: only its text is there to go by.
+      call(11, 'c5', 'const cmd = String.raw`grep "\\d" log`; await tools.exec_command({cmd, yield_time_ms: 500});'),
+      // Calls no tool Codex records.
+      call(12, 'c6', 'text(load("s"));'),
+      output(12.1, 'c6', 'completed', '7'),
+    ].join('\n') + '\n', 'utf8');
+
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('app-records-1', 'codex', workspacePath);
+      sessionsDb.assignProviderSessionId('app-records-1', 'codex-records-1');
+      await new CodexSessionSynchronizer().synchronize();
+      const history = await new CodexSessionsProvider().fetchHistory('app-records-1');
+      const rows = history.messages.filter((message) => message.kind === 'tool_use').map((message) => {
+        const input = String(message.toolInput);
+        const parsed = input.startsWith('{') ? JSON.parse(input) : {};
+        return [message.toolId, message.toolName, parsed.command ?? parsed.file_path ?? '', message.toolResult?.content, message.toolResult?.isError];
+      });
+      assert.deepEqual(rows, [
+        ['exec-1', 'Bash', 'echo a', 'a\n', false],
+        ['exec-2', 'Bash', 'ls nope', 'No such file\n', true],
+        ['exec-3', 'Bash', 'npm test', 'ok\n', false],
+        ['exec-4#0', 'Write', '/w/new.txt', '', false],
+        ['exec-4#1', 'Edit', '/w/old.txt', '', false],
+        ['exec-5', 'mcp__docs__find', '', '{"content":[]}', false],
+        ['c4~failure', 'exec', '', 'Error: typo', true],
+        ['c5', 'Bash', 'grep "\\d" log', undefined, undefined],
+        ['c6', 'exec', '', '7', false],
+      ]);
+      const written = history.messages.find((message) => message.toolId === 'exec-4#0');
+      assert.equal(JSON.parse(String(written?.toolInput)).new_string, 'hi\n');
+    });
+  } finally {
+    restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test('an exec script that updates the plan yields the steps it set', () => {
   const operations = parseCodexExecScript([
     'const p = await tools.update_plan({plan:[',

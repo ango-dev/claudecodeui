@@ -330,6 +330,25 @@ const commandOf = (task: { subagentTools?: Array<{ kind: string; toolInput?: unk
 
 const rolloutName = (threadId: string) => `rollout-2026-12-19T07-16-31-${threadId}.jsonl`;
 
+test('an agent that works in scripts shows the commands they ran, as the main chat does', async () => {
+  await withHistory(async (sessionsDir, cwd) => {
+    await writeFile(path.join(sessionsDir, rolloutName(PARENT)), parentRollout(cwd, [
+      { callId: 'spawn_1', threadId: CHILD_A, task: 'worker', prompt: 'CHILD_TASK: list the files', reportedCompleted: true },
+    ]));
+    await writeFile(path.join(sessionsDir, rolloutName(CHILD_A)), childRollout(cwd, CHILD_A, 'worker', [
+      response(9, 3, { type: 'custom_tool_call', name: 'exec', input: 'await tools.exec_command({cmd: ["ls", "-a"].join(" ")});', call_id: 'child_call_1' }),
+      event(10, 3, { type: 'item_completed', item: { type: 'CommandExecution', id: 'exec-1', command: ['/bin/bash', '-lc', 'ls -a'], status: 'completed', aggregated_output: 'README.md\n', exit_code: 0 } }),
+      response(11, 3, { type: 'custom_tool_call_output', call_id: 'child_call_1', output: 'Script completed\nWall time 0.1 seconds\nOutput:\nREADME.md\n' }),
+    ], 'complete', 'Done'));
+  }, (history) => {
+    const task = history.messages.find((message) => message.kind === 'tool_use' && message.toolName === 'Task');
+    const tools = task?.subagentTools?.filter((entry) => entry.kind === 'tool');
+    assert.deepEqual(tools?.map(({ toolId, toolName, toolInput, toolResult }) => ({ toolId, toolName, toolInput, toolResult })), [
+      { toolId: 'exec-1', toolName: 'Bash', toolInput: { command: 'ls -a' }, toolResult: { content: 'README.md\n', isError: false } },
+    ]);
+  });
+});
+
 test('Codex history fills a spawned agent\'s card from its own rollout, without the conversation it inherited', async () => {
   await withHistory(async (sessionsDir, cwd) => {
     await writeFile(path.join(sessionsDir, rolloutName(PARENT)), parentRollout(cwd, [

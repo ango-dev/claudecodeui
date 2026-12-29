@@ -549,6 +549,16 @@ export function transformCodexThreadItem(item: AnyRecord, streamedOutput?: strin
         ?? '';
       return { type: 'item', itemType: 'web_search', itemId, query };
     }
+    case 'sleep':
+      return {
+        type: 'item',
+        itemType: 'sleep',
+        itemId,
+        durationMs: item.durationMs,
+        status: typeof item.completedAtMs === 'number' ? 'completed' : 'in_progress',
+      };
+    case 'imageView':
+      return { type: 'item', itemType: 'image_view', itemId, path: item.path };
     case 'plan':
       return { type: 'item', itemType: 'plan', itemId, text: String(item.text ?? '') };
     case 'contextCompaction':
@@ -1877,8 +1887,8 @@ async function runCodexProcess(
                 return;
               }
               // In-flight rows are worth showing only for what a user waits on —
-              // a shell command and an MCP call. Everything else arrives whole.
-              if (method === 'item/started' && item.type !== 'commandExecution' && item.type !== 'mcpToolCall') {
+              // a shell command, an MCP call and a pause. Everything else arrives whole.
+              if (method === 'item/started' && !['commandExecution', 'mcpToolCall', 'sleep'].includes(item.type)) {
                 return;
               }
               if (method === 'item/completed' && streamingReply?.itemId === itemId) {

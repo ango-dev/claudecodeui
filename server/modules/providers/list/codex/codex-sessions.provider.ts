@@ -1,6 +1,7 @@
 import fsSync from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
@@ -526,11 +527,35 @@ function readCallArguments(source: string, openParenIndex: number): string | nul
 /** Reads `key: "value"` / `"key": "value"` out of an object-literal source. */
 function readStringProperty(objectSource: string, key: string): string | undefined {
   const pattern = new RegExp(
-    `(?:["']${key}["']|\\b${key})\\s*:\\s*("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\`(?:\\\\.|[^\`\\\\])*\`)`,
+    `(?:["']${key}["']|\\b${key})\\s*:\\s*(String\\.raw\\s*)?("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\`(?:\\\\.|[^\`\\\\])*\`)`,
     's',
   );
   const match = pattern.exec(objectSource);
-  return match ? decodeJavaScriptStringLiteral(match[1]) : undefined;
+  if (!match) {
+    return undefined;
+  }
+  return match[1] ? match[2].slice(1, -1) : decodeJavaScriptStringLiteral(match[2]);
+}
+
+/**
+ * Reads the command of a shell call made from an exec script: written out at
+ * the call, or kept in a constant the call names (`{ cmd }`, `{ cmd: check }`).
+ */
+function readShellCommandArgument(argumentSource: string, source: string): string | undefined {
+  const literal = readStringProperty(argumentSource, 'command') ?? readStringProperty(argumentSource, 'cmd');
+  if (literal) {
+    return literal;
+  }
+  const reference = /[{,]\s*(command|cmd)\s*(?::\s*([A-Za-z_$][\w$]*)\s*)?(?=[,}])/.exec(argumentSource);
+  const variable = reference?.[2] ?? reference?.[1];
+  if (!variable) {
+    return undefined;
+  }
+  // The declaration is read as the property it would have been at the call.
+  const declaration = new RegExp(`\\b(?:const|let|var)\\s+${variable.replaceAll('$', '\\$')}\\s*=([\\s\\S]*)`).exec(source);
+  return declaration && /^\s*(?:String\.raw\s*)?["'`]/.test(declaration[1])
+    ? readStringProperty(`value:${declaration[1]}`, 'value')
+    : undefined;
 }
 
 /** Reads every `q: "..."` entry out of a `web__run` search-query array. */
@@ -626,8 +651,7 @@ export function parseCodexExecScript(input: unknown): CodexExecOperation[] {
     switch (toolName) {
       case 'shell_command':
       case 'exec_command': {
-        const command = readStringProperty(argumentSource, 'command')
-          ?? readStringProperty(argumentSource, 'cmd');
+        const command = readShellCommandArgument(argumentSource, source);
         if (command) {
           operations.push({
             kind: 'shell',
@@ -677,6 +701,154 @@ export function parseCodexExecScript(input: unknown): CodexExecOperation[] {
   }
 
   return operations;
+}
+
+// ─── What an exec script really ran ─────────────────────────────────────────
+
+/** One thing an exec script did, as the tool row that shows it. */
+type CodexScriptWork = {
+  toolId: string;
+  toolName: string;
+  toolInput: AnyRecord;
+  output: string;
+  isError: boolean;
+};
+
+/**
+ * Reads what Codex recorded of one command, patch, MCP call or picture into
+ * rows, or nothing for any other item.
+ *
+ * Paginated rollouts hold an `item_completed` for each, with the command as it
+ * was run, its output and its exit code (seen from Codex 0.177.4). The row ids
+ * are those of the live rows (`transformCodexThreadItem`), so the re-read at a
+ * turn's end puts the same rows in the same place.
+ */
+function readCodexScriptWork(item: AnyRecord): CodexScriptWork[] {
+  const toolId = readNonEmptyString(item.id) ?? '';
+  const failed = item.status === 'failed' || item.status === 'declined';
+  switch (item.type) {
+    case 'CommandExecution': {
+      const argv: unknown[] = Array.isArray(item.command) ? item.command : [item.command];
+      // `bash -lc <command>`, `pwsh -NoProfile -Command <command>`: the command is what was asked for.
+      const isShell = argv.length > 2 && /^-(?:l?c|Command)$/i.test(String(argv.at(-2)));
+      const output = readNonEmptyString(item.aggregated_output) ?? '';
+      return [{
+        toolId,
+        toolName: 'Bash',
+        toolInput: { command: isShell ? String(argv.at(-1)) : argv.join(' ') },
+        output: item.status === 'declined' && !output ? 'The command was declined.' : output,
+        isError: failed || (typeof item.exit_code === 'number' && item.exit_code !== 0),
+      }];
+    }
+    case 'FileChange':
+      return readPatchApplyChanges(item.changes).map((change, index) => ({
+        toolId: `${toolId}#${index}`,
+        toolName: change.changeType === 'add' ? 'Write' : 'Edit',
+        toolInput: fileChangeToToolInput(change),
+        output: failed ? String(item.stderr || item.stdout || 'Patch failed') : '',
+        isError: failed,
+      }));
+    case 'McpToolCall':
+      return [{
+        toolId,
+        toolName: `mcp__${String(item.server)}__${String(item.tool)}`,
+        toolInput: readObjectRecord(item.arguments) ?? {},
+        output: item.error
+          ? String(readObjectRecord(item.error)?.message ?? item.error)
+          : JSON.stringify(item.result ?? ''),
+        isError: failed || Boolean(item.error),
+      }];
+    case 'ImageView': {
+      const location = String(item.path ?? '');
+      let filePath = location;
+      try {
+        filePath = location.startsWith('file:') ? fileURLToPath(location) : location;
+      } catch {
+        // Another system's path; the address says as much.
+      }
+      return [{ toolId, toolName: 'view_image', toolInput: { path: filePath }, output: '', isError: false }];
+    }
+    default:
+      return [];
+  }
+}
+
+/**
+ * Tells which exec script did the work Codex recorded.
+ *
+ * A record names no script, only when its work began, and may come long after
+ * the script's own output: a command left running is recorded once it ends.
+ * It belongs to the newest script called before then. Used by the readers of a
+ * session and of a subagent, which drop what they guessed from the text of a
+ * script (`parseCodexExecScript`) that has records.
+ */
+function createCodexScriptTracker() {
+  const scripts: { callId: string; calledAt: number }[] = [];
+  const recordedCallIds = new Set<string>();
+
+  return {
+    observeCall(callId: string, timestamp: string | undefined): void {
+      scripts.push({ callId, calledAt: Date.parse(timestamp ?? '') || 0 });
+    },
+    /** Whether the item of this `item_completed` was a script's doing; its script then counts as recorded. */
+    claim(payload: AnyRecord, item: AnyRecord): boolean {
+      // Codex gives a script's calls ids of their own; an item under a call's id is that call.
+      if (scripts.length === 0 || !readNonEmptyString(item.id)?.startsWith('exec-')) {
+        return false;
+      }
+      const startedAt = typeof payload.started_at_ms === 'number' ? payload.started_at_ms : Infinity;
+      const script = scripts.filter((candidate) => candidate.calledAt <= startedAt).at(-1) ?? scripts[0];
+      recordedCallIds.add(script.callId);
+      return true;
+    },
+    isRecorded: (callId: string): boolean => recordedCallIds.has(callId),
+  };
+}
+
+/** The rows made from the text of one exec script, and how the script itself broke, if it did. */
+type GuessedCodexScript = {
+  input: unknown;
+  rows: AnyRecord[];
+  failure?: { timestamp: string; error: string };
+};
+
+/**
+ * Drops the guessed rows of every script whose work Codex recorded, with their
+ * results. A recorded script that broke keeps a row for its own error, which
+ * none of the commands it ran shows.
+ */
+function dropGuessedScriptRows(
+  messages: AnyRecord[],
+  scripts: Map<string, GuessedCodexScript>,
+  isRecorded: (callId: string) => boolean,
+): void {
+  const droppedIds = new Set<string>();
+  for (const [callId, script] of scripts) {
+    if (!isRecorded(callId)) {
+      continue;
+    }
+    script.rows.forEach((row) => droppedIds.add(String(row.toolCallId)));
+    if (script.failure) {
+      const { timestamp, error } = script.failure;
+      const toolCallId = `${callId}~failure`;
+      messages.push(
+        { type: 'tool_use', timestamp, toolName: 'exec', toolInput: script.input, toolCallId },
+        { type: 'tool_result', timestamp, toolCallId, output: error, isError: true },
+      );
+    }
+  }
+  let kept = 0;
+  for (const message of messages) {
+    if (!droppedIds.has(String(message.toolCallId ?? ''))) {
+      messages[kept++] = message;
+    }
+  }
+  messages.length = kept;
+}
+
+/** When the work of an `item_completed` began, for its row's place in the transcript. */
+function readItemStart(payload: AnyRecord, fallback: string): string {
+  return typeof payload.started_at_ms === 'number' ? new Date(payload.started_at_ms).toISOString() : fallback;
 }
 
 // ─── Codex shell output ─────────────────────────────────────────────────────
@@ -878,15 +1050,27 @@ function readPatchApplyChanges(changes: unknown): CodexFileChange[] {
     const { oldText, newText } = unifiedDiffToTexts(
       typeof change.unified_diff === 'string' ? change.unified_diff : '',
     );
+    // An added or deleted file comes whole, not as a diff.
+    const content = readNonEmptyString(change.content);
     parsed.push({
       filePath,
       changeType,
-      oldText: changeType === 'add' ? '' : oldText,
-      newText: changeType === 'delete' ? '' : newText,
+      oldText: changeType === 'add' ? '' : (content ?? oldText),
+      newText: changeType === 'delete' ? '' : (content ?? newText),
     });
   }
 
   return parsed;
+}
+
+/** The input of the `Write` or `Edit` row that shows one file's change. */
+function fileChangeToToolInput(change: CodexFileChange): AnyRecord {
+  return {
+    file_path: change.filePath,
+    old_string: change.oldText,
+    new_string: change.newText,
+    ...(change.changeType === 'delete' ? { deleted: true } : {}),
+  };
 }
 
 /** Maps a file change onto the tool the frontend already renders diffs for. */
@@ -896,12 +1080,7 @@ function fileChangeToToolMessage(change: CodexFileChange, timestamp: string, too
     type: 'tool_use',
     timestamp,
     toolName,
-    toolInput: JSON.stringify({
-      file_path: change.filePath,
-      old_string: change.oldText,
-      new_string: change.newText,
-      ...(change.changeType === 'delete' ? { deleted: true } : {}),
-    }),
+    toolInput: JSON.stringify(fileChangeToToolInput(change)),
     toolCallId,
   };
 }
@@ -1192,6 +1371,9 @@ async function readCodexSubagentTranscript(filePath: string): Promise<CodexSubag
   const activity: SubagentActivity[] = [];
   const transcript: CodexSubagentTranscript = { activity };
   const pendingResults = new Map<string, SubagentActivity>();
+  const scripts = createCodexScriptTracker();
+  /** What was guessed from the text of the agent's scripts, dropped for those with records. */
+  const guessedRows = new Map<SubagentActivity, string>();
 
   let fileStream;
   try {
@@ -1264,6 +1446,19 @@ async function readCodexSubagentTranscript(filePath: string): Promise<CodexSubag
         } else if (payload.type === 'turn_aborted') {
           transcript.outcome = { status: 'stopped' };
           transcript.outcomeTimestamp = typeof entry.timestamp === 'string' ? entry.timestamp : undefined;
+        } else if (payload.type === 'item_completed') {
+          const item = readObjectRecord(payload.item);
+          const work = item ? readCodexScriptWork(item) : [];
+          if (item && work.length > 0 && scripts.claim(payload, item)) {
+            for (const { output, isError, ...tool } of work) {
+              activity.push({
+                kind: 'tool',
+                ...tool,
+                toolResult: { content: output, isError },
+                timestamp: readItemStart(payload, String(entry.timestamp ?? '')),
+              });
+            }
+          }
         }
         continue;
       }
@@ -1299,10 +1494,17 @@ async function readCodexSubagentTranscript(filePath: string): Promise<CodexSubag
 
       if (payload.type === 'function_call' || payload.type === 'custom_tool_call') {
         const callId = readNonEmptyString(payload.call_id) ?? generateMessageId('codex-subagent-call');
+        const isScript = payload.name === 'exec';
+        if (isScript) {
+          scripts.observeCall(callId, timestamp);
+        }
         for (const child of translateCodexToolCall(payload, callId)) {
           const record: SubagentActivity = { ...child, timestamp };
           activity.push(record);
           pendingResults.set(callId, record);
+          if (isScript && child.toolName !== 'WebSearch') {
+            guessedRows.set(record, callId);
+          }
         }
         continue;
       }
@@ -1324,6 +1526,7 @@ async function readCodexSubagentTranscript(filePath: string): Promise<CodexSubag
     console.warn(`Error reading Codex subagent rollout ${filePath}:`, error instanceof Error ? error.message : String(error));
   }
 
+  transcript.activity = activity.filter((row) => !scripts.isRecorded(guessedRows.get(row) ?? ''));
   return transcript;
 }
 
@@ -1483,6 +1686,13 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
   const waitCallToExecCall = new Map<string, string>();
   const pendingExecOutput = new Map<string, string>();
   const completedExecCalls = new Set<string>();
+  const scripts = createCodexScriptTracker();
+  /**
+   * The rows guessed from each exec script's text. They stand until Codex's
+   * own records of what the script ran take their place: older rollouts have
+   * none, and a command still running is not recorded yet.
+   */
+  const guessedScripts = new Map<string, GuessedCodexScript>();
   /** Newest still-running exec call, for `write_stdin` polls that carry no cell id. */
   let runningExecCallId: string | null = null;
 
@@ -1505,6 +1715,16 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
     }
     completedExecCalls.add(callId);
     messages.push({ type: 'tool_result', timestamp, toolCallId: callId, output, isError });
+  };
+
+  /** Whether a script's output says the script itself broke, which is kept for its row. */
+  const noteScriptFailure = (callId: string, timestamp: string, rawOutput: string, error: string): boolean => {
+    const script = guessedScripts.get(callId);
+    if (!script || !/^Script failed/i.test(rawOutput)) {
+      return false;
+    }
+    script.failure = { timestamp, error };
+    return true;
   };
 
   for await (const line of readCodexRolloutLines(sessionFilePath)) {
@@ -1614,7 +1834,27 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
       if (payload.type === 'item_completed') {
         const item = readObjectRecord(payload.item);
         if (item?.type === 'SubAgentActivity' || item?.type === 'CollabAgentToolCall') {
+          if (item.type === 'CollabAgentToolCall' || item.kind === 'started') {
+            // Its own card shows what the script did.
+            scripts.claim(payload, item);
+          }
           observeCodexSubagentItem(item, timestamp, messages, subagentsByCallId, subagentsByPath);
+          continue;
+        }
+        const work = item ? readCodexScriptWork(item) : [];
+        if (item && work.length > 0) {
+          if (scripts.claim(payload, item)) {
+            for (const row of work) {
+              messages.push({
+                type: 'tool_use',
+                timestamp: readItemStart(payload, timestamp),
+                toolName: row.toolName,
+                toolInput: JSON.stringify(row.toolInput),
+                toolCallId: row.toolId,
+              });
+              pushToolResult(row.toolId, timestamp, row.output, row.isError);
+            }
+          }
           continue;
         }
         if (item?.type === 'UserMessage') {
@@ -1857,6 +2097,9 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
       }
 
       if (name === 'exec') {
+        scripts.observeCall(callId, timestamp);
+        const guessedRows: AnyRecord[] = [];
+        guessedScripts.set(callId, { input: rawInput, rows: guessedRows });
         const operations = parseCodexExecScript(rawInput);
         const shellCommands = operations.filter((operation) => operation.kind === 'shell');
         const stdinWrites = operations.filter((operation) => operation.kind === 'stdin');
@@ -1886,6 +2129,7 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
             toolCallId: callId,
           };
           messages.push(fallbackMessage);
+          guessedRows.push(fallbackMessage);
           continue;
         }
 
@@ -1913,6 +2157,7 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
             toolCallId: nextRowId(),
           };
           messages.push(shellMessage);
+          guessedRows.push(shellMessage);
           shellCallMessages.set(callId, shellMessage);
         }
 
@@ -1962,6 +2207,7 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
           const rows = changes.map((change, index) =>
             fileChangeToToolMessage(change, timestamp, index === 0 ? nextRowId() : `${callId}#${index}`));
           rows.forEach((row) => messages.push(row));
+          guessedRows.push(...rows);
           patchGroups.set(callId, { callId, rows, timestamp });
           pendingPatchCallId = callId;
         }
@@ -2033,7 +2279,8 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
             continuedCallId,
             timestamp,
             accumulated,
-            cleaned.exitCode !== undefined && cleaned.exitCode !== 0,
+            noteScriptFailure(continuedCallId, timestamp, rawOutput, cleaned.output)
+              || (cleaned.exitCode !== undefined && cleaned.exitCode !== 0),
           );
         }
         continue;
@@ -2073,7 +2320,7 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
         continue;
       }
 
-      if (shellCallMessages.has(callId)) {
+      if (shellCallMessages.has(callId) || guessedScripts.has(callId)) {
         const cleaned = cleanCodexShellOutput(rawOutput);
         if (cleaned.runningCellId) {
           execCallByCellId.set(cleaned.runningCellId, callId);
@@ -2086,7 +2333,8 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
           callId,
           timestamp,
           accumulated,
-          cleaned.exitCode !== undefined && cleaned.exitCode !== 0,
+          noteScriptFailure(callId, timestamp, rawOutput, cleaned.output)
+            || (cleaned.exitCode !== undefined && cleaned.exitCode !== 0),
         );
         continue;
       }
@@ -2110,6 +2358,8 @@ async function getCodexSessionMessages(sessionId: string, transcriptPath?: strin
       });
     }
   }
+
+  dropGuessedScriptRows(messages, guessedScripts, scripts.isRecorded);
 
   await attachCodexSubagentTranscripts(
     sessionFilePath,
@@ -2581,6 +2831,39 @@ export class CodexSessionsProvider implements IProviderSessions {
             isError: Boolean(raw.error) || raw.status === 'failed',
           })];
         }
+        case 'sleep': {
+          const toolUse = createNormalizedMessage({
+            id: itemId,
+            sessionId,
+            timestamp: ts,
+            provider: PROVIDER,
+            kind: 'tool_use',
+            toolName: 'sleep',
+            toolInput: { duration_ms: raw.durationMs },
+            toolId: itemId,
+            status: raw.status,
+          });
+          return raw.status === 'in_progress' ? [toolUse] : [toolUse, createNormalizedMessage({
+            id: `${itemId}_result`,
+            sessionId,
+            timestamp: ts,
+            provider: PROVIDER,
+            kind: 'tool_result',
+            toolId: itemId,
+            content: '',
+          })];
+        }
+        case 'image_view':
+          return [createNormalizedMessage({
+            id: itemId,
+            sessionId,
+            timestamp: ts,
+            provider: PROVIDER,
+            kind: 'tool_use',
+            toolName: 'view_image',
+            toolInput: { path: raw.path },
+            toolId: itemId,
+          })];
         case 'web_search':
           return [createNormalizedMessage({
             id: itemId,
